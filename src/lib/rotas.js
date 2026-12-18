@@ -10,6 +10,7 @@ export const telas = {
   '/historico': () => import('../pages/HistoricoCartas'),
   '/estoque': () => import('../pages/Estoque'),
   '/envios': () => import('../pages/Envios'),
+  '/reembolsos': () => import('../pages/Reembolsos'),
   '/funcionarios': () => import('../pages/Funcionarios'),
   '/empresas': () => import('../pages/Empresas'),
   '/lojas': () => import('../pages/Lojas'),

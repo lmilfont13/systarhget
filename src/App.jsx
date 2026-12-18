@@ -25,6 +25,7 @@ const HistoricoCartas = lazy(telas['/historico']);
 const VisualizadorCarta = lazy(telas['/carta']);
 const Estoque = lazy(telas['/estoque']);
 const Envios = lazy(telas['/envios']);
+const Reembolsos = lazy(telas['/reembolsos']);
 const Auditoria = lazy(telas['/auditoria']);
 const Login = lazy(telas['/login']);
 const Pedir = lazy(telas['/pedir']);
@@ -65,6 +66,7 @@ export default function App() {
             <Route path="lojas" element={<Lojas />} />
             <Route path="estoque" element={<Estoque />} />
             <Route path="envios" element={<Envios />} />
+            <Route path="reembolsos" element={<Reembolsos />} />
             <Route path="downloads" element={<Downloads />} />
             <Route path="historico" element={<HistoricoCartas />} />
             <Route path="auditoria" element={<Auditoria />} />

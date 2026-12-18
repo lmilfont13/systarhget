@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Truck, Download, FileText, RefreshCw, AlertTriangle, CheckCircle2,
-  Building2, Search, Sparkles, ChevronDown, X,
+  Building2, Search, Sparkles, ChevronDown, X, Receipt,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -213,6 +214,7 @@ const BADGE_CONFIANCA = {
 };
 
 export default function Envios() {
+  const navigate = useNavigate();
   const periodoInicial = useMemo(() => calcularPeriodoAtalho('15d'), []);
   const [startDateBr, setStartDateBr] = useState(periodoInicial.inicio);
   const [endDateBr, setEndDateBr] = useState(periodoInicial.fim);
@@ -459,6 +461,34 @@ export default function Envios() {
     toast.success(`CSV de ${grupo.empresaNome} baixado.`);
   }
 
+  function abrirReembolsoEmpresa(grupo) {
+    const emp = mapaEmpresas.get(grupo.empresaId);
+    const rastreios = grupo.itens
+      .map((i) => i.envio?.rastreio)
+      .filter(Boolean)
+      .slice(0, 8)
+      .join(', ');
+    const sufixo = grupo.itens.length > 8 ? '...' : '';
+    navigate('/reembolsos', {
+      state: {
+        origemEnvios: true,
+        cliente: grupo.empresaNome,
+        tomadorRazaoSocial: emp?.nome || grupo.empresaNome,
+        tomadorCnpj: emp?.cnpj || grupo.empresaCnpj || '',
+        itens: [
+          {
+            data: endDateBr,
+            job: 'ENVIOS MANDA BEM',
+            descricao: `Envios de materiais / cartas (${grupo.quantidade} postagens de ${startDateBr} a ${endDateBr})${rastreios ? `: ${rastreios}${sufixo}` : ''}`,
+            tipoDespesa: 'Outras despesas',
+            qtd: 1,
+            valorUnit: Number(grupo.totalCobrado.toFixed(2)),
+          },
+        ],
+      },
+    });
+  }
+
   async function exportarPdfEmpresa(grupo) {
     try {
       const emp = mapaEmpresas.get(grupo.empresaId) || { nome: grupo.empresaNome, cnpj: grupo.empresaCnpj };
@@ -701,9 +731,13 @@ export default function Envios() {
                     <Download className="h-3.5 w-3.5" />
                     CSV
                   </Button>
-                  <Button size="sm" onClick={() => exportarPdfEmpresa(grupo)}>
+                  <Button size="sm" variant="secondary" onClick={() => exportarPdfEmpresa(grupo)}>
                     <FileText className="h-3.5 w-3.5" />
                     Baixar PDF
+                  </Button>
+                  <Button size="sm" onClick={() => abrirReembolsoEmpresa(grupo)}>
+                    <Receipt className="h-3.5 w-3.5" />
+                    Recibo / SPAR
                   </Button>
                 </div>
               </div>
