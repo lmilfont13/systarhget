@@ -4,6 +4,7 @@
 import { CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 
 const ENDPOINT_ENVIOS = 'https://mandabem.com.br/ws/envios';
+const ENDPOINT_VALOR = 'https://mandabem.com.br/ws/valor_envio';
 const DATA_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function paraNumero(v: unknown): number {
@@ -91,6 +92,75 @@ function normalizarEnvio(item: Record<string, unknown>, indice: number) {
   };
 }
 
+function apenasDigitos(v: unknown): string {
+  return String(v ?? '').replace(/\D/g, '');
+}
+
+function normalizarServico(servico: string): string {
+  const s = servico.toUpperCase().replace(/\s+/g, '');
+  if (s.includes('PACMINI') || s.includes('MINI')) return 'PACMINI';
+  if (s.includes('SEDEX')) return 'SEDEX';
+  if (s.includes('PAC')) return 'PAC';
+  return s || 'PAC';
+}
+
+async function consultarValorEnvio({
+  plataformaId,
+  plataformaChave,
+  cepOrigem,
+  cepDestino,
+  servico,
+  peso,
+  altura,
+  largura,
+  comprimento,
+}: {
+  plataformaId: string;
+  plataformaChave: string;
+  cepOrigem: string;
+  cepDestino: string;
+  servico: string;
+  peso: string;
+  altura: string;
+  largura: string;
+  comprimento: string;
+}): Promise<number> {
+  const cepDestLimpo = apenasDigitos(cepDestino);
+  if (cepOrigem.length !== 8 || cepDestLimpo.length !== 8) return 0;
+  const serv = normalizarServico(servico);
+
+  const form = new URLSearchParams({
+    plataforma_id: plataformaId,
+    plataforma_chave: plataformaChave,
+    cep_origem: cepOrigem,
+    cep_destino: cepDestLimpo,
+    servico: serv,
+    peso,
+    altura,
+    largura,
+    comprimento,
+  });
+
+  try {
+    const resp = await fetch(ENDPOINT_VALOR, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+    const json = await resp.json();
+    const resObj = (json?.resultado && typeof json.resultado === 'object'
+      ? json.resultado
+      : json) as Record<string, unknown>;
+    const bloco = resObj?.[serv] as Record<string, unknown> | undefined;
+    if (bloco && bloco.valor !== undefined) {
+      return paraNumero(bloco.valor);
+    }
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return resposta({ erro: 'Método não permitido.' }, 405);
@@ -113,10 +183,20 @@ Deno.serve(async (req) => {
 
   let startDate = '';
   let endDate = '';
+  let cepOrigem = '';
+  let peso = '0.3';
+  let altura = '2';
+  let largura = '16';
+  let comprimento = '24';
   try {
     const corpo = await req.json();
     startDate = String(corpo.start_date || '').trim();
     endDate = String(corpo.end_date || '').trim();
+    cepOrigem = apenasDigitos(corpo.cep_origem).slice(0, 8);
+    if (corpo.peso) peso = String(Number(String(corpo.peso).replace(',', '.')) || 0.3);
+    if (corpo.altura) altura = String(Number(String(corpo.altura).replace(',', '.')) || 2);
+    if (corpo.largura) largura = String(Number(String(corpo.largura).replace(',', '.')) || 16);
+    if (corpo.comprimento) comprimento = String(Number(String(corpo.comprimento).replace(',', '.')) || 24);
   } catch {
     return resposta({ erro: 'Dados inválidos.' }, 400);
   }
@@ -162,6 +242,43 @@ Deno.serve(async (req) => {
 
     const listaBruta = extrairLista(json);
     const envios = listaBruta.map(normalizarEnvio);
+
+    // Se cep_origem (8 dígitos) foi informado e o envio veio sem valor,
+    // consulta /ws/valor_envio com deduplicação por (cep_destino, servico).
+    if (cepOrigem.length === 8 && envios.length > 0) {
+      const cacheValores = new Map<string, Promise<number>>();
+      const LOTE = 5;
+      for (let i = 0; i < envios.length; i += LOTE) {
+        const fatia = envios.slice(i, i + LOTE);
+        await Promise.all(
+          fatia.map(async (envio) => {
+            if (envio.valor > 0) return;
+            const cepDest = apenasDigitos(envio.cep);
+            const serv = normalizarServico(envio.servico);
+            if (cepDest.length !== 8) return;
+            const chave = `${cepDest}:${serv}`;
+            if (!cacheValores.has(chave)) {
+              cacheValores.set(
+                chave,
+                consultarValorEnvio({
+                  plataformaId,
+                  plataformaChave,
+                  cepOrigem,
+                  cepDestino: cepDest,
+                  servico: serv,
+                  peso,
+                  altura,
+                  largura,
+                  comprimento,
+                }),
+              );
+            }
+            const cotado = await cacheValores.get(chave)!;
+            if (cotado > 0) envio.valor = cotado;
+          }),
+        );
+      }
+    }
 
     return resposta({
       envios,

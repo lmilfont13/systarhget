@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calcularPeriodoAtalho,
   casarPromotor,
   conciliarEnvios,
+  dataBrParaIso,
+  formatarDataBr,
   gerarCsvEnvios,
   gerarPdfFaturaEmpresa,
+  mascaraDataBr,
   resumirPorEmpresa,
 } from './mandabem';
 
@@ -85,5 +89,19 @@ describe('mandabem', () => {
     });
     expect(bytes).toBeInstanceOf(Uint8Array);
     expect(bytes.length).toBeGreaterThan(500);
+  });
+
+  it('converte e mascara datas no padrão brasileiro', () => {
+    expect(formatarDataBr('2026-11-19 12:54:08')).toBe('19/11/2026');
+    expect(dataBrParaIso('19/11/2026')).toBe('2026-11-19');
+    expect(dataBrParaIso('31/02/2026')).toBe('');
+    expect(mascaraDataBr('18122026')).toBe('18/12/2026');
+  });
+
+  it('calcula atalhos de período corretamente', () => {
+    const ref = new Date(2026, 11, 18); // 18/12/2026
+    expect(calcularPeriodoAtalho('15d', ref)).toEqual({ inicio: '04/12/2026', fim: '18/12/2026' });
+    expect(calcularPeriodoAtalho('mes_atual', ref)).toEqual({ inicio: '01/12/2026', fim: '18/12/2026' });
+    expect(calcularPeriodoAtalho('mes_anterior', ref)).toEqual({ inicio: '01/11/2026', fim: '30/11/2026' });
   });
 });

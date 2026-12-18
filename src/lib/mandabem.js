@@ -19,6 +19,62 @@ export function formatarMoeda(valor) {
   return n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
+/** Converte "YYYY-MM-DD" (ou "YYYY-MM-DD HH:MM:SS") para "DD/MM/AAAA". */
+export function formatarDataBr(valor) {
+  const s = String(valor ?? '').trim().slice(0, 10);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return String(valor ?? '').trim();
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+/** Converte "DD/MM/AAAA" para "YYYY-MM-DD" (ou "" se inválida). */
+export function dataBrParaIso(valor) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(valor ?? '').trim());
+  if (!m) return '';
+  const dia = Number(m[1]);
+  const mes = Number(m[2]);
+  const ano = Number(m[3]);
+  const d = new Date(ano, mes - 1, dia);
+  if (d.getFullYear() !== ano || d.getMonth() !== mes - 1 || d.getDate() !== dia) return '';
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+/** Aplica máscara DD/MM/AAAA enquanto o usuário digita. */
+export function mascaraDataBr(valor) {
+  const d = soDigitos(valor).slice(0, 8);
+  if (d.length <= 2) return d;
+  if (d.length <= 4) return `${d.slice(0, 2)}/${d.slice(2)}`;
+  return `${d.slice(0, 2)}/${d.slice(2, 4)}/${d.slice(4)}`;
+}
+
+function paraBr(date) {
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+/** Retorna { inicio, fim } em DD/MM/AAAA para atalhos de período. */
+export function calcularPeriodoAtalho(tipo, referencia = new Date()) {
+  const hoje = new Date(referencia.getFullYear(), referencia.getMonth(), referencia.getDate());
+  if (tipo === '7d' || tipo === '15d' || tipo === '30d') {
+    const dias = tipo === '7d' ? 6 : tipo === '15d' ? 14 : 29;
+    const ini = new Date(hoje);
+    ini.setDate(ini.getDate() - dias);
+    return { inicio: paraBr(ini), fim: paraBr(hoje) };
+  }
+  if (tipo === 'mes_atual') {
+    const ini = new Date(hoje.getFullYear(), hoje.getMonth(), 1);
+    return { inicio: paraBr(ini), fim: paraBr(hoje) };
+  }
+  if (tipo === 'mes_anterior') {
+    const ini = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1);
+    const fim = new Date(hoje.getFullYear(), hoje.getMonth(), 0);
+    return { inicio: paraBr(ini), fim: paraBr(fim) };
+  }
+  return { inicio: paraBr(hoje), fim: paraBr(hoje) };
+}
+
 /**
  * Tenta encontrar o promotor (funcionário) correspondente a um envio da Manda Bem.
  * Ordem: CPF exato -> Nome exato -> Tokens do nome (quando único).
@@ -152,7 +208,7 @@ export function gerarCsvEnvios(itens = [], empresas = [], funcionarios = []) {
         func?.conta || '',
         func?.cdc || '',
         e.destinatario || '',
-        e.data || '',
+        formatarDataBr(e.data || ''),
         e.servico || '',
         e.rastreio || '',
         e.cep || '',
@@ -254,7 +310,7 @@ export async function gerarPdfFaturaEmpresa({ empresa, itens = [], funcionarios 
     const contaCdc = [func?.conta, func?.cdc].filter(Boolean).join(' / ') || '-';
     const rastreioServ = [e.rastreio, e.servico].filter(Boolean).join(' - ') || '-';
 
-    page.drawText(textoPdf(e.data || '-', 12), { x: margem, y, size: 8.2, font, color: corTexto });
+    page.drawText(textoPdf(formatarDataBr(e.data || '-'), 12), { x: margem, y, size: 8.2, font, color: corTexto });
     page.drawText(textoPdf(func?.nome || e.destinatario || 'Nao vinculado', 30), {
       x: margem + 62,
       y,

@@ -8,23 +8,44 @@ import { supabase } from '../lib/supabase';
 import { listarEmpresas, listarFuncionarios } from '../lib/dados';
 import { PageHeader, Panel, Button } from '../components/ui';
 import {
+  calcularPeriodoAtalho,
   conciliarEnvios,
   criarEnviosExemplo,
+  dataBrParaIso,
+  formatarDataBr,
   formatarMoeda,
   gerarCsvEnvios,
   gerarPdfFaturaEmpresa,
+  mascaraDataBr,
   normalizarTexto,
   resumirPorEmpresa,
+  soDigitos,
 } from '../lib/mandabem';
 
-function primeiroDiaDoMes() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+const ORIGEM_STORAGE_KEY = 'systarhget:mandabem-origem';
+
+function lerConfigOrigem() {
+  try {
+    const salvo = JSON.parse(localStorage.getItem(ORIGEM_STORAGE_KEY) || '{}');
+    return {
+      cepOrigem: String(salvo.cepOrigem || ''),
+      peso: String(salvo.peso || '0.3'),
+      altura: String(salvo.altura || '2'),
+      largura: String(salvo.largura || '16'),
+      comprimento: String(salvo.comprimento || '24'),
+    };
+  } catch {
+    return { cepOrigem: '', peso: '0.3', altura: '2', largura: '16', comprimento: '24' };
+  }
 }
 
-function hojeIso() {
-  return new Date().toISOString().slice(0, 10);
-}
+const ATALHOS_PERIODO = [
+  { id: '7d', label: 'Últimos 7 dias' },
+  { id: '15d', label: 'Últimos 15 dias' },
+  { id: '30d', label: 'Últimos 30 dias' },
+  { id: 'mes_atual', label: 'Mês atual' },
+  { id: 'mes_anterior', label: 'Mês anterior' },
+];
 
 function baixarArquivo(conteudo, nomeArquivo, tipoMime) {
   const blob = new Blob([conteudo], { type: tipoMime });
@@ -47,8 +68,11 @@ const BADGE_CONFIANCA = {
 };
 
 export default function Envios() {
-  const [startDate, setStartDate] = useState(primeiroDiaDoMes);
-  const [endDate, setEndDate] = useState(hojeIso);
+  const periodoInicial = useMemo(() => calcularPeriodoAtalho('15d'), []);
+  const [startDateBr, setStartDateBr] = useState(periodoInicial.inicio);
+  const [endDateBr, setEndDateBr] = useState(periodoInicial.fim);
+  const [atalhoAtivo, setAtalhoAtivo] = useState('15d');
+  const [configOrigem, setConfigOrigem] = useState(lerConfigOrigem);
   const [funcionarios, setFuncionarios] = useState([]);
   const [empresas, setEmpresas] = useState([]);
   const [itens, setItens] = useState([]);
@@ -90,13 +114,40 @@ export default function Envios() {
     [empresas],
   );
 
+  function atualizarConfigOrigem(campo, valor) {
+    setConfigOrigem((prev) => {
+      const proximo = { ...prev, [campo]: valor };
+      try {
+        localStorage.setItem(ORIGEM_STORAGE_KEY, JSON.stringify(proximo));
+      } catch {
+        // ignora erro de storage
+      }
+      return proximo;
+    });
+  }
+
+  function aplicarAtalho(id) {
+    const { inicio, fim } = calcularPeriodoAtalho(id);
+    setStartDateBr(inicio);
+    setEndDateBr(fim);
+    setAtalhoAtivo(id);
+  }
+
   async function puxarMandaBem() {
+    const startDate = dataBrParaIso(startDateBr);
+    const endDate = dataBrParaIso(endDateBr);
     if (!startDate || !endDate) {
-      toast.error('Informe a data inicial e a data final.');
+      toast.error('Informe as datas no formato DD/MM/AAAA.');
       return;
     }
     if (startDate > endDate) {
       toast.error('A data inicial não pode ser maior que a data final.');
+      return;
+    }
+
+    const cepLimpo = soDigitos(configOrigem.cepOrigem);
+    if (cepLimpo && cepLimpo.length !== 8) {
+      toast.error('O CEP de origem deve ter 8 dígitos.');
       return;
     }
 
@@ -106,7 +157,15 @@ export default function Envios() {
 
     try {
       const { data, error } = await supabase.functions.invoke('mandabem-envios', {
-        body: { start_date: startDate, end_date: endDate },
+        body: {
+          start_date: startDate,
+          end_date: endDate,
+          cep_origem: cepLimpo,
+          peso: configOrigem.peso,
+          altura: configOrigem.altura,
+          largura: configOrigem.largura,
+          comprimento: configOrigem.comprimento,
+        },
       });
 
       if (error) {
@@ -233,15 +292,19 @@ export default function Envios() {
       toast.error('Marque pelo menos um envio para exportar.');
       return;
     }
+    const ini = dataBrParaIso(startDateBr) || startDateBr.replace(/\//g, '-');
+    const fim = dataBrParaIso(endDateBr) || endDateBr.replace(/\//g, '-');
     const csv = gerarCsvEnvios(selecionados, empresas, funcionarios);
-    baixarArquivo(csv, `envios-mandabem-${startDate}-a-${endDate}.csv`, 'text/csv;charset=utf-8;');
+    baixarArquivo(csv, `envios-mandabem-${ini}-a-${fim}.csv`, 'text/csv;charset=utf-8;');
     toast.success('CSV geral baixado.');
   }
 
   function exportarCsvEmpresa(grupo) {
+    const ini = dataBrParaIso(startDateBr) || startDateBr.replace(/\//g, '-');
+    const fim = dataBrParaIso(endDateBr) || endDateBr.replace(/\//g, '-');
     const csv = gerarCsvEnvios(grupo.itens, empresas, funcionarios);
     const slug = normalizarTexto(grupo.empresaNome).replace(/\s+/g, '-') || 'sem-empresa';
-    baixarArquivo(csv, `envios-${slug}-${startDate}-a-${endDate}.csv`, 'text/csv;charset=utf-8;');
+    baixarArquivo(csv, `envios-${slug}-${ini}-a-${fim}.csv`, 'text/csv;charset=utf-8;');
     toast.success(`CSV de ${grupo.empresaNome} baixado.`);
   }
 
@@ -252,10 +315,12 @@ export default function Envios() {
         empresa: emp,
         itens: grupo.itens,
         funcionarios,
-        periodo: { start_date: startDate, end_date: endDate },
+        periodo: { start_date: startDateBr, end_date: endDateBr },
       });
+      const ini = dataBrParaIso(startDateBr) || startDateBr.replace(/\//g, '-');
+      const fim = dataBrParaIso(endDateBr) || endDateBr.replace(/\//g, '-');
       const slug = normalizarTexto(grupo.empresaNome).replace(/\s+/g, '-') || 'sem-empresa';
-      baixarArquivo(bytes, `fatura-envios-${slug}-${startDate}-a-${endDate}.pdf`, 'application/pdf');
+      baixarArquivo(bytes, `fatura-envios-${slug}-${ini}-a-${fim}.pdf`, 'application/pdf');
       toast.success(`PDF de ${grupo.empresaNome} gerado.`);
     } catch (err) {
       console.error('Erro ao gerar PDF:', err);
@@ -280,41 +345,130 @@ export default function Envios() {
 
       {/* Filtros de busca na API */}
       <Panel title="Consultar envios na Manda Bem" icon={Truck}>
-        <div className="flex flex-wrap items-end gap-4 p-5">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">Data inicial</label>
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
-            />
+        <div className="space-y-4 p-5">
+          {/* Atalhos rápidos de período */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500">Período rápido:</span>
+            {ATALHOS_PERIODO.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => aplicarAtalho(a.id)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  atalhoAtivo === a.id
+                    ? 'border-brand-600 bg-brand-600 text-white'
+                    : 'border-line bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {a.label}
+              </button>
+            ))}
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">Data final</label>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
-            />
+
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">Data inicial (DD/MM/AAAA)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="DD/MM/AAAA"
+                value={startDateBr}
+                onChange={(e) => {
+                  setStartDateBr(mascaraDataBr(e.target.value));
+                  setAtalhoAtivo('');
+                }}
+                className="h-9 w-36 rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">Data final (DD/MM/AAAA)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="DD/MM/AAAA"
+                value={endDateBr}
+                onChange={(e) => {
+                  setEndDateBr(mascaraDataBr(e.target.value));
+                  setAtalhoAtivo('');
+                }}
+                className="h-9 w-36 rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">CEP de origem (cotar valor)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={9}
+                placeholder="00000000"
+                value={configOrigem.cepOrigem}
+                onChange={(e) => atualizarConfigOrigem('cepOrigem', soDigitos(e.target.value).slice(0, 8))}
+                className="h-9 w-32 rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">Peso (kg)</label>
+              <input
+                type="text"
+                value={configOrigem.peso}
+                onChange={(e) => atualizarConfigOrigem('peso', e.target.value)}
+                className="h-9 w-20 rounded-lg border border-line bg-white px-2.5 text-sm text-ink tabular-nums"
+              />
+            </div>
+
+            <div className="flex items-end gap-1.5">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Alt (cm)</label>
+                <input
+                  type="text"
+                  value={configOrigem.altura}
+                  onChange={(e) => atualizarConfigOrigem('altura', e.target.value)}
+                  className="h-9 w-16 rounded-lg border border-line bg-white px-2 text-sm text-ink tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Larg</label>
+                <input
+                  type="text"
+                  value={configOrigem.largura}
+                  onChange={(e) => atualizarConfigOrigem('largura', e.target.value)}
+                  className="h-9 w-16 rounded-lg border border-line bg-white px-2 text-sm text-ink tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Comp</label>
+                <input
+                  type="text"
+                  value={configOrigem.comprimento}
+                  onChange={(e) => atualizarConfigOrigem('comprimento', e.target.value)}
+                  className="h-9 w-16 rounded-lg border border-line bg-white px-2 text-sm text-ink tabular-nums"
+                />
+              </div>
+            </div>
+
+            <Button onClick={puxarMandaBem} disabled={carregando || carregandoCadastros}>
+              <RefreshCw className={`h-4 w-4 ${carregando ? 'animate-spin' : ''}`} />
+              {carregando ? 'Puxando da API...' : 'Puxar da Manda Bem'}
+            </Button>
+
+            <Button variant="ghost" onClick={carregarExemplo} disabled={carregandoCadastros}>
+              <Sparkles className="h-4 w-4" />
+              Testar com exemplo
+            </Button>
+
+            {modoDemo && (
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
+                Modo demonstração (dados fictícios)
+              </span>
+            )}
           </div>
-
-          <Button onClick={puxarMandaBem} disabled={carregando || carregandoCadastros}>
-            <RefreshCw className={`h-4 w-4 ${carregando ? 'animate-spin' : ''}`} />
-            {carregando ? 'Puxando da API...' : 'Puxar da Manda Bem'}
-          </Button>
-
-          <Button variant="ghost" onClick={carregarExemplo} disabled={carregandoCadastros}>
-            <Sparkles className="h-4 w-4" />
-            Testar com exemplo
-          </Button>
-
-          {modoDemo && (
-            <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
-              Modo demonstração (dados fictícios)
-            </span>
-          )}
+          <p className="text-xs text-slate-500">
+            Informe o <strong>CEP de origem</strong> (8 dígitos) para consultar automaticamente o valor do frete pela API da Manda Bem (<code className="text-[11px]">/ws/valor_envio</code>) usando o serviço e o CEP de destino de cada envio.
+          </p>
         </div>
 
         {avisoConfig && (
@@ -477,7 +631,7 @@ export default function Envios() {
                       <td className="px-4 py-3 align-top">
                         <div className="font-medium text-ink">{e.rastreio || e.id}</div>
                         <div className="text-xs text-slate-500">
-                          {[e.servico, e.data, e.status].filter(Boolean).join(' • ')}
+                          {[e.servico, formatarDataBr(e.data), e.status].filter(Boolean).join(' • ')}
                         </div>
                       </td>
 
