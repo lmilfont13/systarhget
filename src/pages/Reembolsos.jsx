@@ -21,6 +21,7 @@ import {
   salvarTomadorPersonalizado,
 } from '../lib/modelosDespesa';
 import { PageHeader, Panel, Button } from '../components/ui';
+import ModelosAnexadosPanel from '../components/ModelosAnexadosPanel';
 import {
   gerarPdfFormularioSpar,
   gerarPdfReciboTarhget,
@@ -852,6 +853,22 @@ export default function Reembolsos() {
           </div>
         </div>
       </Panel>
+
+      {/* Modelos Anexados (PDF / Excel) */}
+      <ModelosAnexadosPanel
+        contextoAtual={{
+          dataEmissao,
+          competencia,
+          cliente,
+          cidade,
+          totalGeral,
+          descricaoResumo: itens.map((i) => i.descricao).filter(Boolean).join(' | '),
+          numeroRecibo,
+          tomadorRazaoSocial,
+          tomadorCnpj,
+          tomadorContato,
+        }}
+      />
 
       {/* Modal de Gerenciar Modelos de Despesa */}
       {modalModelos && (
