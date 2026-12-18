@@ -2,16 +2,24 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   FileText, Plus, Trash2, Download, Building2, Receipt, Files, Sparkles,
+  Settings2, Edit2, X, Save, BookmarkPlus, Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { listarEmpresas } from '../lib/dados';
 import { formatarMoeda, mascaraDataBr, normalizarTexto } from '../lib/mandabem';
+import {
+  carregarModelosDespesa,
+  carregarTomadoresSalvos,
+  competenciaPorOffset,
+  resolverVariaveisModelo,
+  salvarModelosDespesa,
+  salvarTomadorPersonalizado,
+} from '../lib/modelosDespesa';
 import { PageHeader, Panel, Button } from '../components/ui';
 import {
   gerarPdfFormularioSpar,
   gerarPdfReciboTarhget,
   TIPOS_DESPESA_SPAR,
-  TOMADORES_PADRAO,
 } from '../pdf/reembolsosPdf';
 
 const ULTIMO_RECIBO_KEY = 'systarhget:ultimo-numero-recibo';
@@ -40,15 +48,6 @@ function hojeBr() {
   return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
 }
 
-function competenciaAtual() {
-  const meses = [
-    'JANEIRO', 'FEVEREIRO', 'MARCO', 'ABRIL', 'MAIO', 'JUNHO',
-    'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO',
-  ];
-  const d = new Date();
-  return `${meses[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
-}
-
 function baixarPdf(bytes, nomeArquivo) {
   const blob = new Blob([bytes], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
@@ -67,34 +66,54 @@ function criarItemVazio() {
     data: hojeBr(),
     job: 'REEMBOLSO',
     descricao: '',
+    templateDescricao: '',
     tipoDespesa: 'Outras despesas',
     qtd: 1,
     valorUnit: 0,
   };
 }
 
+function modeloEmBranco() {
+  return {
+    id: '',
+    nome: '',
+    cliente: '',
+    cidade: 'FORTALEZA',
+    tomadorId: '',
+    job: 'ARMAZENAMENTO',
+    descricao: '',
+    tipoDespesa: 'Outras despesas',
+    qtd: 1,
+    valorUnit: 0,
+  };
+}
+
+const VARIAVEIS_DICA = ['{COMPETENCIA}', '{MES}', '{ANO}', '{DATA}', '{CLIENTE}'];
+
 export default function Reembolsos() {
   const location = useLocation();
   const stInicial = location.state?.origemEnvios ? location.state : null;
   const [empresas, setEmpresas] = useState([]);
+  const [tomadores, setTomadores] = useState(carregarTomadoresSalvos);
+  const [modelos, setModelos] = useState(carregarModelosDespesa);
 
   const [numeroRecibo, setNumeroRecibo] = useState(proximoNumeroRecibo);
   const [dataEmissao, setDataEmissao] = useState(hojeBr);
   const [vencimento, setVencimento] = useState('');
   const [cliente, setCliente] = useState(() => stInicial?.cliente || 'WELLA');
   const [cidade, setCidade] = useState('FORTALEZA');
-  const [competencia, setCompetencia] = useState(() => stInicial?.competencia || competenciaAtual());
+  const [competencia, setCompetencia] = useState(() => stInicial?.competencia || competenciaPorOffset(0));
 
   const [tomadorRazaoSocial, setTomadorRazaoSocial] = useState(
-    () => stInicial?.tomadorRazaoSocial || TOMADORES_PADRAO[0].razaoSocial,
+    () => stInicial?.tomadorRazaoSocial || tomadores[0]?.razaoSocial || '',
   );
   const [tomadorCnpj, setTomadorCnpj] = useState(
-    () => stInicial?.tomadorCnpj || TOMADORES_PADRAO[0].cnpj,
+    () => stInicial?.tomadorCnpj || tomadores[0]?.cnpj || '',
   );
-  const [tomadorEndereco, setTomadorEndereco] = useState(TOMADORES_PADRAO[0].endereco);
-  const [tomadorContato, setTomadorContato] = useState(TOMADORES_PADRAO[0].contato);
-  const [tomadorTelefone, setTomadorTelefone] = useState(TOMADORES_PADRAO[0].telefone);
-  const [tomadorEmail, setTomadorEmail] = useState(TOMADORES_PADRAO[0].email);
+  const [tomadorEndereco, setTomadorEndereco] = useState(tomadores[0]?.endereco || '');
+  const [tomadorContato, setTomadorContato] = useState(tomadores[0]?.contato || '');
+  const [tomadorTelefone, setTomadorTelefone] = useState(tomadores[0]?.telefone || '');
+  const [tomadorEmail, setTomadorEmail] = useState(tomadores[0]?.email || '');
 
   const [sparEmpresa, setSparEmpresa] = useState('temporarios');
   const [gestor, setGestor] = useState('');
@@ -112,6 +131,10 @@ export default function Reembolsos() {
       : [criarItemVazio()],
   );
   const [gerando, setGerando] = useState(false);
+
+  // Modal de gerenciamento de modelos
+  const [modalModelos, setModalModelos] = useState(false);
+  const [editModelo, setEditModelo] = useState(modeloEmBranco);
 
   useEffect(() => {
     listarEmpresas()
@@ -135,17 +158,17 @@ export default function Reembolsos() {
     [itens],
   );
 
-  function selecionarTomadorPadrao(id) {
-    const padrao = TOMADORES_PADRAO.find((t) => t.id === id);
+  function selecionarTomadorPorId(id) {
+    const padrao = tomadores.find((t) => t.id === id);
     if (padrao) {
-      setTomadorRazaoSocial(padrao.razaoSocial);
-      setTomadorCnpj(padrao.cnpj);
-      setTomadorEndereco(padrao.endereco);
-      setTomadorContato(padrao.contato);
-      setTomadorTelefone(padrao.telefone);
-      setTomadorEmail(padrao.email);
-      setSparEmpresa(padrao.sparEmpresa);
-      return;
+      setTomadorRazaoSocial(padrao.razaoSocial || '');
+      setTomadorCnpj(padrao.cnpj || '');
+      setTomadorEndereco(padrao.endereco || '');
+      setTomadorContato(padrao.contato || '');
+      setTomadorTelefone(padrao.telefone || '');
+      setTomadorEmail(padrao.email || '');
+      if (padrao.sparEmpresa) setSparEmpresa(padrao.sparEmpresa);
+      return true;
     }
     const emp = empresas.find((e) => e.id === id);
     if (emp) {
@@ -153,50 +176,129 @@ export default function Reembolsos() {
       setTomadorCnpj(emp.cnpj || '');
       setTomadorEndereco(emp.endereco || '');
       setCliente(emp.nome || '');
+      return true;
     }
+    return false;
   }
 
-  function aplicarModeloDespesa(modelo) {
-    const mapa = {
-      armazenamento: {
-        job: 'ARMAZENAMENTO',
-        descricao: `ARMAZENAMENTO MPDV ${competencia}`,
-        tipoDespesa: 'Outras despesas',
-        qtd: 1,
-        valorUnit: 380,
-      },
-      logistica: {
-        job: 'ARMAZENAMENTO',
-        descricao:
-          'Serviço de Armazenamento Exclusivo e Logística Fracionada: Locação de 03 estruturas metálicas verticalizadas de uso estritamente exclusivo. Inclui gestão operacional do estoque com triagem, recebimento, organização manual por SKU e controle de enxoval fracionado.',
-        tipoDespesa: 'Outras despesas',
-        qtd: 3,
-        valorUnit: 150,
-      },
-      correios: {
-        job: 'ENVIOS CORREIOS',
-        descricao: `Envios de materiais / cartas para promotores - ${competencia}`,
-        tipoDespesa: 'Outras despesas',
-        qtd: 1,
-        valorUnit: 0,
-      },
+  function salvarTomadorAtual() {
+    if (!tomadorRazaoSocial.trim()) {
+      toast.error('Preencha a Razão Social para salvar nos tomadores rápidos.');
+      return;
+    }
+    const label = [tomadorRazaoSocial.trim(), tomadorContato.trim()].filter(Boolean).join(' — ');
+    const novo = {
+      id: `custom-${Date.now()}`,
+      label,
+      razaoSocial: tomadorRazaoSocial.trim(),
+      cnpj: tomadorCnpj.trim(),
+      endereco: tomadorEndereco.trim(),
+      contato: tomadorContato.trim(),
+      telefone: tomadorTelefone.trim(),
+      email: tomadorEmail.trim(),
+      sparEmpresa,
     };
-    const m = mapa[modelo];
-    if (!m) return;
+    const atualizados = salvarTomadorPersonalizado(novo);
+    setTomadores(atualizados);
+    toast.success('Tomador salvo na lista rápida!');
+  }
+
+  function alterarCompetencia(novaComp) {
+    setCompetencia(novaComp);
+    // Atualiza automaticamente a descrição de itens que vieram de modelos com variáveis
+    setItens((prev) =>
+      prev.map((item) => {
+        if (!item.templateDescricao) return item;
+        return {
+          ...item,
+          descricao: resolverVariaveisModelo(item.templateDescricao, {
+            competencia: novaComp,
+            data: item.data || dataEmissao,
+            cliente,
+            cidade,
+          }),
+        };
+      }),
+    );
+  }
+
+  function aplicarModelo(modelo) {
+    const cli = modelo.cliente || cliente;
+    const cid = modelo.cidade || cidade;
+    if (modelo.cliente) setCliente(modelo.cliente);
+    if (modelo.cidade) setCidade(modelo.cidade);
+    if (modelo.tomadorId) selecionarTomadorPorId(modelo.tomadorId);
+
+    const descResolvida = resolverVariaveisModelo(modelo.descricao, {
+      competencia,
+      data: dataEmissao,
+      cliente: cli,
+      cidade: cid,
+    });
+
+    const novoItem = {
+      job: modelo.job || 'REEMBOLSO',
+      descricao: descResolvida,
+      templateDescricao: modelo.descricao,
+      tipoDespesa: modelo.tipoDespesa || 'Outras despesas',
+      qtd: Number(modelo.qtd) || 1,
+      valorUnit: Number(modelo.valorUnit) || 0,
+    };
+
     setItens((prev) => {
       if (prev.length === 1 && !prev[0].descricao && !prev[0].valorUnit) {
-        return [{ ...prev[0], ...m }];
+        return [{ ...prev[0], ...novoItem }];
       }
-      return [...prev, { ...criarItemVazio(), ...m }];
+      return [...prev, { ...criarItemVazio(), ...novoItem }];
     });
+    toast.success(`Modelo "${modelo.nome}" aplicado!`);
   }
 
   function atualizarItem(uid, patch) {
-    setItens((prev) => prev.map((i) => (i.uid === uid ? { ...i, ...patch } : i)));
+    setItens((prev) =>
+      prev.map((i) => {
+        if (i.uid !== uid) return i;
+        // Se o usuário editou a descrição manualmente, desvincula do template automático
+        const limpaTemplate = 'descricao' in patch && !('templateDescricao' in patch) ? { templateDescricao: '' } : {};
+        return { ...i, ...patch, ...limpaTemplate };
+      }),
+    );
   }
 
   function removerItem(uid) {
     setItens((prev) => (prev.length > 1 ? prev.filter((i) => i.uid !== uid) : prev));
+  }
+
+  function salvarModeloModal() {
+    if (!editModelo.nome.trim() || !editModelo.descricao.trim()) {
+      toast.error('Informe o nome do modelo e a descrição da despesa.');
+      return;
+    }
+    const registro = {
+      ...editModelo,
+      id: editModelo.id || `mod-${Date.now()}`,
+      nome: editModelo.nome.trim(),
+      cliente: editModelo.cliente.trim(),
+      cidade: editModelo.cidade.trim(),
+      job: editModelo.job.trim() || 'REEMBOLSO',
+      qtd: Number(editModelo.qtd) || 1,
+      valorUnit: Number(editModelo.valorUnit) || 0,
+    };
+    const lista = editModelo.id
+      ? modelos.map((m) => (m.id === registro.id ? registro : m))
+      : [...modelos, registro];
+    setModelos(lista);
+    salvarModelosDespesa(lista);
+    setEditModelo(modeloEmBranco());
+    toast.success('Modelo de despesa salvo!');
+  }
+
+  function excluirModelo(id) {
+    const lista = modelos.filter((m) => m.id !== id);
+    setModelos(lista);
+    salvarModelosDespesa(lista);
+    if (editModelo.id === id) setEditModelo(modeloEmBranco());
+    toast.success('Modelo removido.');
   }
 
   function montarPayload() {
@@ -261,7 +363,7 @@ export default function Reembolsos() {
     <div className="space-y-6">
       <PageHeader
         title="Reembolsos e Recibos"
-        description="Preencha os dados uma única vez e gere o Recibo de Reembolso Tarhget e o Formulário SPAR Brasil prontos para enviar."
+        description="Use os modelos rápidos para preencher cliente, tomador e competência em 1 clique e gere os dois PDFs."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" disabled={gerando} onClick={() => emitir('recibo')}>
@@ -279,6 +381,75 @@ export default function Reembolsos() {
           </div>
         }
       />
+
+      {/* Emissão Rápida (1 clique) */}
+      <Panel
+        title="Emissão Rápida (1 clique)"
+        icon={Zap}
+        actions={
+          <Button size="sm" variant="secondary" onClick={() => setModalModelos(true)}>
+            <Settings2 className="h-3.5 w-3.5" />
+            Gerenciar modelos ({modelos.length})
+          </Button>
+        }
+      >
+        <div className="space-y-3 p-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500">Competência rápida:</span>
+            {[
+              [-1, 'Mês anterior'],
+              [0, 'Mês atual'],
+              [1, 'Próximo mês'],
+            ].map(([offset, label]) => {
+              const comp = competenciaPorOffset(offset);
+              const ativo = competencia === comp;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => alterarCompetencia(comp)}
+                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    ativo
+                      ? 'border-brand-600 bg-brand-600 text-white'
+                      : 'border-line bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {label} ({comp})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500">Modelos salvos:</span>
+            {modelos.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => aplicarModelo(m)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink shadow-xs hover:border-brand-300 hover:bg-brand-50/40"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-brand-600" />
+                <span>{m.nome}</span>
+                {m.valorUnit > 0 && (
+                  <span className="text-slate-400">({formatarMoeda(m.qtd * m.valorUnit)})</span>
+                )}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setEditModelo(modeloEmBranco());
+                setModalModelos(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-500 hover:border-brand-400 hover:text-brand-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Novo modelo
+            </button>
+          </div>
+        </div>
+      </Panel>
 
       {/* Dados do Job e Tomador */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -326,7 +497,7 @@ export default function Reembolsos() {
               <input
                 type="text"
                 value={competencia}
-                onChange={(e) => setCompetencia(e.target.value)}
+                onChange={(e) => alterarCompetencia(e.target.value)}
                 className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
               />
             </div>
@@ -344,18 +515,27 @@ export default function Reembolsos() {
           </div>
         </Panel>
 
-        <Panel title="Tomador / Empresa Destinatária" icon={Building2}>
+        <Panel
+          title="Tomador / Empresa Destinatária"
+          icon={Building2}
+          actions={
+            <Button size="sm" variant="ghost" onClick={salvarTomadorAtual} title="Salvar dados atuais na lista rápida">
+              <BookmarkPlus className="h-3.5 w-3.5" />
+              Salvar tomador
+            </Button>
+          }
+        >
           <div className="space-y-3 p-5">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">Preencher rápido de um cadastro</label>
               <select
                 defaultValue=""
-                onChange={(e) => selecionarTomadorPadrao(e.target.value)}
+                onChange={(e) => selecionarTomadorPorId(e.target.value)}
                 className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
               >
                 <option value="">-- Escolher tomador ou empresa --</option>
-                <optgroup label="Contatos frequentes (SPAR / Ever)">
-                  {TOMADORES_PADRAO.map((t) => (
+                <optgroup label="Tomadores rápidos">
+                  {tomadores.map((t) => (
                     <option key={t.id} value={t.id}>{t.label}</option>
                   ))}
                 </optgroup>
@@ -513,21 +693,10 @@ export default function Reembolsos() {
         icon={Sparkles}
         meta={`Total: ${formatarMoeda(totalGeral)}`}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="ghost" onClick={() => aplicarModeloDespesa('armazenamento')}>
-              + Armazenamento MPDV
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => aplicarModeloDespesa('logistica')}>
-              + Logística Fracionada
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => aplicarModeloDespesa('correios')}>
-              + Envios Correios
-            </Button>
-            <Button size="sm" onClick={() => setItens((p) => [...p, criarItemVazio()])}>
-              <Plus className="h-3.5 w-3.5" />
-              Adicionar linha
-            </Button>
-          </div>
+          <Button size="sm" onClick={() => setItens((p) => [...p, criarItemVazio()])}>
+            <Plus className="h-3.5 w-3.5" />
+            Adicionar linha
+          </Button>
         }
       >
         <div className="overflow-x-auto">
@@ -571,7 +740,7 @@ export default function Reembolsos() {
                         rows={2}
                         value={item.descricao}
                         onChange={(e) => atualizarItem(item.uid, { descricao: e.target.value })}
-                        placeholder="Descreva a despesa..."
+                        placeholder="Descreva a despesa ou clique em um modelo acima..."
                         className="w-full rounded-md border border-line bg-white p-2 text-xs text-ink"
                       />
                     </td>
@@ -640,6 +809,192 @@ export default function Reembolsos() {
           </div>
         </div>
       </Panel>
+
+      {/* Modal de Gerenciar Modelos de Despesa */}
+      {modalModelos && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
+              <h2 className="text-base font-semibold text-ink">Gerenciar Modelos de Despesas</h2>
+              <button
+                type="button"
+                onClick={() => setModalModelos(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 p-5 md:grid-cols-2">
+              {/* Lista de modelos */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Modelos salvos</p>
+                  <button
+                    type="button"
+                    onClick={() => setEditModelo(modeloEmBranco())}
+                    className="text-xs font-medium text-brand-700 hover:underline"
+                  >
+                    + Novo modelo
+                  </button>
+                </div>
+                <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                  {modelos.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`rounded-lg border p-3 text-xs ${
+                        editModelo.id === m.id ? 'border-brand-400 bg-brand-50/40' : 'border-line bg-white'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-ink">{m.nome}</p>
+                          <p className="text-slate-500">
+                            {[m.cliente || 'Cliente livre', m.job, formatarMoeda((m.qtd || 1) * (m.valorUnit || 0))].join(' • ')}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditModelo({ ...m })}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-ink"
+                            title="Editar"
+                          >
+                            <Edit2 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => excluirModelo(m.id)}
+                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            title="Excluir"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Formulário do modelo */}
+              <div className="space-y-3 rounded-lg border border-line bg-slate-50/60 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  {editModelo.id ? 'Editar modelo' : 'Novo modelo'}
+                </p>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Nome do botão (ex: Colgate — Armazenamento)</label>
+                  <input
+                    type="text"
+                    value={editModelo.nome}
+                    onChange={(e) => setEditModelo((p) => ({ ...p, nome: e.target.value }))}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">Cliente / Marca</label>
+                    <input
+                      type="text"
+                      value={editModelo.cliente}
+                      onChange={(e) => setEditModelo((p) => ({ ...p, cliente: e.target.value }))}
+                      placeholder="Ex: WELLA"
+                      className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">Job</label>
+                    <input
+                      type="text"
+                      value={editModelo.job}
+                      onChange={(e) => setEditModelo((p) => ({ ...p, job: e.target.value }))}
+                      className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Tomador padrão (opcional)</label>
+                  <select
+                    value={editModelo.tomadorId}
+                    onChange={(e) => setEditModelo((p) => ({ ...p, tomadorId: e.target.value }))}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2 text-xs text-ink"
+                  >
+                    <option value="">-- Manter tomador atual --</option>
+                    {tomadores.map((t) => (
+                      <option key={t.id} value={t.id}>{t.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-medium text-slate-600">Descrição (aceita variáveis automáticas)</label>
+                  </div>
+                  <div className="mb-1.5 flex flex-wrap gap-1">
+                    {VARIAVEIS_DICA.map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setEditModelo((p) => ({ ...p, descricao: `${p.descricao}${p.descricao ? ' ' : ''}${v}` }))}
+                        className="rounded border border-brand-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-brand-700 hover:bg-brand-50"
+                      >
+                        +{v}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={editModelo.descricao}
+                    onChange={(e) => setEditModelo((p) => ({ ...p, descricao: e.target.value }))}
+                    placeholder="Ex: ARMAZENAMENTO MPDV {COMPETENCIA}"
+                    className="w-full rounded-md border border-line bg-white p-2 text-xs text-ink"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">Tipo (SPAR)</label>
+                    <select
+                      value={editModelo.tipoDespesa}
+                      onChange={(e) => setEditModelo((p) => ({ ...p, tipoDespesa: e.target.value }))}
+                      className="h-8 w-full rounded-md border border-line bg-white px-1.5 text-xs text-ink"
+                    >
+                      {TIPOS_DESPESA_SPAR.map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">Qtd</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={editModelo.qtd}
+                      onChange={(e) => setEditModelo((p) => ({ ...p, qtd: Number(e.target.value) || 1 }))}
+                      className="h-8 w-full rounded-md border border-line bg-white px-2 text-xs text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">Valor Unit.</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={editModelo.valorUnit}
+                      onChange={(e) => setEditModelo((p) => ({ ...p, valorUnit: Number(e.target.value) || 0 }))}
+                      className="h-8 w-full rounded-md border border-line bg-white px-2 text-xs text-ink"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button size="sm" onClick={salvarModeloModal}>
+                    <Save className="h-3.5 w-3.5" />
+                    Salvar modelo
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
