@@ -84,6 +84,7 @@ export async function gerarPdfReciboTarhget(dados) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const fontSerifBold = await pdf.embedFont(StandardFonts.TimesRomanBold);
   const carimboImg = await embutirCarimbo(pdf);
 
   const W = 595.28;
@@ -98,12 +99,14 @@ export async function gerarPdfReciboTarhget(dados) {
   const suave = rgb(0.38, 0.42, 0.48);
   const fundoSuave = rgb(0.96, 0.96, 0.97);
   const fundoCreme = rgb(0.97, 0.96, 0.88);
-  const borda = rgb(0.84, 0.86, 0.89);
+  const borda = rgb(0.72, 0.75, 0.8);
 
-  // Marca TARHGET à esquerda
-  page.drawCircle({ x: M + 48, y: H - 62, size: 22, borderColor: vinho, borderWidth: 1.8 });
-  page.drawText('T', { x: M + 38, y: H - 72, size: 28, font: fontBold, color: vinho });
-  page.drawText('TARHGET', { x: M + 6, y: H - 104, size: 17, font: fontBold, color: vinho });
+  // Marca TARHGET oficial (círculo + T serifado vetorial + wordmark serifado)
+  const cx = M + 52;
+  const cy = H - 62;
+  page.drawCircle({ x: cx, y: cy, size: 22, borderColor: vinho, borderWidth: 2 });
+  page.drawText('T', { x: cx - 10, y: cy - 11, size: 30, font: fontSerifBold, color: vinho });
+  page.drawText('TARHGET', { x: M + 8, y: H - 104, size: 18, font: fontSerifBold, color: vinho });
   page.drawText('Rua Livio Barreto, N 30 - Joaquim Tavora', { x: M, y: H - 122, size: 8, font, color: texto });
   page.drawText('Fortaleza/CE - CEP: 60.130-110', { x: M, y: H - 133, size: 8, font, color: texto });
   page.drawText('Contato: Luciano.milfont@tarhgetfortaleza.com.br', { x: M, y: H - 144, size: 8, font, color: texto });
@@ -238,7 +241,7 @@ export async function gerarPdfReciboTarhget(dados) {
     }
 
     y -= Math.max(22, linhasDesc.length * 12 + 10);
-    page.drawLine({ start: { x: M, y: y + 6 }, end: { x: W - M, y: y + 6 }, thickness: 0.4, color: borda });
+    page.drawLine({ start: { x: M, y: y + 6 }, end: { x: W - M, y: y + 6 }, thickness: 0.7, color: borda });
     if (y < 230) break;
   }
 
@@ -293,6 +296,7 @@ export async function gerarPdfFormularioSpar(dados) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const fontObliqueBold = await pdf.embedFont(StandardFonts.HelveticaBoldOblique);
   const carimboImg = await embutirCarimbo(pdf);
 
   const W = 595.28;
@@ -301,19 +305,30 @@ export async function gerarPdfFormularioSpar(dados) {
   const larguraUtil = W - M * 2;
   const page = pdf.addPage([W, H]);
 
-  const azulSpar = rgb(0.06, 0.21, 0.45);
+  const azulSpar = rgb(0.08, 0.22, 0.48);
+  const azulLogo = rgb(0.11, 0.27, 0.58);
   const texto = rgb(0.1, 0.12, 0.16);
   const branco = rgb(1, 1, 1);
   const cinza = rgb(0.93, 0.94, 0.96);
 
+  const desenharCaixa = (x, yBottom, w, h, fill) => {
+    if (fill) {
+      page.drawRectangle({ x, y: yBottom, width: w, height: h, color: fill });
+    }
+    page.drawLine({ start: { x, y: yBottom }, end: { x: x + w, y: yBottom }, thickness: 0.75, color: texto });
+    page.drawLine({ start: { x, y: yBottom + h }, end: { x: x + w, y: yBottom + h }, thickness: 0.75, color: texto });
+    page.drawLine({ start: { x, y: yBottom }, end: { x, y: yBottom + h }, thickness: 0.75, color: texto });
+    page.drawLine({ start: { x: x + w, y: yBottom }, end: { x: x + w, y: yBottom + h }, thickness: 0.75, color: texto });
+  };
+
   // Cabeçalho principal
   let y = H - 30;
-  page.drawRectangle({ x: M, y: y - 34, width: larguraUtil, height: 34, color: azulSpar, borderColor: texto, borderWidth: 0.8 });
-  page.drawRectangle({ x: M + 4, y: y - 30, width: 76, height: 26, color: branco });
-  page.drawText('SPAR', { x: M + 14, y: y - 20, size: 14, font: fontBold, color: azulSpar });
-  page.drawText('BRASIL', { x: M + 20, y: y - 28, size: 6.5, font: fontBold, color: azulSpar });
+  desenharCaixa(M, y - 34, larguraUtil, 34, azulSpar);
+  page.drawRectangle({ x: M + 4, y: y - 30, width: 82, height: 26, color: branco });
+  page.drawText('SPAR', { x: M + 12, y: y - 19, size: 16, font: fontObliqueBold, color: azulLogo });
+  page.drawText('BRASIL', { x: M + 13, y: y - 27, size: 6.5, font: fontObliqueBold, color: azulLogo });
   page.drawText('FORMULARIO DE REEMBOLSO DE DESPESAS E PRESTACAO DE CONTAS', {
-    x: M + 96,
+    x: M + 98,
     y: y - 21,
     size: 10.5,
     font: fontBold,
@@ -323,14 +338,14 @@ export async function gerarPdfFormularioSpar(dados) {
   // Faixa Empresa / Tipo de Custo
   y -= 42;
   const meio = M + 205;
-  page.drawRectangle({ x: M, y: y - 16, width: 205, height: 16, color: azulSpar, borderColor: texto, borderWidth: 0.6 });
-  page.drawRectangle({ x: meio, y: y - 16, width: larguraUtil - 205, height: 16, color: azulSpar, borderColor: texto, borderWidth: 0.6 });
+  desenharCaixa(M, y - 16, 205, 16, azulSpar);
+  desenharCaixa(meio, y - 16, larguraUtil - 205, 16, azulSpar);
   page.drawText('Empresa', { x: M + 80, y: y - 11, size: 8.5, font: fontBold, color: branco });
   page.drawText('Tipo de Custo', { x: meio + 125, y: y - 11, size: 8.5, font: fontBold, color: branco });
 
   y -= 16;
-  page.drawRectangle({ x: M, y: y - 18, width: 205, height: 18, borderColor: texto, borderWidth: 0.6 });
-  page.drawRectangle({ x: meio, y: y - 18, width: larguraUtil - 205, height: 18, borderColor: texto, borderWidth: 0.6 });
+  desenharCaixa(M, y - 18, 205, 18);
+  desenharCaixa(meio, y - 18, larguraUtil - 205, 18);
 
   const empMarca = dados.sparEmpresa === 'ltda' ? 'ltda' : 'temporarios';
   const check = (ativo) => (ativo ? '[X]' : '[ ]');
@@ -351,10 +366,10 @@ export async function gerarPdfFormularioSpar(dados) {
   // Solicitante / CPF / Função / Data / Gestor
   y -= 24;
   const linhaCampo = (rotulo1, val1, rotulo2, val2, yy) => {
-    page.drawRectangle({ x: M, y: yy - 14, width: 74, height: 14, borderColor: texto, borderWidth: 0.6 });
-    page.drawRectangle({ x: M + 74, y: yy - 14, width: 170, height: 14, borderColor: texto, borderWidth: 0.6 });
-    page.drawRectangle({ x: M + 244, y: yy - 14, width: 74, height: 14, borderColor: texto, borderWidth: 0.6 });
-    page.drawRectangle({ x: M + 318, y: yy - 14, width: larguraUtil - 318, height: 14, borderColor: texto, borderWidth: 0.6 });
+    desenharCaixa(M, yy - 14, 74, 14);
+    desenharCaixa(M + 74, yy - 14, 170, 14);
+    desenharCaixa(M + 244, yy - 14, 74, 14);
+    desenharCaixa(M + 318, yy - 14, larguraUtil - 318, 14);
     page.drawText(rotulo1, { x: M + 4, y: yy - 10, size: 6.8, font: fontBold, color: texto });
     page.drawText(txt(val1, 42), { x: M + 78, y: yy - 10, size: 6.8, font, color: texto });
     page.drawText(rotulo2, { x: M + 248, y: yy - 10, size: 6.8, font: fontBold, color: texto });
@@ -377,7 +392,7 @@ export async function gerarPdfFormularioSpar(dados) {
   ];
 
   for (const c of cols) {
-    page.drawRectangle({ x: c.x, y: y - 16, width: c.w, height: 16, color: azulSpar, borderColor: texto, borderWidth: 0.6 });
+    desenharCaixa(c.x, y - 16, c.w, 16, azulSpar);
     page.drawText(c.label, { x: c.x + 4, y: y - 11, size: 6.8, font: fontBold, color: branco });
   }
   y -= 16;
@@ -397,7 +412,7 @@ export async function gerarPdfFormularioSpar(dados) {
     if (y - altLinha < 210) break;
 
     for (const c of cols) {
-      page.drawRectangle({ x: c.x, y: y - altLinha, width: c.w, height: altLinha, borderColor: texto, borderWidth: 0.5 });
+      desenharCaixa(c.x, y - altLinha, c.w, altLinha);
     }
 
     if (item) {
@@ -419,7 +434,7 @@ export async function gerarPdfFormularioSpar(dados) {
   }
 
   // Linha TOTAL
-  page.drawRectangle({ x: M, y: y - 16, width: larguraUtil, height: 16, color: azulSpar, borderColor: texto, borderWidth: 0.6 });
+  desenharCaixa(M, y - 16, larguraUtil, 16, azulSpar);
   page.drawText('TOTAL', { x: cols[4].x + 14, y: y - 11, size: 8, font: fontBold, color: branco });
   page.drawText(formatarMoeda(totalGeral), { x: cols[5].x + 4, y: y - 11, size: 8, font: fontBold, color: branco });
 
@@ -430,13 +445,13 @@ export async function gerarPdfFormularioSpar(dados) {
   const colDirW = larguraUtil - colEsqW - colMidW;
 
   // Esquerda: Carimbo + Solicitante + Gestor
-  page.drawRectangle({ x: M, y: fy - 140, width: colEsqW, height: 140, borderColor: texto, borderWidth: 0.6 });
+  desenharCaixa(M, fy - 140, colEsqW, 140);
   if (carimboImg) {
     page.drawImage(carimboImg, { x: M + 28, y: fy - 58, width: 108, height: 54 });
   }
   page.drawText('TARHGET LOG CONSULTORIA E SERVICOS LTDA', { x: M + 8, y: fy - 66, size: 6.2, font: fontBold, color: texto });
   page.drawText('Solicitante', { x: M + 65, y: fy - 76, size: 6, font, color: texto });
-  page.drawLine({ start: { x: M + 20, y: fy - 96 }, end: { x: M + colEsqW - 20, y: fy - 96 }, thickness: 0.5, color: texto });
+  page.drawLine({ start: { x: M + 20, y: fy - 96 }, end: { x: M + colEsqW - 20, y: fy - 96 }, thickness: 0.6, color: texto });
   page.drawText('GESTOR', { x: M + 68, y: fy - 105, size: 6, font, color: texto });
   page.drawText('Declaro que as despesas acima foram incorridas a servico da empresa', {
     x: M + 6,
@@ -448,14 +463,14 @@ export async function gerarPdfFormularioSpar(dados) {
 
   // Centro: Tabela Tipo de Despesa
   const mx = M + colEsqW;
-  page.drawRectangle({ x: mx, y: fy - 20, width: colMidW, height: 20, color: azulSpar, borderColor: texto, borderWidth: 0.6 });
+  desenharCaixa(mx, fy - 20, colMidW, 20, azulSpar);
   page.drawText('TIPO DE DESPESA', { x: mx + 10, y: fy - 13, size: 7, font: fontBold, color: branco });
   page.drawText('VALOR', { x: mx + 115, y: fy - 13, size: 7, font: fontBold, color: branco });
 
   TIPOS_DESPESA_SPAR.forEach((tipo, idx) => {
     const ry = fy - 20 - (idx + 1) * 17;
-    page.drawRectangle({ x: mx, y: ry, width: 98, height: 17, borderColor: texto, borderWidth: 0.5 });
-    page.drawRectangle({ x: mx + 98, y: ry, width: colMidW - 98, height: 17, borderColor: texto, borderWidth: 0.5 });
+    desenharCaixa(mx, ry, 98, 17);
+    desenharCaixa(mx + 98, ry, colMidW - 98, 17);
     page.drawText(txt(tipo, 22), { x: mx + 4, y: ry + 5, size: 6.8, font, color: texto });
     const v = totaisPorTipo.get(tipo) || 0;
     page.drawText(v > 0 ? formatarMoeda(v) : 'R$  -', { x: mx + 102, y: ry + 5, size: 6.8, font: v > 0 ? fontBold : font, color: texto });
@@ -463,7 +478,7 @@ export async function gerarPdfFormularioSpar(dados) {
 
   // Direita: Resumo + Logo SPAR
   const dx = mx + colMidW;
-  page.drawRectangle({ x: dx, y: fy - 14, width: colDirW, height: 14, color: azulSpar, borderColor: texto, borderWidth: 0.6 });
+  desenharCaixa(dx, fy - 14, colDirW, 14, azulSpar);
   page.drawText('Resumo', { x: dx + 85, y: fy - 10, size: 7.5, font: fontBold, color: branco });
 
   const adiantado = Number(dados.importanciaAdiantada) || 0;
@@ -476,15 +491,15 @@ export async function gerarPdfFormularioSpar(dados) {
   ];
   linhasResumo.forEach(([rot, val], idx) => {
     const ry = fy - 14 - (idx + 1) * 16;
-    page.drawRectangle({ x: dx, y: ry, width: 105, height: 16, color: cinza, borderColor: texto, borderWidth: 0.5 });
-    page.drawRectangle({ x: dx + 105, y: ry, width: colDirW - 105, height: 16, borderColor: texto, borderWidth: 0.5 });
+    desenharCaixa(dx, ry, 105, 16, cinza);
+    desenharCaixa(dx + 105, ry, colDirW - 105, 16);
     page.drawText(rot, { x: dx + 6, y: ry + 5, size: 6.8, font: fontBold, color: texto });
     if (val) page.drawText(val, { x: dx + 112, y: ry + 5, size: 7.2, font: fontBold, color: texto });
   });
 
-  page.drawRectangle({ x: dx, y: fy - 140, width: colDirW, height: 62, borderColor: texto, borderWidth: 0.6 });
-  page.drawText('SPAR', { x: dx + 38, y: fy - 114, size: 30, font: fontBold, color: azulSpar });
-  page.drawText('BRASIL', { x: dx + 42, y: fy - 127, size: 10, font: fontBold, color: azulSpar });
+  desenharCaixa(dx, fy - 140, colDirW, 62);
+  page.drawText('SPAR', { x: dx + 38, y: fy - 114, size: 34, font: fontObliqueBold, color: azulLogo });
+  page.drawText('BRASIL', { x: dx + 40, y: fy - 128, size: 11, font: fontObliqueBold, color: azulLogo });
 
   return pdf.save();
 }
