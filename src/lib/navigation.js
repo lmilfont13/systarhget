@@ -1,5 +1,5 @@
 import {
-  LayoutDashboard, FileText, History, Package, Users, Building2,
+  LayoutDashboard, FileText, History, Package, Truck, Users, Building2,
   Store, FileSignature, Download, ShieldCheck, Settings, Inbox, UserCheck,
 } from 'lucide-react';
 
@@ -13,6 +13,7 @@ export const NAV_GROUPS = [
       { href: '/documentos', name: 'Gerar documentos', icon: FileText,        keywords: 'carta pdf emitir gerar' },
       { href: '/historico',  name: 'Histórico de cartas', icon: History,     keywords: 'cartas geradas emitidas' },
       { href: '/estoque',    name: 'Estoque',          icon: Package,         keywords: 'materiais uniforme produtos' },
+      { href: '/envios',     name: 'Envios (Manda Bem)', icon: Truck,         keywords: 'mandabem correios frete rastreio fatura' },
     ],
   },
   {

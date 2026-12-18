@@ -1,0 +1,559 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Truck, Download, FileText, RefreshCw, AlertTriangle, CheckCircle2,
+  Building2, Search, Sparkles,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { supabase } from '../lib/supabase';
+import { listarEmpresas, listarFuncionarios } from '../lib/dados';
+import { PageHeader, Panel, Button } from '../components/ui';
+import {
+  conciliarEnvios,
+  criarEnviosExemplo,
+  formatarMoeda,
+  gerarCsvEnvios,
+  gerarPdfFaturaEmpresa,
+  normalizarTexto,
+  resumirPorEmpresa,
+} from '../lib/mandabem';
+
+function primeiroDiaDoMes() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+}
+
+function hojeIso() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function baixarArquivo(conteudo, nomeArquivo, tipoMime) {
+  const blob = new Blob([conteudo], { type: tipoMime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nomeArquivo;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+const BADGE_CONFIANCA = {
+  cpf: { label: 'CPF', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  nome: { label: 'Nome', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
+  nome_parcial: { label: 'Nome parcial', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+  manual: { label: 'Manual', cls: 'bg-violet-50 text-violet-700 border-violet-200' },
+  nao_encontrado: { label: 'Não vinculado', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+};
+
+export default function Envios() {
+  const [startDate, setStartDate] = useState(primeiroDiaDoMes);
+  const [endDate, setEndDate] = useState(hojeIso);
+  const [funcionarios, setFuncionarios] = useState([]);
+  const [empresas, setEmpresas] = useState([]);
+  const [itens, setItens] = useState([]);
+  const [carregando, setCarregando] = useState(false);
+  const [carregandoCadastros, setCarregandoCadastros] = useState(true);
+  const [avisoConfig, setAvisoConfig] = useState(false);
+  const [modoDemo, setModoDemo] = useState(false);
+
+  const [busca, setBusca] = useState('');
+  const [filtroVinculo, setFiltroVinculo] = useState('todos'); // todos | pendentes | vinculados
+  const [filtroEmpresa, setFiltroEmpresa] = useState('');
+
+  useEffect(() => {
+    let ativo = true;
+    Promise.all([listarFuncionarios(), listarEmpresas()])
+      .then(([funcs, emps]) => {
+        if (!ativo) return;
+        setFuncionarios(funcs || []);
+        setEmpresas(emps || []);
+      })
+      .catch((err) => {
+        console.error('Erro ao carregar cadastros:', err);
+        toast.error('Não consegui carregar funcionários e empresas.');
+      })
+      .finally(() => {
+        if (ativo) setCarregandoCadastros(false);
+      });
+    return () => {
+      ativo = false;
+    };
+  }, []);
+
+  const mapaFuncionarios = useMemo(
+    () => new Map(funcionarios.map((f) => [f.id, f])),
+    [funcionarios],
+  );
+  const mapaEmpresas = useMemo(
+    () => new Map(empresas.map((e) => [e.id, e])),
+    [empresas],
+  );
+
+  async function puxarMandaBem() {
+    if (!startDate || !endDate) {
+      toast.error('Informe a data inicial e a data final.');
+      return;
+    }
+    if (startDate > endDate) {
+      toast.error('A data inicial não pode ser maior que a data final.');
+      return;
+    }
+
+    setCarregando(true);
+    setAvisoConfig(false);
+    setModoDemo(false);
+
+    try {
+      const { data, error } = await supabase.functions.invoke('mandabem-envios', {
+        body: { start_date: startDate, end_date: endDate },
+      });
+
+      if (error) {
+        let msg = error.message || 'Erro ao consultar Manda Bem.';
+        let configPendente = false;
+        try {
+          const ctx = await error.context?.json?.();
+          if (ctx?.erro) msg = ctx.erro;
+          if (ctx?.config_pendente) configPendente = true;
+        } catch {
+          // segue com a mensagem padrão
+        }
+        if (configPendente) setAvisoConfig(true);
+        toast.error(msg);
+        return;
+      }
+
+      if (data?.erro) {
+        if (data.config_pendente) setAvisoConfig(true);
+        toast.error(data.erro);
+        return;
+      }
+
+      const lista = Array.isArray(data?.envios) ? data.envios : [];
+      const conciliados = conciliarEnvios(lista, funcionarios);
+      setItens(conciliados);
+
+      if (conciliados.length === 0) {
+        toast.info('Nenhum envio encontrado na Manda Bem para este período.');
+      } else {
+        const pendentes = conciliados.filter((i) => !i.promotorId).length;
+        toast.success(
+          `${conciliados.length} envio(s) carregado(s). ${
+            pendentes > 0 ? `${pendentes} precisa(m) de vínculo manual.` : 'Todos vinculados!'
+          }`,
+        );
+      }
+    } catch (err) {
+      console.error('Erro ao puxar envios:', err);
+      toast.error('Falha na comunicação com o servidor.');
+    } finally {
+      setCarregando(false);
+    }
+  }
+
+  function carregarExemplo() {
+    if (funcionarios.length === 0) {
+      toast.info('Cadastre ao menos um funcionário primeiro para testar o cruzamento.');
+    }
+    const exemplo = criarEnviosExemplo(funcionarios);
+    setItens(conciliarEnvios(exemplo, funcionarios));
+    setModoDemo(true);
+    toast.success('Envios de demonstração carregados para conferência.');
+  }
+
+  function atualizarItem(uid, patch) {
+    setItens((prev) => prev.map((item) => (item.uid === uid ? { ...item, ...patch } : item)));
+  }
+
+  function trocarPromotor(uid, promotorId) {
+    const func = mapaFuncionarios.get(promotorId);
+    atualizarItem(uid, {
+      promotorId,
+      empresaId: func?.empresa_id || '',
+      confianca: promotorId ? 'manual' : 'nao_encontrado',
+    });
+  }
+
+  const itensFiltrados = useMemo(() => {
+    const q = normalizarTexto(busca);
+    return itens.filter((item) => {
+      if (filtroVinculo === 'pendentes' && item.promotorId) return false;
+      if (filtroVinculo === 'vinculados' && !item.promotorId) return false;
+      if (filtroEmpresa && item.empresaId !== filtroEmpresa) return false;
+      if (!q) return true;
+      const func = mapaFuncionarios.get(item.promotorId);
+      const emp = mapaEmpresas.get(item.empresaId);
+      const alvo = normalizarTexto(
+        [
+          item.envio?.destinatario,
+          item.envio?.rastreio,
+          item.envio?.servico,
+          func?.nome,
+          func?.cpf,
+          emp?.nome,
+        ].join(' '),
+      );
+      return alvo.includes(q);
+    });
+  }, [itens, busca, filtroVinculo, filtroEmpresa, mapaFuncionarios, mapaEmpresas]);
+
+  const totais = useMemo(() => {
+    let totalMandaBem = 0;
+    let totalCobrado = 0;
+    let vinculados = 0;
+    let selecionados = 0;
+
+    for (const i of itens) {
+      if (i.promotorId) vinculados += 1;
+      if (i.incluir) {
+        selecionados += 1;
+        totalMandaBem += Number(i.valorMandaBem) || 0;
+        totalCobrado += Number(i.valorCobrado) || 0;
+      }
+    }
+    return {
+      total: itens.length,
+      vinculados,
+      pendentes: itens.length - vinculados,
+      selecionados,
+      totalMandaBem,
+      totalCobrado,
+    };
+  }, [itens]);
+
+  const resumoEmpresas = useMemo(
+    () => resumirPorEmpresa(itens, empresas),
+    [itens, empresas],
+  );
+
+  function exportarCsvGeral() {
+    const selecionados = itens.filter((i) => i.incluir);
+    if (selecionados.length === 0) {
+      toast.error('Marque pelo menos um envio para exportar.');
+      return;
+    }
+    const csv = gerarCsvEnvios(selecionados, empresas, funcionarios);
+    baixarArquivo(csv, `envios-mandabem-${startDate}-a-${endDate}.csv`, 'text/csv;charset=utf-8;');
+    toast.success('CSV geral baixado.');
+  }
+
+  function exportarCsvEmpresa(grupo) {
+    const csv = gerarCsvEnvios(grupo.itens, empresas, funcionarios);
+    const slug = normalizarTexto(grupo.empresaNome).replace(/\s+/g, '-') || 'sem-empresa';
+    baixarArquivo(csv, `envios-${slug}-${startDate}-a-${endDate}.csv`, 'text/csv;charset=utf-8;');
+    toast.success(`CSV de ${grupo.empresaNome} baixado.`);
+  }
+
+  async function exportarPdfEmpresa(grupo) {
+    try {
+      const emp = mapaEmpresas.get(grupo.empresaId) || { nome: grupo.empresaNome, cnpj: grupo.empresaCnpj };
+      const bytes = await gerarPdfFaturaEmpresa({
+        empresa: emp,
+        itens: grupo.itens,
+        funcionarios,
+        periodo: { start_date: startDate, end_date: endDate },
+      });
+      const slug = normalizarTexto(grupo.empresaNome).replace(/\s+/g, '-') || 'sem-empresa';
+      baixarArquivo(bytes, `fatura-envios-${slug}-${startDate}-a-${endDate}.pdf`, 'application/pdf');
+      toast.success(`PDF de ${grupo.empresaNome} gerado.`);
+    } catch (err) {
+      console.error('Erro ao gerar PDF:', err);
+      toast.error('Não consegui gerar o PDF desta empresa.');
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Envios (Manda Bem)"
+        description="Puxe os envios da Manda Bem via API, cruze com os promotores cadastrados, confira os valores e gere os relatórios por empresa."
+        actions={
+          itens.length > 0 && (
+            <Button variant="secondary" onClick={exportarCsvGeral}>
+              <Download className="h-4 w-4" />
+              Exportar CSV Geral
+            </Button>
+          )
+        }
+      />
+
+      {/* Filtros de busca na API */}
+      <Panel title="Consultar envios na Manda Bem" icon={Truck}>
+        <div className="flex flex-wrap items-end gap-4 p-5">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Data inicial</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Data final</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
+            />
+          </div>
+
+          <Button onClick={puxarMandaBem} disabled={carregando || carregandoCadastros}>
+            <RefreshCw className={`h-4 w-4 ${carregando ? 'animate-spin' : ''}`} />
+            {carregando ? 'Puxando da API...' : 'Puxar da Manda Bem'}
+          </Button>
+
+          <Button variant="ghost" onClick={carregarExemplo} disabled={carregandoCadastros}>
+            <Sparkles className="h-4 w-4" />
+            Testar com exemplo
+          </Button>
+
+          {modoDemo && (
+            <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
+              Modo demonstração (dados fictícios)
+            </span>
+          )}
+        </div>
+
+        {avisoConfig && (
+          <div className="mx-5 mb-5 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+            <div className="space-y-1">
+              <p className="font-semibold">Credenciais da Manda Bem ainda não configuradas no Supabase</p>
+              <p className="text-amber-800">
+                Configure os Secrets <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-xs">MANDABEM_PLATAFORMA_ID</code> e{' '}
+                <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-xs">MANDABEM_PLATAFORMA_CHAVE</code> na Edge Function{' '}
+                <code className="rounded bg-amber-100 px-1 py-0.5 font-mono text-xs">mandabem-envios</code>. Enquanto isso, você pode clicar em{' '}
+                <strong>Testar com exemplo</strong> para validar a conferência e os PDFs.
+              </p>
+            </div>
+          </div>
+        )}
+      </Panel>
+
+      {/* Cards de resumo */}
+      {itens.length > 0 && (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="panel p-4">
+            <p className="text-xs font-medium text-slate-500">Envios carregados</p>
+            <p className="mt-1 text-2xl font-semibold text-ink tabular-nums">{totais.total}</p>
+            <p className="mt-0.5 text-xs text-slate-500">{totais.selecionados} incluído(s) no relatório</p>
+          </div>
+          <div className="panel p-4">
+            <p className="text-xs font-medium text-slate-500">Vínculo com promotores</p>
+            <p className="mt-1 text-2xl font-semibold text-ink tabular-nums">
+              {totais.vinculados} <span className="text-sm font-normal text-slate-400">/ {totais.total}</span>
+            </p>
+            <p className={`mt-0.5 text-xs ${totais.pendentes > 0 ? 'font-medium text-rose-600' : 'text-emerald-600'}`}>
+              {totais.pendentes > 0 ? `${totais.pendentes} sem promotor vinculado` : 'Todos vinculados'}
+            </p>
+          </div>
+          <div className="panel p-4">
+            <p className="text-xs font-medium text-slate-500">Total Manda Bem</p>
+            <p className="mt-1 text-2xl font-semibold text-ink tabular-nums">{formatarMoeda(totais.totalMandaBem)}</p>
+            <p className="mt-0.5 text-xs text-slate-500">Soma dos envios marcados</p>
+          </div>
+          <div className="panel p-4">
+            <p className="text-xs font-medium text-slate-500">Total Conferido (Empresas)</p>
+            <p className="mt-1 text-2xl font-semibold text-brand-700 tabular-nums">{formatarMoeda(totais.totalCobrado)}</p>
+            <p className="mt-0.5 text-xs text-slate-500">Valor final para cobrança</p>
+          </div>
+        </div>
+      )}
+
+      {/* Resumo por empresa para envio */}
+      {resumoEmpresas.length > 0 && (
+        <Panel
+          title="Fechamento por Empresa"
+          icon={Building2}
+          meta={`${resumoEmpresas.length} grupo(s)`}
+        >
+          <div className="divide-y divide-line-soft">
+            {resumoEmpresas.map((grupo) => (
+              <div
+                key={grupo.empresaId || 'sem-empresa'}
+                className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-ink">{grupo.empresaNome}</span>
+                    {!grupo.empresaId && (
+                      <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700">
+                        Vincule o promotor/empresa abaixo
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {grupo.quantidade} envio(s) • Manda Bem: {formatarMoeda(grupo.totalMandaBem)} •{' '}
+                    <strong className="text-ink">A cobrar: {formatarMoeda(grupo.totalCobrado)}</strong>
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button size="sm" variant="secondary" onClick={() => exportarCsvEmpresa(grupo)}>
+                    <Download className="h-3.5 w-3.5" />
+                    CSV
+                  </Button>
+                  <Button size="sm" onClick={() => exportarPdfEmpresa(grupo)}>
+                    <FileText className="h-3.5 w-3.5" />
+                    Baixar PDF
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
+
+      {/* Tabela de conferência */}
+      {itens.length > 0 && (
+        <Panel title="Conferência de Envios e Promotores" icon={CheckCircle2}>
+          <div className="flex flex-wrap items-center gap-3 border-b border-line-soft px-5 py-3">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+                placeholder="Buscar por destinatário, promotor ou rastreio..."
+                className="h-9 w-full rounded-lg border border-line bg-white pl-9 pr-3 text-sm text-ink"
+              />
+            </div>
+
+            <select
+              value={filtroVinculo}
+              onChange={(e) => setFiltroVinculo(e.target.value)}
+              className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
+            >
+              <option value="todos">Todos os vínculos</option>
+              <option value="pendentes">Somente sem promotor</option>
+              <option value="vinculados">Somente vinculados</option>
+            </select>
+
+            <select
+              value={filtroEmpresa}
+              onChange={(e) => setFiltroEmpresa(e.target.value)}
+              className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
+            >
+              <option value="">Todas as empresas</option>
+              {empresas.map((e) => (
+                <option key={e.id} value={e.id}>{e.nome}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-line-soft bg-slate-50/70 text-xs font-medium text-slate-500">
+                <tr>
+                  <th className="px-4 py-3 w-10">Incluir</th>
+                  <th className="px-4 py-3">Envio / Rastreio</th>
+                  <th className="px-4 py-3">Destinatário (Manda Bem)</th>
+                  <th className="px-4 py-3 min-w-[230px]">Promotor (Sistema)</th>
+                  <th className="px-4 py-3 min-w-[190px]">Empresa / Conta / CDC</th>
+                  <th className="px-4 py-3 text-right">Manda Bem</th>
+                  <th className="px-4 py-3 text-right w-32">Valor Cobrado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line-soft">
+                {itensFiltrados.map((item) => {
+                  const e = item.envio || {};
+                  const func = mapaFuncionarios.get(item.promotorId);
+                  const badge = BADGE_CONFIANCA[item.confianca] || BADGE_CONFIANCA.nao_encontrado;
+
+                  return (
+                    <tr key={item.uid} className={!item.incluir ? 'bg-slate-50/60 opacity-60' : 'hover:bg-slate-50/50'}>
+                      <td className="px-4 py-3 align-top">
+                        <input
+                          type="checkbox"
+                          checked={item.incluir}
+                          onChange={(ev) => atualizarItem(item.uid, { incluir: ev.target.checked })}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-brand-600"
+                        />
+                      </td>
+
+                      <td className="px-4 py-3 align-top">
+                        <div className="font-medium text-ink">{e.rastreio || e.id}</div>
+                        <div className="text-xs text-slate-500">
+                          {[e.servico, e.data, e.status].filter(Boolean).join(' • ')}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3 align-top">
+                        <div className="font-medium text-ink">{e.destinatario || '-'}</div>
+                        <div className="text-xs text-slate-500">
+                          {[e.cpf ? `CPF ${e.cpf}` : null, e.cidade && e.estado ? `${e.cidade}/${e.estado}` : e.cep]
+                            .filter(Boolean)
+                            .join(' • ')}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3 align-top">
+                        <select
+                          value={item.promotorId}
+                          onChange={(ev) => trocarPromotor(item.uid, ev.target.value)}
+                          className="h-8 w-full rounded-md border border-line bg-white px-2 text-xs text-ink"
+                        >
+                          <option value="">-- Selecionar promotor --</option>
+                          {funcionarios.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.nome}{f.cpf ? ` (${f.cpf})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3 align-top">
+                        <select
+                          value={item.empresaId}
+                          onChange={(ev) => atualizarItem(item.uid, { empresaId: ev.target.value })}
+                          className="h-8 w-full rounded-md border border-line bg-white px-2 text-xs text-ink"
+                        >
+                          <option value="">-- Sem empresa --</option>
+                          {empresas.map((emp) => (
+                            <option key={emp.id} value={emp.id}>{emp.nome}</option>
+                          ))}
+                        </select>
+                        {func && (func.conta || func.cdc) && (
+                          <div className="mt-1 text-[11px] text-slate-500">
+                            {[func.conta ? `Conta: ${func.conta}` : null, func.cdc ? `CDC: ${func.cdc}` : null]
+                              .filter(Boolean)
+                              .join(' • ')}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 text-right align-top tabular-nums text-slate-600">
+                        {formatarMoeda(item.valorMandaBem)}
+                      </td>
+
+                      <td className="px-4 py-3 text-right align-top">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={item.valorCobrado}
+                          onChange={(ev) =>
+                            atualizarItem(item.uid, { valorCobrado: Number(ev.target.value) || 0 })
+                          }
+                          className="h-8 w-24 rounded-md border border-line bg-white px-2 text-right text-xs font-medium text-ink tabular-nums"
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
+    </div>
+  );
+}
