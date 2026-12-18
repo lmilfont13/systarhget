@@ -1,3 +1,4 @@
+import { supabase } from './supabase';
 import { TIPOS_DESPESA_SPAR, TOMADORES_PADRAO } from '../pdf/reembolsosPdf';
 
 const MODELOS_STORAGE_KEY = 'systarhget:modelos-despesa:v1';
@@ -125,4 +126,108 @@ export function salvarTomadorPersonalizado(novo) {
     // ignora
   }
   return [...TOMADORES_PADRAO, ...atualizado];
+}
+
+function mapearModeloDoBanco(row) {
+  return {
+    id: row.id,
+    nome: row.nome,
+    cliente: row.cliente || '',
+    cidade: row.cidade || 'FORTALEZA',
+    tomadorId: row.tomador_id || '',
+    job: row.job || 'REEMBOLSO',
+    descricao: row.descricao || '',
+    tipoDespesa: TIPOS_DESPESA_SPAR.includes(row.tipo_despesa) ? row.tipo_despesa : 'Outras despesas',
+    qtd: Number(row.qtd) || 1,
+    valorUnit: Number(row.valor_unit) || 0,
+  };
+}
+
+function mapearModeloParaBanco(m) {
+  return {
+    id: m.id,
+    nome: m.nome,
+    cliente: m.cliente || '',
+    cidade: m.cidade || 'FORTALEZA',
+    tomador_id: m.tomadorId || '',
+    job: m.job || 'REEMBOLSO',
+    descricao: m.descricao || '',
+    tipo_despesa: m.tipoDespesa || 'Outras despesas',
+    qtd: Number(m.qtd) || 1,
+    valor_unit: Number(m.valorUnit) || 0,
+  };
+}
+
+function mapearTomadorDoBanco(row) {
+  return {
+    id: row.id,
+    label: row.label,
+    razaoSocial: row.razao_social || '',
+    cnpj: row.cnpj || '',
+    endereco: row.endereco || '',
+    contato: row.contato || '',
+    telefone: row.telefone || '',
+    email: row.email || '',
+    sparEmpresa: row.spar_empresa || 'temporarios',
+  };
+}
+
+export async function listarModelosBanco() {
+  const { data, error } = await supabase
+    .from('modelos_reembolso')
+    .select('*')
+    .order('criado_em', { ascending: true });
+  if (error) throw error;
+  const lista = (data || []).map(mapearModeloDoBanco);
+  salvarModelosDespesa(lista);
+  return lista;
+}
+
+export async function salvarModeloBanco(modelo) {
+  const payload = mapearModeloParaBanco(modelo);
+  const { data, error } = await supabase
+    .from('modelos_reembolso')
+    .upsert(payload, { onConflict: 'id' })
+    .select()
+    .single();
+  if (error) throw error;
+  return mapearModeloDoBanco(data);
+}
+
+export async function excluirModeloBanco(id) {
+  const { error } = await supabase
+    .from('modelos_reembolso')
+    .delete()
+    .eq('id', id);
+  if (error) throw error;
+}
+
+export async function listarTomadoresBanco() {
+  const { data, error } = await supabase
+    .from('tomadores_reembolso')
+    .select('*')
+    .order('criado_em', { ascending: true });
+  if (error) throw error;
+  return (data || []).map(mapearTomadorDoBanco);
+}
+
+export async function salvarTomadorBanco(tomador) {
+  const payload = {
+    id: tomador.id,
+    label: tomador.label,
+    razao_social: tomador.razaoSocial || '',
+    cnpj: tomador.cnpj || '',
+    endereco: tomador.endereco || '',
+    contato: tomador.contato || '',
+    telefone: tomador.telefone || '',
+    email: tomador.email || '',
+    spar_empresa: tomador.sparEmpresa || 'temporarios',
+  };
+  const { data, error } = await supabase
+    .from('tomadores_reembolso')
+    .upsert(payload, { onConflict: 'id' })
+    .select()
+    .single();
+  if (error) throw error;
+  return mapearTomadorDoBanco(data);
 }

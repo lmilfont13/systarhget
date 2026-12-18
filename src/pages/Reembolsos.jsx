@@ -11,8 +11,13 @@ import {
   carregarModelosDespesa,
   carregarTomadoresSalvos,
   competenciaPorOffset,
+  excluirModeloBanco,
+  listarModelosBanco,
+  listarTomadoresBanco,
   resolverVariaveisModelo,
+  salvarModeloBanco,
   salvarModelosDespesa,
+  salvarTomadorBanco,
   salvarTomadorPersonalizado,
 } from '../lib/modelosDespesa';
 import { PageHeader, Panel, Button } from '../components/ui';
@@ -152,6 +157,18 @@ export default function Reembolsos() {
         setEmpresas(ord);
       })
       .catch(() => {});
+
+    listarModelosBanco()
+      .then((lista) => {
+        if (lista.length > 0) setModelos(lista);
+      })
+      .catch(() => {});
+
+    listarTomadoresBanco()
+      .then((lista) => {
+        if (lista.length > 0) setTomadores(lista);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -188,7 +205,7 @@ export default function Reembolsos() {
     return false;
   }
 
-  function salvarTomadorAtual() {
+  async function salvarTomadorAtual() {
     if (!tomadorRazaoSocial.trim()) {
       toast.error('Preencha a Razão Social para salvar nos tomadores rápidos.');
       return;
@@ -205,9 +222,16 @@ export default function Reembolsos() {
       email: tomadorEmail.trim(),
       sparEmpresa,
     };
-    const atualizados = salvarTomadorPersonalizado(novo);
-    setTomadores(atualizados);
-    toast.success('Tomador salvo na lista rápida!');
+    try {
+      const salvo = await salvarTomadorBanco(novo);
+      setTomadores((prev) => [...prev.filter((t) => t.id !== salvo.id), salvo]);
+      toast.success('Tomador salvo no banco para todos os computadores!');
+    } catch (err) {
+      console.error('Erro ao salvar tomador no banco:', err);
+      const atualizados = salvarTomadorPersonalizado(novo);
+      setTomadores(atualizados);
+      toast.success('Tomador salvo localmente.');
+    }
   }
 
   function alterarCompetencia(novaComp) {
@@ -276,7 +300,7 @@ export default function Reembolsos() {
     setItens((prev) => (prev.length > 1 ? prev.filter((i) => i.uid !== uid) : prev));
   }
 
-  function salvarModeloModal() {
+  async function salvarModeloModal() {
     if (!editModelo.nome.trim() || !editModelo.descricao.trim()) {
       toast.error('Informe o nome do modelo e a descrição da despesa.');
       return;
@@ -286,26 +310,38 @@ export default function Reembolsos() {
       id: editModelo.id || `mod-${Date.now()}`,
       nome: editModelo.nome.trim(),
       cliente: editModelo.cliente.trim(),
-      cidade: editModelo.cidade.trim(),
+      cidade: editModelo.cidade.trim() || 'FORTALEZA',
       job: editModelo.job.trim() || 'REEMBOLSO',
       qtd: Number(editModelo.qtd) || 1,
       valorUnit: Number(editModelo.valorUnit) || 0,
     };
-    const lista = editModelo.id
-      ? modelos.map((m) => (m.id === registro.id ? registro : m))
-      : [...modelos, registro];
-    setModelos(lista);
-    salvarModelosDespesa(lista);
-    setEditModelo(modeloEmBranco());
-    toast.success('Modelo de despesa salvo!');
+    try {
+      const salvo = await salvarModeloBanco(registro);
+      const lista = editModelo.id
+        ? modelos.map((m) => (m.id === salvo.id ? salvo : m))
+        : [...modelos, salvo];
+      setModelos(lista);
+      salvarModelosDespesa(lista);
+      setEditModelo(modeloEmBranco());
+      toast.success('Modelo salvo no banco para todos os computadores!');
+    } catch (err) {
+      console.error('Erro ao salvar modelo no banco:', err);
+      toast.error('Não consegui salvar no banco agora.');
+    }
   }
 
-  function excluirModelo(id) {
-    const lista = modelos.filter((m) => m.id !== id);
-    setModelos(lista);
-    salvarModelosDespesa(lista);
-    if (editModelo.id === id) setEditModelo(modeloEmBranco());
-    toast.success('Modelo removido.');
+  async function excluirModelo(id) {
+    try {
+      await excluirModeloBanco(id);
+      const lista = modelos.filter((m) => m.id !== id);
+      setModelos(lista);
+      salvarModelosDespesa(lista);
+      if (editModelo.id === id) setEditModelo(modeloEmBranco());
+      toast.success('Modelo removido.');
+    } catch (err) {
+      console.error('Erro ao excluir modelo no banco:', err);
+      toast.error('Não consegui remover o modelo agora.');
+    }
   }
 
   function montarPayload() {
