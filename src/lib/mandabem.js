@@ -283,11 +283,12 @@ export async function gerarPdfFaturaEmpresa({ empresa, itens = [], funcionarios 
     y -= 18;
 
     // Cabeçalho da tabela
-    page.drawText('Data', { x: margem, y, size: 8.5, font: fontBold, color: corTexto });
-    page.drawText('Promotor', { x: margem + 62, y, size: 8.5, font: fontBold, color: corTexto });
-    page.drawText('Conta / CDC', { x: margem + 220, y, size: 8.5, font: fontBold, color: corTexto });
-    page.drawText('Rastreio / Servico', { x: margem + 315, y, size: 8.5, font: fontBold, color: corTexto });
-    page.drawText('Valor', { x: largura - margem - 52, y, size: 8.5, font: fontBold, color: corTexto });
+    page.drawText('Data', { x: margem, y, size: 8.2, font: fontBold, color: corTexto });
+    page.drawText('Promotor', { x: margem + 58, y, size: 8.2, font: fontBold, color: corTexto });
+    page.drawText('Conta / CDC', { x: margem + 195, y, size: 8.2, font: fontBold, color: corTexto });
+    page.drawText('Rastreio / Servico', { x: margem + 275, y, size: 8.2, font: fontBold, color: corTexto });
+    page.drawText('Situacao', { x: margem + 390, y, size: 8.2, font: fontBold, color: corTexto });
+    page.drawText('Valor', { x: largura - margem - 48, y, size: 8.2, font: fontBold, color: corTexto });
     y -= 6;
     page.drawLine({ start: { x: margem, y }, end: { x: largura - margem, y }, thickness: 0.6, color: corLinha });
     y -= 13;
@@ -309,18 +310,20 @@ export async function gerarPdfFaturaEmpresa({ empresa, itens = [], funcionarios 
 
     const contaCdc = [func?.conta, func?.cdc].filter(Boolean).join(' / ') || '-';
     const rastreioServ = [e.rastreio, e.servico].filter(Boolean).join(' - ') || '-';
+    const situacao = /entregue/i.test(e.status || '') ? 'Entregue' : (e.status || '-');
 
-    page.drawText(textoPdf(formatarDataBr(e.data || '-'), 12), { x: margem, y, size: 8.2, font, color: corTexto });
-    page.drawText(textoPdf(func?.nome || e.destinatario || 'Nao vinculado', 30), {
-      x: margem + 62,
+    page.drawText(textoPdf(formatarDataBr(e.data || '-'), 12), { x: margem, y, size: 8, font, color: corTexto });
+    page.drawText(textoPdf(func?.nome || e.destinatario || 'Nao vinculado', 25), {
+      x: margem + 58,
       y,
-      size: 8.2,
+      size: 8,
       font,
       color: corTexto,
     });
-    page.drawText(textoPdf(contaCdc, 18), { x: margem + 220, y, size: 8.2, font, color: corSuave });
-    page.drawText(textoPdf(rastreioServ, 26), { x: margem + 315, y, size: 8.2, font, color: corTexto });
-    page.drawText(formatarMoeda(valor), { x: largura - margem - 58, y, size: 8.2, font: fontBold, color: corTexto });
+    page.drawText(textoPdf(contaCdc, 14), { x: margem + 195, y, size: 8, font, color: corSuave });
+    page.drawText(textoPdf(rastreioServ, 21), { x: margem + 275, y, size: 8, font, color: corTexto });
+    page.drawText(textoPdf(situacao, 16), { x: margem + 390, y, size: 8, font, color: corTexto });
+    page.drawText(formatarMoeda(valor), { x: largura - margem - 52, y, size: 8, font: fontBold, color: corTexto });
 
     y -= 6;
     page.drawLine({ start: { x: margem, y }, end: { x: largura - margem, y }, thickness: 0.4, color: corLinha });

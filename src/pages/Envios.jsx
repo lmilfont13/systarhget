@@ -631,8 +631,19 @@ export default function Envios() {
                       <td className="px-4 py-3 align-top">
                         <div className="font-medium text-ink">{e.rastreio || e.id}</div>
                         <div className="text-xs text-slate-500">
-                          {[e.servico, formatarDataBr(e.data), e.status].filter(Boolean).join(' • ')}
+                          {[e.servico, formatarDataBr(e.data)].filter(Boolean).join(' • ')}
                         </div>
+                        {e.status && (
+                          <span
+                            className={`mt-1 inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                              /entregue/i.test(e.status)
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                : 'border-slate-200 bg-slate-50 text-slate-600'
+                            }`}
+                          >
+                            {/entregue/i.test(e.status) ? 'Entregue' : e.status}
+                          </span>
+                        )}
                       </td>
 
                       <td className="px-4 py-3 align-top">
