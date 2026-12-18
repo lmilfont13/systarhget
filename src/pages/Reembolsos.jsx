@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   FileText, Plus, Trash2, Download, Building2, Receipt, Files, Sparkles,
@@ -135,6 +135,13 @@ export default function Reembolsos() {
   // Modal de gerenciamento de modelos
   const [modalModelos, setModalModelos] = useState(false);
   const [editModelo, setEditModelo] = useState(modeloEmBranco);
+  const nomeModeloRef = useRef(null);
+
+  useEffect(() => {
+    if (!modalModelos) return undefined;
+    const t = setTimeout(() => nomeModeloRef.current?.focus(), 30);
+    return () => clearTimeout(t);
+  }, [modalModelos]);
 
   useEffect(() => {
     listarEmpresas()
@@ -832,7 +839,10 @@ export default function Reembolsos() {
                   <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Modelos salvos</p>
                   <button
                     type="button"
-                    onClick={() => setEditModelo(modeloEmBranco())}
+                    onClick={() => {
+                      setEditModelo(modeloEmBranco());
+                      setTimeout(() => nomeModeloRef.current?.focus(), 0);
+                    }}
                     className="text-xs font-medium text-brand-700 hover:underline"
                   >
                     + Novo modelo
@@ -885,6 +895,7 @@ export default function Reembolsos() {
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600">Nome do botão (ex: Colgate — Armazenamento)</label>
                   <input
+                    ref={nomeModeloRef}
                     type="text"
                     value={editModelo.nome}
                     onChange={(e) => setEditModelo((p) => ({ ...p, nome: e.target.value }))}
