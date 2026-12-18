@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Truck, Download, FileText, RefreshCw, AlertTriangle, CheckCircle2,
-  Building2, Search, Sparkles,
+  Building2, Search, Sparkles, ChevronDown, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -47,6 +47,151 @@ const ATALHOS_PERIODO = [
   { id: 'mes_anterior', label: 'Mês anterior' },
 ];
 
+function SeletorPromotor({ value, funcionarios, onChange }) {
+  const [aberto, setAberto] = useState(false);
+  const [busca, setBusca] = useState('');
+  const [pos, setPos] = useState({ top: 0, left: 0, width: 260 });
+  const btnRef = useRef(null);
+  const boxRef = useRef(null);
+  const inputRef = useRef(null);
+
+  const selecionado = useMemo(
+    () => funcionarios.find((f) => f.id === value) || null,
+    [funcionarios, value],
+  );
+
+  const filtrados = useMemo(() => {
+    const q = normalizarTexto(busca);
+    const dig = soDigitos(busca);
+    if (!q && !dig) return funcionarios;
+    return funcionarios.filter((f) => {
+      const nomeMatch = q && normalizarTexto(f.nome).includes(q);
+      const cpfMatch = dig && soDigitos(f.cpf).includes(dig);
+      return nomeMatch || cpfMatch;
+    });
+  }, [funcionarios, busca]);
+
+  useEffect(() => {
+    if (!aberto) return undefined;
+    const atualizarPos = () => {
+      const rect = btnRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setPos({
+        top: rect.bottom + 4,
+        left: rect.left,
+        width: Math.max(rect.width, 280),
+      });
+    };
+    atualizarPos();
+    const timer = setTimeout(() => inputRef.current?.focus(), 0);
+
+    const onMouseDown = (ev) => {
+      if (boxRef.current?.contains(ev.target) || btnRef.current?.contains(ev.target)) return;
+      setAberto(false);
+    };
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape') setAberto(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', atualizarPos, true);
+    window.addEventListener('resize', atualizarPos);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', atualizarPos, true);
+      window.removeEventListener('resize', atualizarPos);
+    };
+  }, [aberto]);
+
+  return (
+    <div className="relative">
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={() => {
+          setBusca('');
+          setAberto((v) => !v);
+        }}
+        className="flex h-8 w-full items-center justify-between gap-2 rounded-md border border-line bg-white px-2.5 text-left text-xs text-ink hover:border-slate-300"
+      >
+        <span className={selecionado ? 'truncate font-medium' : 'truncate text-slate-400'}>
+          {selecionado
+            ? `${selecionado.nome}${selecionado.cpf ? ` (${selecionado.cpf})` : ''}`
+            : '-- Selecionar promotor --'}
+        </span>
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+      </button>
+
+      {aberto && (
+        <div
+          ref={boxRef}
+          style={{ position: 'fixed', top: pos.top, left: pos.left, width: pos.width, zIndex: 60 }}
+          className="rounded-lg border border-line bg-white shadow-lg"
+        >
+          <div className="flex items-center gap-1.5 border-b border-line-soft px-2.5 py-2">
+            <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <input
+              ref={inputRef}
+              type="text"
+              value={busca}
+              onChange={(e) => setBusca(e.target.value)}
+              placeholder="Buscar por nome ou CPF..."
+              className="w-full bg-transparent text-xs text-ink outline-none placeholder:text-slate-400"
+            />
+            {busca && (
+              <button
+                type="button"
+                onClick={() => setBusca('')}
+                className="text-slate-400 hover:text-slate-600"
+                aria-label="Limpar busca"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="max-h-60 overflow-y-auto py-1 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                onChange('');
+                setAberto(false);
+              }}
+              className="flex w-full items-center px-3 py-1.5 text-left text-slate-500 hover:bg-slate-50"
+            >
+              -- Limpar seleção --
+            </button>
+            {filtrados.length === 0 ? (
+              <div className="px-3 py-3 text-center text-slate-400">
+                Nenhum promotor encontrado.
+              </div>
+            ) : (
+              filtrados.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    onChange(f.id);
+                    setAberto(false);
+                  }}
+                  className={`flex w-full flex-col px-3 py-1.5 text-left hover:bg-brand-50 ${
+                    f.id === value ? 'bg-brand-50 font-semibold text-brand-700' : 'text-ink'
+                  }`}
+                >
+                  <span className="truncate">{f.nome}</span>
+                  {f.cpf && <span className="text-[10px] text-slate-400">CPF: {f.cpf}</span>}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function baixarArquivo(conteudo, nomeArquivo, tipoMime) {
   const blob = new Blob([conteudo], { type: tipoMime });
   const url = URL.createObjectURL(blob);
@@ -90,8 +235,14 @@ export default function Envios() {
     Promise.all([listarFuncionarios(), listarEmpresas()])
       .then(([funcs, emps]) => {
         if (!ativo) return;
-        setFuncionarios(funcs || []);
-        setEmpresas(emps || []);
+        const funcsOrdenados = [...(funcs || [])].sort((a, b) =>
+          String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' }),
+        );
+        const empsOrdenadas = [...(emps || [])].sort((a, b) =>
+          String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' }),
+        );
+        setFuncionarios(funcsOrdenados);
+        setEmpresas(empsOrdenadas);
       })
       .catch((err) => {
         console.error('Erro ao carregar cadastros:', err);
@@ -656,18 +807,11 @@ export default function Envios() {
                       </td>
 
                       <td className="px-4 py-3 align-top">
-                        <select
+                        <SeletorPromotor
                           value={item.promotorId}
-                          onChange={(ev) => trocarPromotor(item.uid, ev.target.value)}
-                          className="h-8 w-full rounded-md border border-line bg-white px-2 text-xs text-ink"
-                        >
-                          <option value="">-- Selecionar promotor --</option>
-                          {funcionarios.map((f) => (
-                            <option key={f.id} value={f.id}>
-                              {f.nome}{f.cpf ? ` (${f.cpf})` : ''}
-                            </option>
-                          ))}
-                        </select>
+                          funcionarios={funcionarios}
+                          onChange={(novoId) => trocarPromotor(item.uid, novoId)}
+                        />
                         <div className="mt-1 flex items-center gap-1.5">
                           <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.cls}`}>
                             {badge.label}
