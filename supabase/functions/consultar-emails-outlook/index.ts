@@ -4,7 +4,7 @@
 import { CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 import { buscarEmailsImap } from './imap.ts';
 
-const MODELO_IA = 'claude-sonnet-4-5';
+const MODELO_IA = 'claude-sonnet-5-5';
 const CODIGOS_DOCS = [
   'rg',
   'cpf',
