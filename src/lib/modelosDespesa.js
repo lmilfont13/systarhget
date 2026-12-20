@@ -278,3 +278,54 @@ export async function excluirTomadorBanco(id) {
     .eq('id', id);
   if (error) throw error;
 }
+
+export async function obterProximoNumeroReciboBanco(numeroBase = 5394) {
+  const { data, error } = await supabase
+    .from('reembolsos_emitidos')
+    .select('numero')
+    .order('numero', { ascending: false })
+    .limit(1);
+  if (error) throw error;
+  const maior = Number(data?.[0]?.numero) || 0;
+  return String(Math.max(maior, numeroBase) + 1).padStart(7, '0');
+}
+
+export async function listarHistoricoReembolsosBanco(limite = 25) {
+  const { data, error } = await supabase
+    .from('reembolsos_emitidos')
+    .select('*')
+    .order('criado_em', { ascending: false })
+    .limit(limite);
+  if (error) throw error;
+  return data || [];
+}
+
+export async function registrarEmissaoReembolsoBanco({
+  numeroFormatado,
+  cliente,
+  competencia,
+  documentoTipo,
+  tomadorRazao,
+  total,
+  itens,
+  dados,
+}) {
+  const num = Number(String(numeroFormatado || '').replace(/\D/g, '')) || 0;
+  const { data, error } = await supabase
+    .from('reembolsos_emitidos')
+    .insert({
+      numero: num,
+      numero_formatado: String(numeroFormatado || String(num).padStart(7, '0')),
+      cliente: String(cliente || ''),
+      competencia: String(competencia || ''),
+      documento_tipo: String(documentoTipo || 'recibo'),
+      tomador_razao: String(tomadorRazao || ''),
+      total: Number(total) || 0,
+      itens: itens || [],
+      dados: dados || {},
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}

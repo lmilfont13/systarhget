@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   FileText, Plus, Trash2, Download, Building2, Receipt, Files, Sparkles,
-  Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check, Search, Zap, Truck,
+  Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check, Search, Zap, Truck, History,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -23,8 +23,11 @@ import {
   excluirModeloBanco,
   excluirTomadorBanco,
   intervaloDaCompetencia,
+  listarHistoricoReembolsosBanco,
   listarModelosBanco,
   listarTomadoresBanco,
+  obterProximoNumeroReciboBanco,
+  registrarEmissaoReembolsoBanco,
   resolverVariaveisModelo,
   salvarModeloBanco,
   salvarModelosDespesa,
@@ -119,7 +122,10 @@ export default function Reembolsos() {
   const [clienteAtivoId, setClienteAtivoId] = useState(() => (stInicial ? '' : tomadores[0]?.id || ''));
   const [mostrarCabecalho, setMostrarCabecalho] = useState(false);
   const [mostrarAnexos, setMostrarAnexos] = useState(false);
+  const [mostrarHistorico, setMostrarHistorico] = useState(false);
+  const [historico, setHistorico] = useState([]);
   const [buscaCliente, setBuscaCliente] = useState('');
+  const [somenteEmpresaMb, setSomenteEmpresaMb] = useState(false);
 
   const [numeroRecibo, setNumeroRecibo] = useState(proximoNumeroRecibo);
   const [dataEmissao, setDataEmissao] = useState(hojeBr);
@@ -230,6 +236,14 @@ export default function Reembolsos() {
           }
         }
       })
+      .catch(() => {});
+
+    obterProximoNumeroReciboBanco()
+      .then((num) => setNumeroRecibo(num))
+      .catch(() => {});
+
+    listarHistoricoReembolsosBanco()
+      .then((lista) => setHistorico(lista))
       .catch(() => {});
   }, []);
 
@@ -436,9 +450,28 @@ export default function Reembolsos() {
       }
       const lista = Array.isArray(data?.envios) ? data.envios : [];
       const conciliados = conciliarEnvios(lista, funcionarios);
-      setEnviosMandaBem(conciliados);
+      const qCli = normalizarTexto(cliente);
+      const qRazao = normalizarTexto(tomadorRazaoSocial);
+      let qtdBate = 0;
+      const marcados = conciliados.map((item) => {
+        const emp = empresas.find((e) => e.id === item.empresaId);
+        const empNorm = normalizarTexto(emp?.nome || '');
+        const bate =
+          Boolean(empNorm) &&
+          ((qCli && (empNorm.includes(qCli) || qCli.includes(empNorm))) ||
+            (qRazao && (empNorm.includes(qRazao) || qRazao.includes(empNorm))));
+        if (bate) qtdBate += 1;
+        return { ...item, _bateCliente: bate };
+      });
+      const comFiltro = qtdBate > 0;
+      setSomenteEmpresaMb(comFiltro);
+      setEnviosMandaBem(
+        comFiltro ? marcados.map((i) => ({ ...i, incluir: i._bateCliente })) : marcados,
+      );
       if (conciliados.length === 0) {
         toast.info(`Nenhum envio encontrado na Manda Bem em ${competencia}.`);
+      } else if (comFiltro) {
+        toast.success(`${qtdBate} envio(s) encontrado(s) para ${cliente || 'este cliente'} (de ${conciliados.length} no período).`);
       }
     } catch (err) {
       console.error('Erro ao buscar Manda Bem em Reembolsos:', err);
@@ -616,8 +649,6 @@ export default function Reembolsos() {
       if (qual === 'recibo' || qual === 'combo') {
         const bytesRecibo = await gerarPdfReciboTarhget(dados);
         baixarPdf(bytesRecibo, `recibo-tarhget-${numeroRecibo}-${slug}.pdf`);
-        registrarNumeroRecibo(numeroRecibo);
-        setNumeroRecibo(proximoNumeroRecibo());
       }
       if (qual === 'spar' || (qual === 'combo' && documentoPadrao === 'spar')) {
         const bytesSpar = await gerarPdfFormularioSpar(dados);
@@ -626,10 +657,26 @@ export default function Reembolsos() {
       if (qual === 'nd' || (qual === 'combo' && documentoPadrao === 'nd')) {
         const bytesNd = await gerarPdfNotaDebito(dados);
         baixarPdf(bytesNd, `nota-debito-${numeroRecibo}-${slug}.pdf`);
-        if (qual === 'nd') {
-          registrarNumeroRecibo(numeroRecibo);
-          setNumeroRecibo(proximoNumeroRecibo());
-        }
+      }
+
+      if (qual !== 'spar') {
+        registrarNumeroRecibo(numeroRecibo);
+        registrarEmissaoReembolsoBanco({
+          numeroFormatado: numeroRecibo,
+          cliente,
+          competencia,
+          documentoTipo: qual === 'combo' ? documentoPadrao : qual,
+          tomadorRazao: tomadorRazaoSocial,
+          total: totalGeral,
+          itens,
+          dados,
+        })
+          .then((reg) => {
+            setHistorico((prev) => [reg, ...prev]);
+            return obterProximoNumeroReciboBanco();
+          })
+          .then((prox) => setNumeroRecibo(prox))
+          .catch(() => setNumeroRecibo(proximoNumeroRecibo()));
       }
 
       toast.success(
@@ -701,7 +748,6 @@ export default function Reembolsos() {
       const bytesRecibo = await gerarPdfReciboTarhget(dados);
       baixarPdf(bytesRecibo, `recibo-tarhget-${numeroRecibo}-${slug}.pdf`);
       registrarNumeroRecibo(numeroRecibo);
-      setNumeroRecibo(proximoNumeroRecibo());
 
       if (docPadrao === 'spar') {
         const bytesSpar = await gerarPdfFormularioSpar(dados);
@@ -710,6 +756,23 @@ export default function Reembolsos() {
         const bytesNd = await gerarPdfNotaDebito(dados);
         baixarPdf(bytesNd, `nota-debito-${numeroRecibo}-${slug}.pdf`);
       }
+
+      registrarEmissaoReembolsoBanco({
+        numeroFormatado: numeroRecibo,
+        cliente: novoCliente,
+        competencia,
+        documentoTipo: docPadrao,
+        tomadorRazao: t.razaoSocial || '',
+        total: itemPronto.qtd * itemPronto.valorUnit,
+        itens: [itemPronto],
+        dados,
+      })
+        .then((reg) => {
+          setHistorico((prev) => [reg, ...prev]);
+          return obterProximoNumeroReciboBanco();
+        })
+        .then((prox) => setNumeroRecibo(prox))
+        .catch(() => setNumeroRecibo(proximoNumeroRecibo()));
 
       toast.success(`Emissão relâmpago concluída para ${novoCliente}!`);
     } catch (err) {
@@ -1372,16 +1435,92 @@ export default function Reembolsos() {
         </div>
       </Panel>
 
-      {/* Seção secundária recolhível para arquivos externos PDF / Excel */}
+      {/* Histórico de Recibos / NDs Emitidos + Arquivos Anexados */}
       <div className="space-y-3">
-        <button
-          type="button"
-          onClick={() => setMostrarAnexos((v) => !v)}
-          className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 hover:text-ink"
-        >
-          {mostrarAnexos ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-          {mostrarAnexos ? 'Ocultar arquivos modelo anexados (PDF / Excel)' : 'Abrir arquivos modelo anexados (PDF / Excel)'}
-        </button>
+        <div className="flex flex-wrap items-center gap-6">
+          <button
+            type="button"
+            onClick={() => setMostrarHistorico((v) => !v)}
+            className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 hover:text-ink"
+          >
+            <History className="h-4 w-4" />
+            {mostrarHistorico
+              ? `Ocultar histórico de emissões (${historico.length})`
+              : `Histórico de recibos / NDs emitidos (${historico.length})`}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMostrarAnexos((v) => !v)}
+            className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 hover:text-ink"
+          >
+            {mostrarAnexos ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            {mostrarAnexos ? 'Ocultar arquivos modelo anexados (PDF / Excel)' : 'Abrir arquivos modelo anexados (PDF / Excel)'}
+          </button>
+        </div>
+
+        {mostrarHistorico && (
+          <Panel title="Histórico de Recibos / NDs Emitidos" icon={History} meta={`Últimos ${historico.length}`}>
+            {historico.length === 0 ? (
+              <p className="p-5 text-xs text-slate-500">Nenhuma emissão registrada no banco ainda.</p>
+            ) : (
+              <div className="divide-y divide-line-soft">
+                {historico.map((h) => (
+                  <div key={h.id} className="flex flex-col gap-2 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="text-xs">
+                      <span className="font-semibold text-ink">Nº {h.numero_formatado}</span>
+                      <span className="mx-2 text-slate-300">•</span>
+                      <span className="font-medium text-ink">{h.cliente || h.tomador_razao}</span>
+                      <span className="mx-2 text-slate-300">•</span>
+                      <span className="text-slate-500">{h.competencia}</span>
+                      <span className="mx-2 text-slate-300">•</span>
+                      <span className="font-semibold text-brand-700">{formatarMoeda(h.total)}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          const d = h.dados || {};
+                          if (d.cliente) setCliente(d.cliente);
+                          if (d.competencia) setCompetencia(d.competencia);
+                          if (d.tomadorRazaoSocial) setTomadorRazaoSocial(d.tomadorRazaoSocial);
+                          if (d.tomadorCnpj) setTomadorCnpj(d.tomadorCnpj);
+                          if (Array.isArray(h.itens) && h.itens.length > 0) {
+                            setItens(h.itens.map((it, idx) => ({ ...criarItemVazio(), ...it, uid: `hist-${idx}-${Date.now()}` })));
+                          }
+                          toast.success(`Dados da emissão Nº ${h.numero_formatado} carregados na tela.`);
+                        }}
+                      >
+                        Carregar
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={async () => {
+                          const d = { ...(h.dados || {}), itens: h.itens || [], numeroRecibo: h.numero_formatado };
+                          const slug = normalizarTexto(h.cliente || 'cliente').replace(/\s+/g, '-') || 'reembolso';
+                          const b1 = await gerarPdfReciboTarhget(d);
+                          baixarPdf(b1, `recibo-tarhget-${h.numero_formatado}-${slug}.pdf`);
+                          if (h.documento_tipo === 'nd') {
+                            const b2 = await gerarPdfNotaDebito(d);
+                            baixarPdf(b2, `nota-debito-${h.numero_formatado}-${slug}.pdf`);
+                          } else if (h.documento_tipo === 'spar') {
+                            const b2 = await gerarPdfFormularioSpar(d);
+                            baixarPdf(b2, `formulario-spar-${slug}.pdf`);
+                          }
+                          toast.success(`PDF(s) da emissão Nº ${h.numero_formatado} reemitidos!`);
+                        }}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Reemitir PDF
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+        )}
 
         {mostrarAnexos && (
           <ModelosAnexadosPanel
@@ -1423,21 +1562,38 @@ export default function Reembolsos() {
               </button>
             </div>
 
-            <div className="flex flex-wrap items-end gap-3 border-b border-line-soft bg-slate-50/70 px-5 py-3">
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-slate-600">CEP de origem (para cotar R$)</label>
-                <input
-                  type="text"
-                  maxLength={8}
-                  placeholder="00000000"
-                  value={cepOrigemMb}
-                  onChange={(e) => setCepOrigemMb(soDigitos(e.target.value).slice(0, 8))}
-                  className="h-8 w-32 rounded-md border border-line bg-white px-2.5 text-xs text-ink tabular-nums"
-                />
+            <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line-soft bg-slate-50/70 px-5 py-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-600">CEP de origem (para cotar R$)</label>
+                  <input
+                    type="text"
+                    maxLength={8}
+                    placeholder="00000000"
+                    value={cepOrigemMb}
+                    onChange={(e) => setCepOrigemMb(soDigitos(e.target.value).slice(0, 8))}
+                    className="h-8 w-32 rounded-md border border-line bg-white px-2.5 text-xs text-ink tabular-nums"
+                  />
+                </div>
+                <Button size="sm" variant="secondary" disabled={buscandoMandaBem} onClick={buscarEnviosMandaBemNaTela}>
+                  {buscandoMandaBem ? 'Consultando Manda Bem...' : 'Atualizar / Recotar valores'}
+                </Button>
               </div>
-              <Button size="sm" variant="secondary" disabled={buscandoMandaBem} onClick={buscarEnviosMandaBemNaTela}>
-                {buscandoMandaBem ? 'Consultando Manda Bem...' : 'Atualizar / Recotar valores'}
-              </Button>
+              {enviosMandaBem.some((x) => x._bateCliente) && (
+                <button
+                  type="button"
+                  onClick={() => setSomenteEmpresaMb((v) => !v)}
+                  className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                    somenteEmpresaMb
+                      ? 'border-brand-600 bg-brand-600 text-white'
+                      : 'border-line bg-white text-slate-600'
+                  }`}
+                >
+                  {somenteEmpresaMb
+                    ? `Mostrando somente ${cliente} (ver todos: ${enviosMandaBem.length})`
+                    : `Filtrar somente ${cliente}`}
+                </button>
+              )}
             </div>
 
             <div className="p-5">
@@ -1460,7 +1616,10 @@ export default function Reembolsos() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line-soft">
-                      {enviosMandaBem.map((item) => {
+                      {(somenteEmpresaMb
+                        ? enviosMandaBem.filter((x) => x._bateCliente)
+                        : enviosMandaBem
+                      ).map((item) => {
                         const e = item.envio || {};
                         const emp = empresas.find((x) => x.id === item.empresaId);
                         return (
