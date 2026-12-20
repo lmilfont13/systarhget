@@ -26,6 +26,7 @@ export const TOMADORES_PADRAO = [
     telefone: '',
     email: 'nsantana@evertrade.com.br',
     sparEmpresa: 'temporarios',
+    documentoPadrao: 'spar',
   },
   {
     id: 'sb-thiago',
@@ -40,6 +41,7 @@ export const TOMADORES_PADRAO = [
     telefone: '11 9 3498-0779',
     email: 'trozario@evertrade.com.br',
     sparEmpresa: 'temporarios',
+    documentoPadrao: 'spar',
   },
   {
     id: 'pop-trade',
@@ -54,6 +56,7 @@ export const TOMADORES_PADRAO = [
     telefone: '21 97482-6253',
     email: '',
     sparEmpresa: 'temporarios',
+    documentoPadrao: 'nd',
   },
 ];
 

@@ -172,6 +172,7 @@ function mapearTomadorDoBanco(row) {
     telefone: row.telefone || '',
     email: row.email || '',
     sparEmpresa: row.spar_empresa || 'temporarios',
+    documentoPadrao: row.documento_padrao || 'spar',
   };
 }
 
@@ -228,6 +229,7 @@ export async function salvarTomadorBanco(tomador) {
     telefone: tomador.telefone || '',
     email: tomador.email || '',
     spar_empresa: tomador.sparEmpresa || 'temporarios',
+    documento_padrao: tomador.documentoPadrao || 'spar',
   };
   const { data, error } = await supabase
     .from('tomadores_reembolso')

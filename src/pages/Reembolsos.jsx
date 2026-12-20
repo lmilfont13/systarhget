@@ -128,6 +128,7 @@ export default function Reembolsos() {
   const [tomadorEmail, setTomadorEmail] = useState(tomadores[0]?.email || '');
 
   const [sparEmpresa, setSparEmpresa] = useState(() => tomadores[0]?.sparEmpresa || 'temporarios');
+  const [documentoPadrao, setDocumentoPadrao] = useState(() => tomadores[0]?.documentoPadrao || 'spar');
   const [gestor, setGestor] = useState(() => tomadores[0]?.gestor || '');
   const [importanciaAdiantada, setImportanciaAdiantada] = useState(0);
   const [tiposCusto, setTiposCusto] = useState({
@@ -220,6 +221,7 @@ export default function Reembolsos() {
       setTomadorTelefone(t.telefone || '');
       setTomadorEmail(t.email || '');
       if (t.sparEmpresa) setSparEmpresa(t.sparEmpresa);
+      setDocumentoPadrao(t.documentoPadrao || 'spar');
 
       // Se não há despesas preenchidas ainda e existe um modelo vinculado a este cliente, aplica automático
       if (atualizarDespesa) {
@@ -280,6 +282,7 @@ export default function Reembolsos() {
       telefone: tomadorTelefone.trim(),
       email: tomadorEmail.trim(),
       sparEmpresa,
+      documentoPadrao,
     };
     try {
       const salvo = await salvarTomadorBanco(novo);
@@ -459,26 +462,32 @@ export default function Reembolsos() {
       const dados = montarPayload();
       const slug = normalizarTexto(cliente || 'cliente').replace(/\s+/g, '-') || 'reembolso';
 
-      if (qual === 'recibo' || qual === 'ambos') {
+      if (qual === 'recibo' || qual === 'combo') {
         const bytesRecibo = await gerarPdfReciboTarhget(dados);
         baixarPdf(bytesRecibo, `recibo-tarhget-${numeroRecibo}-${slug}.pdf`);
         registrarNumeroRecibo(numeroRecibo);
         setNumeroRecibo(proximoNumeroRecibo());
       }
-      if (qual === 'spar' || qual === 'ambos') {
+      if (qual === 'spar' || (qual === 'combo' && documentoPadrao === 'spar')) {
         const bytesSpar = await gerarPdfFormularioSpar(dados);
         baixarPdf(bytesSpar, `formulario-spar-${slug}.pdf`);
       }
-      if (qual === 'nd') {
+      if (qual === 'nd' || (qual === 'combo' && documentoPadrao === 'nd')) {
         const bytesNd = await gerarPdfNotaDebito(dados);
         baixarPdf(bytesNd, `nota-debito-${numeroRecibo}-${slug}.pdf`);
-        registrarNumeroRecibo(numeroRecibo);
-        setNumeroRecibo(proximoNumeroRecibo());
+        if (qual === 'nd') {
+          registrarNumeroRecibo(numeroRecibo);
+          setNumeroRecibo(proximoNumeroRecibo());
+        }
       }
 
       toast.success(
-        qual === 'ambos'
-          ? 'Os 2 modelos (Recibo Tarhget + Formulário SPAR) foram gerados!'
+        qual === 'combo'
+          ? documentoPadrao === 'nd'
+            ? 'Recibo Tarhget + Nota de Débito gerados!'
+            : documentoPadrao === 'spar'
+              ? 'Recibo Tarhget + Formulário SPAR gerados!'
+              : 'Recibo Tarhget gerado!'
           : qual === 'recibo'
             ? 'Modelo 1 (Recibo Tarhget) gerado!'
             : qual === 'nd'
@@ -497,11 +506,15 @@ export default function Reembolsos() {
     <div className="space-y-6">
       <PageHeader
         title="Reembolsos e Recibos"
-        description="1. Escolha o cliente para trocar o cabeçalho • 2. Confira a competência e despesa • 3. Emita no Modelo 1, Modelo 2 ou ambos."
+        description="O Recibo Tarhget é padrão para todos; ao escolher o cliente, o sistema já identifica o 2º documento vinculado (SPAR ou Nota de Débito)."
         actions={
-          <Button disabled={gerando} onClick={() => emitir('ambos')}>
+          <Button disabled={gerando} onClick={() => emitir('combo')}>
             <Files className="h-4 w-4" />
-            Emitir os 2 Modelos
+            {documentoPadrao === 'nd'
+              ? 'Emitir Recibo + Nota de Débito'
+              : documentoPadrao === 'spar'
+                ? 'Emitir Recibo + Formulário SPAR'
+                : 'Emitir Recibo Tarhget'}
           </Button>
         }
       />
@@ -582,6 +595,13 @@ export default function Reembolsos() {
                       <p className="truncate text-[11px] text-slate-400">
                         {[t.contato, t.cnpj].filter(Boolean).join(' • ')}
                       </p>
+                      <span className="mt-1.5 inline-block rounded border border-line bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                        {t.documentoPadrao === 'nd'
+                          ? 'Recibo + Nota de Débito'
+                          : t.documentoPadrao === 'recibo'
+                            ? 'Somente Recibo Tarhget'
+                            : 'Recibo + Formulário SPAR'}
+                      </span>
                     </div>
                     {tomadores.length > 1 && (
                       <button
@@ -742,7 +762,21 @@ export default function Reembolsos() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">Empresa SPAR</label>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Documento vinculado</label>
+                  <select
+                    value={documentoPadrao}
+                    onChange={(e) => setDocumentoPadrao(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2 text-xs text-ink"
+                  >
+                    <option value="spar">Recibo Tarhget + Formulário SPAR</option>
+                    <option value="nd">Recibo Tarhget + Nota de Débito</option>
+                    <option value="recibo">Somente Recibo Tarhget</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Empresa SPAR (quando usar SPAR)</label>
                   <select
                     value={sparEmpresa}
                     onChange={(e) => setSparEmpresa(e.target.value)}
@@ -1024,16 +1058,22 @@ export default function Reembolsos() {
           <div className="flex flex-col justify-between rounded-xl border border-brand-200 bg-brand-50/40 p-4">
             <div>
               <span className="inline-block rounded bg-brand-600 px-2 py-0.5 text-[11px] font-semibold text-white">
-                Combo SPAR
+                Padrão de {cliente || 'Cliente'}
               </span>
-              <h3 className="mt-2 text-sm font-semibold text-ink">Recibo + Formulário SPAR</h3>
+              <h3 className="mt-2 text-sm font-semibold text-ink">
+                {documentoPadrao === 'nd'
+                  ? 'Recibo + Nota de Débito'
+                  : documentoPadrao === 'spar'
+                    ? 'Recibo + Formulário SPAR'
+                    : 'Somente Recibo Tarhget'}
+              </h3>
               <p className="mt-1 text-xs text-slate-600">
-                Baixa os 2 PDFs juntos para <strong>{cliente || 'o cliente'}</strong> ({formatarMoeda(totalGeral)}).
+                Emissão automática vinculada ao cliente <strong>{cliente || 'atual'}</strong> ({formatarMoeda(totalGeral)}).
               </p>
             </div>
-            <Button className="mt-4 w-full" disabled={gerando} onClick={() => emitir('ambos')}>
+            <Button className="mt-4 w-full" disabled={gerando} onClick={() => emitir('combo')}>
               <Download className="h-4 w-4" />
-              Baixar os 2 PDFs
+              {documentoPadrao === 'recibo' ? 'Baixar Recibo (PDF)' : 'Baixar os 2 PDFs'}
             </Button>
           </div>
         </div>
