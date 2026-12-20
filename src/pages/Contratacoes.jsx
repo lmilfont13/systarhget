@@ -301,14 +301,12 @@ export default function Contratacoes() {
           <div className="mx-5 mb-5 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
             <div className="space-y-1 text-xs">
-              <p className="text-sm font-semibold">Conectar Microsoft 365 / Outlook no Supabase</p>
+              <p className="text-sm font-semibold">Conectar e-mail IMAP (Hostinger) no Supabase</p>
               <p>
-                Para ler a caixa <code className="rounded bg-amber-100 px-1">{caixaEmail}</code> de qualquer computador, cadastre os Secrets{' '}
-                <code className="rounded bg-amber-100 px-1">OUTLOOK_TENANT_ID</code>,{' '}
-                <code className="rounded bg-amber-100 px-1">OUTLOOK_CLIENT_ID</code>,{' '}
-                <code className="rounded bg-amber-100 px-1">OUTLOOK_CLIENT_SECRET</code> e{' '}
-                <code className="rounded bg-amber-100 px-1">OUTLOOK_USER_EMAIL</code> no Supabase (Microsoft Entra ID / Graph API{' '}
-                <code className="rounded bg-amber-100 px-1">Mail.Read</code>). Enquanto isso, você já pode usar{' '}
+                O servidor <code className="rounded bg-amber-100 px-1">imap.hostinger.com</code> e a caixa{' '}
+                <code className="rounded bg-amber-100 px-1">{caixaEmail}</code> já estão prontos. Falta apenas cadastrar o Secret{' '}
+                <code className="rounded bg-amber-100 px-1">IMAP_PASS</code> (a senha do e-mail da Vanessa) no Supabase em{' '}
+                <strong>Edge Functions &gt; Secrets</strong>. Enquanto isso, você já pode usar{' '}
                 <strong>Colar E-mail</strong> acima para extrair candidatos e documentos com IA na hora!
               </p>
             </div>

@@ -1,7 +1,8 @@
-// Consulta e-mails no Microsoft 365 / Outlook (via Microsoft Graph API)
+// Consulta e-mails via IMAP (Hostinger / Outlook Windows)
 // ou analisa texto de e-mail colado, extraindo candidatos, datas de homologação
 // e documentos entregues usando IA (Anthropic).
 import { CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
+import { buscarEmailsImap } from './imap.ts';
 
 const MODELO_IA = 'claude-sonnet-4-5';
 const CODIGOS_DOCS = [
@@ -87,25 +88,6 @@ async function extrairComIA(texto: string, apiKey: string) {
     }));
 }
 
-async function obterTokenGraph(tenantId: string, clientId: string, clientSecret: string): Promise<string> {
-  const form = new URLSearchParams({
-    client_id: clientId,
-    client_secret: clientSecret,
-    scope: 'https://graph.microsoft.com/.default',
-    grant_type: 'client_credentials',
-  });
-  const resp = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: form.toString(),
-  });
-  const json = await resp.json();
-  if (!resp.ok || !json?.access_token) {
-    throw new Error(json?.error_description || 'Falha na autenticação Microsoft 365.');
-  }
-  return String(json.access_token);
-}
-
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return resposta({ erro: 'Método não permitido.' }, 405);
@@ -142,17 +124,16 @@ Deno.serve(async (req) => {
     }
   }
 
-  // Modo Microsoft 365 / Outlook via Microsoft Graph API
-  const tenantId = Deno.env.get('OUTLOOK_TENANT_ID')?.trim();
-  const clientId = Deno.env.get('OUTLOOK_CLIENT_ID')?.trim();
-  const clientSecret = Deno.env.get('OUTLOOK_CLIENT_SECRET')?.trim();
-  const caixaBody = String(body.caixa_email || '').trim();
-  const userEmail = caixaBody || Deno.env.get('OUTLOOK_USER_EMAIL')?.trim();
+  // Modo IMAP (Hostinger / Outlook Windows)
+  const imapHost = Deno.env.get('IMAP_HOST')?.trim() || 'imap.hostinger.com';
+  const imapPort = Number(Deno.env.get('IMAP_PORT') || 993);
+  const imapUser = String(body.caixa_email || '').trim() || Deno.env.get('IMAP_USER')?.trim() || '';
+  const imapPass = Deno.env.get('IMAP_PASS')?.trim() || '';
 
-  if (!tenantId || !clientId || !clientSecret || !userEmail) {
+  if (!imapUser || !imapPass) {
     return resposta(
       {
-        erro: 'Credenciais do Microsoft 365 / Outlook não configuradas (OUTLOOK_TENANT_ID, OUTLOOK_CLIENT_ID, OUTLOOK_CLIENT_SECRET, OUTLOOK_USER_EMAIL).',
+        erro: 'Credenciais IMAP não configuradas no Supabase (IMAP_USER e IMAP_PASS).',
         config_pendente: true,
       },
       503,
@@ -160,56 +141,34 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const token = await obterTokenGraph(tenantId, clientId, clientSecret);
     const dias = Math.min(60, Math.max(1, Number(body.dias) || 15));
-    const desde = new Date(Date.now() - dias * 86400_000).toISOString();
-
-    const url =
-      `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(userEmail)}/messages` +
-      `?$top=20&$select=id,subject,receivedDateTime,from,body,hasAttachments` +
-      `&$expand=attachments($select=name)` +
-      `&$filter=receivedDateTime ge ${desde}` +
-      `&$orderby=receivedDateTime desc`;
-
-    const msgResp = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}` },
+    const mensagens = await buscarEmailsImap({
+      host: imapHost,
+      port: imapPort,
+      user: imapUser,
+      pass: imapPass,
+      dias,
+      limite: 15,
     });
-    const msgJson = await msgResp.json();
-    if (!msgResp.ok) {
-      return resposta({ erro: msgJson?.error?.message || 'Erro ao ler caixa do Outlook.' }, 502);
-    }
 
-    const mensagens = Array.isArray(msgJson?.value) ? msgJson.value : [];
     const palavrasChave = /(contrata|admiss|homolog|document|promotor|aso|ctps|candidato)/i;
-    const relevantes = mensagens.filter((m: Record<string, unknown>) => {
-      const subj = String(m.subject || '');
-      const corpo = limparHtml(String((m.body as Record<string, unknown>)?.content || ''));
-      return palavrasChave.test(subj) || palavrasChave.test(corpo);
-    });
+    const relevantes = mensagens.filter((m) => palavrasChave.test(m.subject) || palavrasChave.test(m.body));
 
     const encontrados: Record<string, unknown>[] = [];
     for (const m of relevantes.slice(0, 8)) {
-      const remetente = String(((m.from as Record<string, unknown>)?.emailAddress as Record<string, unknown>)?.address || '');
-      const assunto = String(m.subject || '');
-      const anexos = Array.isArray(m.attachments)
-        ? m.attachments.map((a: Record<string, unknown>) => String(a.name || '')).filter(Boolean)
-        : [];
       const textoMsg = [
-        `Assunto: ${assunto}`,
-        `De: ${remetente}`,
-        `Data: ${String(m.receivedDateTime || '')}`,
-        anexos.length > 0 ? `Anexos: ${anexos.join(', ')}` : '',
-        `Corpo: ${limparHtml(String((m.body as Record<string, unknown>)?.content || ''))}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
+        `Assunto: ${m.subject}`,
+        `De: ${m.from}`,
+        `Data: ${m.date}`,
+        `Corpo: ${limparHtml(m.body)}`,
+      ].join('\n');
 
       const extraidos = await extrairComIA(textoMsg, anthropicKey);
       for (const c of extraidos) {
         encontrados.push({
           ...c,
-          email_message_id: String(m.id || ''),
-          email_origem: `${assunto} (${remetente})`,
+          email_message_id: `imap-${m.id}`,
+          email_origem: `${m.subject} (${m.from})`,
         });
       }
     }
@@ -219,7 +178,7 @@ Deno.serve(async (req) => {
       total_emails: relevantes.length,
     });
   } catch (e) {
-    console.error('consultar-emails-outlook graph:', e);
-    return resposta({ erro: 'Não consegui consultar os e-mails do Outlook agora.' }, 502);
+    console.error('consultar-emails-outlook imap:', e);
+    return resposta({ erro: `Não consegui ler os e-mails via IMAP (${imapHost}): ${e instanceof Error ? e.message : 'erro desconhecido'}` }, 502);
   }
 });
