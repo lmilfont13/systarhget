@@ -277,9 +277,9 @@ function paraDataImap(date: Date): string {
   return `${String(date.getDate()).padStart(2, '0')}-${MESES_IMAP[date.getMonth()]}-${date.getFullYear()}`;
 }
 
-function extrairHeader(bloco: string, nome: string): string {
-  const re = new RegExp(`^${nome}:\\s*([\\s\\S]*?)(?=\\r?\\n[^ \\t]|$)`, 'im');
-  const m = re.exec(bloco);
+function extrairHeader(blocoUnfolded: string, nome: string): string {
+  const re = new RegExp(`^${nome}:[ \\t]*(.*)$`, 'im');
+  const m = re.exec(blocoUnfolded);
   return m ? decodificarHeaderMime(m[1]) : '';
 }
 
@@ -293,16 +293,195 @@ function parsearCabecalhosBatch(raw: string): { seq: string; uid: string; subjec
     const uidMatch = /UID\s+(\d+)/i.exec(bloco);
     const headerStart = bloco.indexOf('\r\n');
     const headerBody = headerStart >= 0 ? bloco.slice(headerStart + 2) : bloco;
+    // Desdobra todas as linhas RFC 5322 (continuação iniciada com espaço ou tab) antes da regex
+    const unfolded = headerBody.replace(/\r?\n[ \t]+/g, ' ');
     itens.push({
       seq,
       uid: uidMatch ? uidMatch[1] : seq,
-      subject: extrairHeader(headerBody, 'Subject'),
-      from: extrairHeader(headerBody, 'From'),
-      to: extrairHeader(headerBody, 'To'),
-      date: extrairHeader(headerBody, 'Date'),
+      subject: extrairHeader(unfolded, 'Subject'),
+      from: extrairHeader(unfolded, 'From'),
+      to: extrairHeader(unfolded, 'To'),
+      date: extrairHeader(unfolded, 'Date'),
     });
   }
   return itens;
+}
+
+const REGEX_DOCX_RELEVANTE = /(agend|homolog|dsjc|termo|tcdet|\bpd\b|aviso)/i;
+
+type SexpNode = string | SexpNode[];
+
+function parsearSexp(src: string, start = 0): [SexpNode, number] {
+  let i = start;
+  while (i < src.length && /\s/.test(src[i])) i += 1;
+  if (i >= src.length) return ['', i];
+  if (src[i] === '(') {
+    const arr: SexpNode[] = [];
+    i += 1;
+    while (i < src.length) {
+      while (i < src.length && /\s/.test(src[i])) i += 1;
+      if (src[i] === ')') return [arr, i + 1];
+      const [node, next] = parsearSexp(src, i);
+      arr.push(node);
+      i = next;
+    }
+    return [arr, i];
+  }
+  if (src[i] === '"') {
+    let s = '';
+    i += 1;
+    while (i < src.length && src[i] !== '"') {
+      if (src[i] === '\\' && i + 1 < src.length) {
+        s += src[i + 1];
+        i += 2;
+      } else {
+        s += src[i];
+        i += 1;
+      }
+    }
+    return [s, i + 1];
+  }
+  if (src[i] === '{') {
+    const endBrace = src.indexOf('}', i);
+    if (endBrace > i) {
+      const len = Number(src.slice(i + 1, endBrace));
+      const litStart = src.indexOf('\r\n', endBrace);
+      if (litStart >= 0 && Number.isFinite(len)) {
+        const s = src.slice(litStart + 2, litStart + 2 + len);
+        return [s, litStart + 2 + len];
+      }
+    }
+  }
+  let tok = '';
+  while (i < src.length && !/[\s()]/.test(src[i])) {
+    tok += src[i];
+    i += 1;
+  }
+  return [tok, i];
+}
+
+function buscarParamSexp(node: SexpNode | undefined, chave: string): string {
+  if (!Array.isArray(node)) return '';
+  for (let i = 0; i + 1 < node.length; i += 2) {
+    if (typeof node[i] === 'string' && node[i].toUpperCase() === chave && typeof node[i + 1] === 'string') {
+      return node[i + 1];
+    }
+  }
+  return '';
+}
+
+function coletarPartesDocx(
+  node: SexpNode,
+  partNum: string,
+  out: { partNum: string; filename: string; encoding: string }[],
+) {
+  if (!Array.isArray(node) || node.length === 0) return;
+  // Multipart: começa com um ou mais arrays filhos
+  if (Array.isArray(node[0])) {
+    let idx = 0;
+    for (const child of node) {
+      if (!Array.isArray(child)) break;
+      idx += 1;
+      const nextPart = partNum ? `${partNum}.${idx}` : `${idx}`;
+      coletarPartesDocx(child, nextPart, out);
+    }
+    return;
+  }
+  // Parte folha: [type, subtype, params, id, desc, encoding, size, ...]
+  const params = node[2];
+  const encoding = typeof node[5] === 'string' ? node[5].toUpperCase() : '';
+  let filename = buscarParamSexp(params, 'NAME');
+  if (!filename) {
+    for (let i = 6; i < node.length; i += 1) {
+      const el = node[i];
+      if (Array.isArray(el) && el.length >= 2 && typeof el[0] === 'string' && el[0].toUpperCase() === 'ATTACHMENT') {
+        filename = buscarParamSexp(el[1], 'FILENAME');
+        if (filename) break;
+      }
+    }
+  }
+  filename = decodificarHeaderMime(filename);
+  if (filename && /\.docx$/i.test(filename) && REGEX_DOCX_RELEVANTE.test(filename)) {
+    out.push({ partNum: partNum || '1', filename, encoding });
+  }
+}
+
+function mapearDocxDeBodyStructure(raw: string): { partNum: string; filename: string; encoding: string }[] {
+  const m = /BODYSTRUCTURE\s*\(/i.exec(raw);
+  if (!m) return [];
+  const openIdx = raw.indexOf('(', m.index);
+  if (openIdx < 0) return [];
+  try {
+    const [tree] = parsearSexp(raw, openIdx);
+    const out: { partNum: string; filename: string; encoding: string }[] = [];
+    coletarPartesDocx(tree, '', out);
+    return out.slice(0, 2);
+  } catch {
+    return [];
+  }
+}
+
+async function extrairTextoDocxZip(zipBytes: Uint8Array): Promise<string> {
+  const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let offset = 0;
+
+  while (offset + 30 <= zipBytes.byteLength) {
+    const sig = view.getUint32(offset, true);
+    if (sig !== 0x04034b50) break;
+    const compression = view.getUint16(offset + 8, true);
+    const compSize = view.getUint32(offset + 18, true);
+    const nameLen = view.getUint16(offset + 26, true);
+    const extraLen = view.getUint16(offset + 28, true);
+    const nameStart = offset + 30;
+    const dataStart = nameStart + nameLen + extraLen;
+    const name = decoder.decode(zipBytes.subarray(nameStart, nameStart + nameLen));
+
+    if (name === 'word/document.xml' && compSize > 0 && dataStart + compSize <= zipBytes.byteLength) {
+      const slice = zipBytes.subarray(dataStart, dataStart + compSize);
+      let xmlText = '';
+      if (compression === 0) {
+        xmlText = decoder.decode(slice);
+      } else if (compression === 8) {
+        const ds = new DecompressionStream('deflate-raw');
+        const stream = new Blob([slice]).stream().pipeThrough(ds);
+        const buf = await new Response(stream).arrayBuffer();
+        xmlText = decoder.decode(new Uint8Array(buf));
+      } else {
+        return '';
+      }
+      const textos: string[] = [];
+      const re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g;
+      let tm: RegExpExecArray | null;
+      while ((tm = re.exec(xmlText)) !== null) {
+        textos.push(tm[1]);
+      }
+      return textos
+        .join(' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 1200);
+    }
+
+    if (compSize === 0) break;
+    offset = dataStart + compSize;
+  }
+  return '';
+}
+
+function extrairPayloadImap(raw: string): string {
+  const lit = /\{\d+\}\r\n/.exec(raw);
+  if (lit) {
+    const start = lit.index + lit[0].length;
+    const end = raw.lastIndexOf(')');
+    return end > start ? raw.slice(start, end) : raw.slice(start);
+  }
+  return raw;
 }
 
 const REGEX_DEVOLUCAO = /(undelivered|n[aã]o\s+[eé]\s+poss[ií]vel\s+entregar)/i;
@@ -502,9 +681,27 @@ export async function buscarEmailsImap({
             `FETCH ${h.seq} (UID BODYSTRUCTURE BODY.PEEK[TEXT]<0.16000>)`,
           );
           const attachments = extrairAnexosDeBodyStructure(raw);
-          const body = decodificarTextoMime(raw);
+          let body = decodificarTextoMime(raw);
           if (attachments.length === 0 && REGEX_REACAO_AUTOMATICA.test(body.trim())) {
             continue;
+          }
+
+          // Leitura automática de .docx de agendamento / termo (limite 140 KB base64)
+          const docxParts = mapearDocxDeBodyStructure(raw);
+          for (const dp of docxParts) {
+            try {
+              const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${dp.partNum}])`);
+              const payload = extrairPayloadImap(partRaw);
+              if (dp.encoding === 'BASE64' && payload.length <= 145000) {
+                const zipBytes = decodificarBase64Bytes(payload);
+                const textoDocx = await extrairTextoDocxZip(zipBytes);
+                if (textoDocx.length >= 15) {
+                  body += `\n\n[CONTEÚDO DO ANEXO ${dp.filename}]:\n${textoDocx}`;
+                }
+              }
+            } catch {
+              // ignora falha pontual na leitura de anexo .docx
+            }
           }
 
           mensagens.push({

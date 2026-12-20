@@ -51,7 +51,7 @@ const PROMPT_SISTEMA = `Você é um analista sênior de RH e Homologação da Ta
 Você recebe uma thread cronológica de e-mails (com mensagens [RECEBIDO] da GPS/POP/Seven/Evertrade/DP/BKO e [ENVIADO PELA TARHGET]), incluindo a lista real de nomes de arquivos anexados em cada e-mail, OU um texto de e-mail colado.
 
 Extraia cada colaborador/candidato citado e responda SOMENTE com JSON válido no formato:
-{"candidatos":[{"candidato_nome":"","cpf":"","telefone":"","empresa_nome":"","cargo":"PROMOTOR","tipo_contratacao":"Homologação (PD)","data_admissao":"","data_limite_docs":"","data_homologacao":"","documentos_entregues":[],"status":"pendente","observacoes":""}]}
+{"candidatos":[{"candidato_nome":"","cpf":"","telefone":"","matricula":"","cidade":"","local_homologacao":"","empresa_nome":"","cargo":"PROMOTOR","tipo_contratacao":"Homologação (PD)","data_admissao":"","data_desligamento":"","data_limite_docs":"","data_homologacao":"","documentos_entregues":[],"status":"pendente","ativos_info":"","ressalva_pos_homologacao":"","observacoes":""}]}
 
 ### 1. CLASSIFICAÇÃO OBRIGATÓRIA DE "tipo_contratacao"
 Use EXATAMENTE um dos valores abaixo:
@@ -92,20 +92,33 @@ ${CODIGOS_DOCS_ADMISSAO.join(', ')}
   - "pendente" — caso contrário (padrão).
 - Em e-mails consolidados ("KIT RESCISÓRIO", "KITS RESCISORIOS", "DOCUMENTOS RESCISÓRIOS"), extraia TODOS os colaboradores da tabela/anexos (mesmo que o nome não esteja no assunto), marcando "trct" e/ou "sd" conforme os anexos correspondentes ao CPF/nome de cada um.
 - Em "observacoes", escreva um resumo objetivo em 1–2 frases: cliente/projeto, cidade (se remota via Teams ou presencial na Tarhget), data de desligamento, pendências críticas (ex: falta espelho de saldo, ASO DM só encaminhado, ressalva de KM, falta código de logística reversa).
+- Leia também os blocos "[CONTEÚDO DO ANEXO *.docx]:" quando presentes para extrair data/hora/local (Presencial "TARHGET" vs remota "TEAMS"), matrícula e CPF.
+- "matricula": número de matrícula do colaborador (ex: "008428") ou "".
+- "cidade": cidade/UF do colaborador (ex: "FORTALEZA-CE", "ITAPIPOCA-CE") ou "".
+- "local_homologacao": "TARHGET" (presencial), "TEAMS" (remota Microsoft Teams), "ONLINE" ou "".
+- "data_desligamento": data do desligamento/PD/TC/término do aviso no formato "YYYY-MM-DD" (ou "").
+- "ativos_info": resumo objetivo de uniformes, EPIs, crachá, celular/IMEI/chip ou logística reversa devolvidos ou pendentes (ou "").
+- "ressalva_pos_homologacao": se houver ressalva no TRCT, divergência de pagamento rescisório/KM ou nome cortado no Seguro-Desemprego, descreva em 1 frase; senão "".
 - Não inclua nomes de remetentes, assinaturas, supervisores ou analistas de RH como candidatos. Se não houver nenhum candidato/colaborador, devolva {"candidatos":[]}.`;
 
 interface CandidatoExtraido {
   candidato_nome: string;
   cpf: string;
   telefone: string;
+  matricula: string;
+  cidade: string;
+  local_homologacao: string;
   empresa_nome: string;
   cargo: string;
   tipo_contratacao: string;
   data_admissao: string;
+  data_desligamento: string;
   data_limite_docs: string;
   data_homologacao: string;
   documentos_entregues: string[];
   status: string;
+  ativos_info: string;
+  ressalva_pos_homologacao: string;
   observacoes: string;
   email_message_id?: string;
   email_origem?: string;
@@ -250,6 +263,11 @@ function consolidarCandidatos(lista: CandidatoExtraido[]): CandidatoExtraido[] {
       .filter(Boolean);
     const obsUnicas = [...new Set(obsPartes)];
 
+    const ressalvaPartes = [existente.ressalva_pos_homologacao, cand.ressalva_pos_homologacao]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    const ressalvaFinal = [...new Set(ressalvaPartes)].join(' | ').slice(0, 400);
+
     mapa.set(chave, {
       ...existente,
       candidato_nome:
@@ -258,14 +276,23 @@ function consolidarCandidatos(lista: CandidatoExtraido[]): CandidatoExtraido[] {
           : existente.candidato_nome,
       cpf: soDigitos(existente.cpf).length === 11 ? existente.cpf : (cand.cpf || existente.cpf),
       telefone: existente.telefone || cand.telefone,
+      matricula: existente.matricula || cand.matricula,
+      cidade: existente.cidade || cand.cidade,
+      local_homologacao: cand.local_homologacao || existente.local_homologacao,
       empresa_nome: existente.empresa_nome || cand.empresa_nome,
       cargo: existente.cargo && existente.cargo !== 'PROMOTOR' ? existente.cargo : (cand.cargo || existente.cargo),
       tipo_contratacao: existente.tipo_contratacao || cand.tipo_contratacao,
       data_admissao: existente.data_admissao || cand.data_admissao,
+      data_desligamento: existente.data_desligamento || cand.data_desligamento,
       data_limite_docs: existente.data_limite_docs || cand.data_limite_docs,
       data_homologacao: cand.data_homologacao || existente.data_homologacao,
       documentos_entregues: docsUnidos,
       status: statusFinal,
+      ativos_info:
+        cand.ativos_info.length > existente.ativos_info.length
+          ? cand.ativos_info
+          : existente.ativos_info,
+      ressalva_pos_homologacao: ressalvaFinal,
       observacoes: obsUnicas.join(' | ').slice(0, 600),
       email_message_id: existente.email_message_id || cand.email_message_id,
       email_origem: existente.email_origem || cand.email_origem,
@@ -315,16 +342,22 @@ async function extrairComIA(texto: string, apiKey: string): Promise<CandidatoExt
         candidato_nome: String(c.candidato_nome || '').trim(),
         cpf: String(c.cpf || '').trim(),
         telefone: String(c.telefone || '').trim(),
+        matricula: String(c.matricula || '').trim(),
+        cidade: String(c.cidade || '').trim(),
+        local_homologacao: String(c.local_homologacao || '').trim(),
         empresa_nome: String(c.empresa_nome || '').trim(),
         cargo: String(c.cargo || 'PROMOTOR').trim() || 'PROMOTOR',
         tipo_contratacao: tipo,
         data_admissao: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_admissao || '')) ? String(c.data_admissao) : '',
+        data_desligamento: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_desligamento || '')) ? String(c.data_desligamento) : '',
         data_limite_docs: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_limite_docs || '')) ? String(c.data_limite_docs) : '',
         data_homologacao: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_homologacao || '')) ? String(c.data_homologacao) : '',
         documentos_entregues: Array.isArray(c.documentos_entregues)
           ? [...new Set(c.documentos_entregues.map(String).filter((d) => codigosPermitidos.includes(d) && CODIGOS_DOCS.includes(d)))]
           : [],
         status,
+        ativos_info: String(c.ativos_info || '').trim(),
+        ressalva_pos_homologacao: String(c.ressalva_pos_homologacao || '').trim(),
         observacoes: String(c.observacoes || '').trim(),
       };
     });

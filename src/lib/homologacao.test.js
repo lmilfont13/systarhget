@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   avaliarSemaforoHomologacao,
+  calcularPrazoClt10Dias,
   confrontarDocumentosLegais,
   cruzarComCadastro,
   documentosFaltantes,
   documentosObrigatorios,
   ehHomologacao,
+  filtrarProximasHomologacoes,
+  gerarCobrancasPorSetor,
+  gerarCsvHomologacoes,
   gerarEmailCobrancaDocs,
+  gerarEmailEntregaTarhget,
   gerarMensagemCobrancaDocs,
 } from './homologacao';
 
@@ -207,5 +212,103 @@ describe('homologacao', () => {
 
     const email = gerarEmailCobrancaDocs(thamires);
     expect(email.faltantes.map((f) => f.id)).toEqual(['trct', 'sd']);
+  });
+
+  it('calcula prazo legal CLT de 10 dias corridos', () => {
+    const ref = new Date(2026, 11, 20);
+    const prazo = calcularPrazoClt10Dias(
+      { tipo_contratacao: 'Homologação (PD)', data_desligamento: '2026-12-12', status: 'pendente' },
+      ref,
+    );
+    expect(prazo?.dataLimiteClt).toBe('2026-12-22');
+    expect(prazo?.diasRestantesClt).toBe(2);
+    expect(prazo?.urgente).toBe(true);
+    expect(prazo?.vencido).toBe(false);
+
+    const prazoVencido = calcularPrazoClt10Dias(
+      { tipo_contratacao: 'Homologação (PD)', data_desligamento: '2026-12-04', status: 'pendente' },
+      ref,
+    );
+    expect(prazoVencido?.vencido).toBe(true);
+
+    const prazoEncerrado = calcularPrazoClt10Dias(
+      { tipo_contratacao: 'Homologação (PD)', data_desligamento: '2026-12-04', status: 'homologado' },
+      ref,
+    );
+    expect(prazoEncerrado?.encerrado).toBe(true);
+    expect(prazoEncerrado?.vencido).toBe(false);
+  });
+
+  it('agrupa cobranças em lote por setor e respeita opção incluirRemotos', () => {
+    const base = [
+      {
+        id: '1',
+        candidato_nome: 'Antonio Romario',
+        empresa_nome: 'M. DIAS BRANCO',
+        tipo_contratacao: 'Homologação (PD)',
+        status: 'pendente',
+        documentos_entregues: ['termo_desligamento', 'agendamento_homologacao'],
+      },
+      {
+        id: '2',
+        candidato_nome: 'Thamires',
+        empresa_nome: 'KENVUE',
+        tipo_contratacao: 'Homologação (DSJC)',
+        status: 'remoto',
+        documentos_entregues: ['termo_desligamento', 'folha_ponto', 'espelho_saldo'],
+      },
+    ];
+    const semRemotos = gerarCobrancasPorSetor(base, { incluirRemotos: false });
+    const dp = semRemotos.find((s) => s.id === 'dp_ponto');
+    const bko = semRemotos.find((s) => s.id === 'financeiro_bko');
+    const hom = semRemotos.find((s) => s.id === 'homologacao_trade');
+    expect(dp?.email).toBe('dpponto.trade@gpssa.com.br');
+    expect(bko?.email).toBe('financeiro.bko@gtrademark.com.br');
+    expect(hom?.totalItens).toBe(1);
+
+    const comRemotos = gerarCobrancasPorSetor(base, { incluirRemotos: true });
+    expect(comRemotos.find((s) => s.id === 'homologacao_trade')?.totalItens).toBe(2);
+  });
+
+  it('gera e-mail de entrega padrão Tarhget com tabela, ativos e ressalva', () => {
+    const out = gerarEmailEntregaTarhget({
+      empresa_nome: 'SANOFI',
+      matricula: '086429',
+      candidato_nome: 'GEANE BATISTA',
+      cpf: '371.246.503-30',
+      cidade: 'FORTALEZA-CE',
+      tipo_contratacao: 'Homologação (APT)',
+      data_admissao: '2023-03-15',
+      data_desligamento: '2026-11-25',
+      data_homologacao: '2026-12-11',
+      local_homologacao: 'TARHGET',
+      documentos_entregues: ['devolucao_ativos', 'entrevista_desligamento', 'trct'],
+      ativos_info: '3 polos, Galaxy A13',
+      ressalva_pos_homologacao: 'Nome cortado na guia SD.',
+    });
+    expect(out.corpo).toContain('CLIENTE | MATRÍCULA | COLABORADOR | CPF | CIDADE | DT ADM | DT DM | DT HOM | LOCAL');
+    expect(out.corpo).toContain('SANOFI | 086429 | GEANE BATISTA');
+    expect(out.corpo).toContain('✔️ Documentos anexo:');
+    expect(out.corpo).toContain('3 polos, Galaxy A13');
+    expect(out.corpo).toContain('⚠️ Ressalvas / Pontos de Atenção:');
+    expect(out.corpo).toContain('Nome cortado na guia SD.');
+  });
+
+  it('filtra próximas homologações e gera CSV UTF-8 com BOM', () => {
+    const ref = new Date(2026, 11, 20);
+    const items = [
+      { id: 'a', candidato_nome: 'Mirna', tipo_contratacao: 'Homologação (PD)', data_homologacao: '2026-12-24', status: 'remoto', documentos_entregues: [] },
+      { id: 'b', candidato_nome: 'Thamires', tipo_contratacao: 'Homologação (DSJC)', data_homologacao: '2026-12-23', status: 'remoto', documentos_entregues: [] },
+      { id: 'c', candidato_nome: 'Cancelado', tipo_contratacao: 'Homologação (TC)', data_homologacao: '2026-12-21', status: 'cancelado', documentos_entregues: [] },
+      { id: 'd', candidato_nome: 'Passado', tipo_contratacao: 'Homologação (PD)', data_homologacao: '2026-12-11', status: 'homologado', documentos_entregues: [] },
+    ];
+    const prox = filtrarProximasHomologacoes(items, ref, 7);
+    expect(prox.map((p) => p.candidato_nome)).toEqual(['Thamires', 'Mirna']);
+    expect(prox[0].diasAte).toBe(3);
+
+    const csv = gerarCsvHomologacoes(items);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('"Prazo 10d CLT"');
+    expect(csv).toContain('"Mirna"');
   });
 });

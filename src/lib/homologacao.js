@@ -277,19 +277,31 @@ function parseBrParaDate(br) {
   return dt;
 }
 
-function calcularDiasVinculo(item) {
-  const admissao = parseIsoParaDate(item?.data_admissao);
-  if (!admissao) return null;
-
-  let termino = null;
+function extrairDataDesligamentoDate(item) {
+  const direta = parseIsoParaDate(item?.data_desligamento);
+  if (direta) return direta;
   const obs = String(item?.observacoes || '');
   const mObs =
     /(?:desligamento|demiss[aã]o|\bpd\b|\btc\b|\bapt\b|\bdsjc\b)\s*(?:em|no\s+dia|:)?\s*(\d{2}\/\d{2}\/\d{4})/i.exec(
       obs,
     ) || /\bem\s+(\d{2}\/\d{2}\/\d{4})/i.exec(obs);
-  if (mObs) {
-    termino = parseBrParaDate(mObs[1]);
-  }
+  if (mObs) return parseBrParaDate(mObs[1]);
+  return null;
+}
+
+function dateParaIso(dt) {
+  if (!dt) return '';
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function calcularDiasVinculo(item) {
+  const admissao = parseIsoParaDate(item?.data_admissao);
+  if (!admissao) return null;
+
+  let termino = extrairDataDesligamentoDate(item);
   if (!termino) termino = parseIsoParaDate(item?.data_homologacao);
   if (!termino) {
     const agora = new Date();
@@ -298,6 +310,31 @@ function calcularDiasVinculo(item) {
 
   const diff = Math.round((termino.getTime() - admissao.getTime()) / 86400_000);
   return diff >= 0 ? diff : null;
+}
+
+/**
+ * Calcula o prazo fatal legal de 10 dias corridos após o término do contrato (Art. 477, § 6º CLT).
+ */
+export function calcularPrazoClt10Dias(item, referencia = new Date()) {
+  if (!ehHomologacao(item?.tipo_contratacao) || item?.status === 'cancelado') {
+    return null;
+  }
+  const dtDesl = extrairDataDesligamentoDate(item);
+  if (!dtDesl) return null;
+
+  const dtLimite = new Date(dtDesl.getFullYear(), dtDesl.getMonth(), dtDesl.getDate() + 10);
+  const hoje = new Date(referencia.getFullYear(), referencia.getMonth(), referencia.getDate());
+  const diasRestantesClt = Math.round((dtLimite.getTime() - hoje.getTime()) / 86400_000);
+  const encerrado = item?.status === 'homologado' || item?.status === 'remoto';
+
+  return {
+    dataDesligamento: dateParaIso(dtDesl),
+    dataLimiteClt: dateParaIso(dtLimite),
+    diasRestantesClt,
+    vencido: !encerrado && diasRestantesClt < 0,
+    urgente: !encerrado && diasRestantesClt >= 0 && diasRestantesClt <= 2,
+    encerrado,
+  };
 }
 
 function explicarMotivoDocumento(doc, recebido, dispensado, item, diasVinculo) {
@@ -626,6 +663,270 @@ export function gerarEmailCobrancaDocs(item) {
   return { assunto, corpo, faltantes, recebidos };
 }
 
+export const SETORES_COBRANCA = [
+  {
+    id: 'dp_ponto',
+    nome: 'DP Ponto',
+    email: 'dpponto.trade@gpssa.com.br',
+    docs: ['folha_ponto'],
+  },
+  {
+    id: 'financeiro_bko',
+    nome: 'Financeiro BKO',
+    email: 'financeiro.bko@gtrademark.com.br',
+    docs: ['espelho_saldo'],
+  },
+  {
+    id: 'homologacao_trade',
+    nome: 'Homologação Trade',
+    email: 'homologacaotrade@gpssa.com.br',
+    docs: ['trct', 'sd'],
+  },
+  {
+    id: 'rh_atende',
+    nome: 'RH Atende',
+    email: '',
+    docs: [
+      'termo_desligamento',
+      'agendamento_homologacao',
+      'termo_convenio',
+      'aso_dm',
+      'devolucao_ativos',
+      'entrevista_desligamento',
+    ],
+  },
+];
+
+/**
+ * Agrupa documentos faltantes de processos de Homologação por setor responsável
+ * para cobrança em lote.
+ */
+export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false } = {}) {
+  const elegiveis = (Array.isArray(lista) ? lista : []).filter((item) => {
+    if (!ehHomologacao(item?.tipo_contratacao)) return false;
+    if (item?.status === 'homologado' || item?.status === 'cancelado') return false;
+    if (item?.status === 'remoto' && !incluirRemotos) return false;
+    return true;
+  });
+
+  const saida = [];
+  for (const setor of SETORES_COBRANCA) {
+    const linhas = [];
+    for (const item of elegiveis) {
+      const conf = confrontarDocumentosLegais(
+        item?.documentos_entregues,
+        item?.tipo_contratacao,
+        item,
+      );
+      const pendDoSetor = conf.faltantes.filter((d) => setor.docs.includes(d.id));
+      if (pendDoSetor.length > 0) {
+        linhas.push({
+          id: item.id,
+          nome: item.candidato_nome,
+          cpf: item.cpf || '—',
+          empresa: item.empresa_nome || '—',
+          matricula: item.matricula || '—',
+          dataHomologacao: item.data_homologacao ? formatarDataBr(item.data_homologacao) : 'A agendar',
+          docs: pendDoSetor.map((d) => d.label),
+          status: item.status,
+        });
+      }
+    }
+
+    if (linhas.length === 0) continue;
+
+    const assunto = `Cobrança de Pendências — ${setor.nome} (${linhas.length} colaborador(es)) | Tarhget Fortaleza`;
+    const corpo = [
+      `Prezados(as) do time ${setor.nome},`,
+      '',
+      'Para concluirmos as homologações abaixo dentro do prazo legal (Art. 477, § 6º da CLT), solicitamos o envio com urgência das seguintes pendências:',
+      '',
+      ...linhas.map(
+        (l, idx) =>
+          `${idx + 1}. ${l.nome} | ${l.empresa} | Mat.: ${l.matricula} | CPF: ${l.cpf} | Homologação: ${l.dataHomologacao}\n   Pendência(s): ${l.docs.join(', ')}`,
+      ),
+      '',
+      'Agradecemos o retorno prioritário.',
+      '',
+      'Atenciosamente,',
+      'Tarhget Log Consultoria e Serviços LTDA — Fortaleza/CE',
+    ].join('\n');
+
+    saida.push({
+      id: setor.id,
+      nome: setor.nome,
+      email: setor.email,
+      totalItens: linhas.length,
+      itens: linhas,
+      assunto,
+      corpo,
+    });
+  }
+  return saida;
+}
+
+/**
+ * Gera e-mail de entrega de kit / fechamento de homologação no padrão oficial da Tarhget Fortaleza.
+ */
+export function gerarEmailEntregaTarhget(item) {
+  const conf = confrontarDocumentosLegais(item?.documentos_entregues, item?.tipo_contratacao, item);
+  const recebidos = conf.itens.filter((d) => d.recebido);
+  const dispensados = conf.itens.filter((d) => d.dispensado);
+  const faltantes = conf.faltantes;
+
+  const cliente = item?.empresa_nome || '—';
+  const matricula = item?.matricula || '—';
+  const nome = item?.candidato_nome || '—';
+  const cpf = item?.cpf || '—';
+  const cidade = item?.cidade || '—';
+  const dtAdm = item?.data_admissao ? formatarDataBr(item.data_admissao) : '—';
+  const dtDmDate = extrairDataDesligamentoDate(item);
+  const dtDm = dtDmDate ? formatarDataBr(dateParaIso(dtDmDate)) : '—';
+  const dtHom = item?.data_homologacao ? formatarDataBr(item.data_homologacao) : '—';
+  const local =
+    item?.local_homologacao ||
+    (item?.status === 'remoto' ? 'TEAMS' : 'TARHGET');
+
+  const assunto = `${item?.tipo_contratacao || 'Homologação'} — ${nome} | ${cliente} | Tarhget Fortaleza`;
+
+  const cabecalhoTabela = [
+    'CLIENTE | MATRÍCULA | COLABORADOR | CPF | CIDADE | DT ADM | DT DM | DT HOM | LOCAL',
+    `${cliente} | ${matricula} | ${nome} | ${cpf} | ${cidade} | ${dtAdm} | ${dtDm} | ${dtHom} | ${local}`,
+  ].join('\n');
+
+  const listaAnexo = recebidos.length
+    ? recebidos.map((d) => {
+        if (d.id === 'devolucao_ativos' && item?.ativos_info) {
+          return `• ${d.label}: ${item.ativos_info}`;
+        }
+        if (d.id === 'entrevista_desligamento') {
+          return `• Entrevista de desligamento: https://forms.office.com/r/wLHYQHEKjn (Realizado)`;
+        }
+        return `• ${d.label}`;
+      })
+    : ['• Nenhum documento registrado até o momento.'];
+
+  if (dispensados.length > 0) {
+    for (const d of dispensados) {
+      listaAnexo.push(`• ${d.label}: Dispensado pela NR-7 (${conf.diasVinculo} dias de vínculo)`);
+    }
+  }
+
+  const listaPendentes = faltantes.length
+    ? faltantes.map((d) => `• ${d.label}`)
+    : ['• 0'];
+
+  const corpo = [
+    'Prezados(as),',
+    '',
+    'Seguem os dados e o status atualizado da documentação de homologação:',
+    '',
+    cabecalhoTabela,
+    '',
+    '✔️ Documentos anexo:',
+    ...listaAnexo,
+    '',
+    '❌ Documentos Pendentes de Assinatura e Ativos para Devolução na Homologação:',
+    ...listaPendentes,
+    ...(item?.ativos_info && !recebidos.some((d) => d.id === 'devolucao_ativos')
+      ? ['', `Ativos / Devolução pendente: ${item.ativos_info}`]
+      : []),
+    ...(item?.ressalva_pos_homologacao
+      ? ['', `⚠️ Ressalvas / Pontos de Atenção:\n• ${item.ressalva_pos_homologacao}`]
+      : []),
+    '',
+    'Atenciosamente,',
+    'Tarhget Log Consultoria e Serviços LTDA',
+    'Fortaleza/CE',
+  ].join('\n');
+
+  return { assunto, corpo, faltantes, recebidos };
+}
+
+/**
+ * Lista homologações não canceladas agendadas entre hoje e os próximos `diasJanela` dias.
+ */
+export function filtrarProximasHomologacoes(lista = [], referencia = new Date(), diasJanela = 7) {
+  const hoje = new Date(referencia.getFullYear(), referencia.getMonth(), referencia.getDate());
+  const out = [];
+  for (const item of Array.isArray(lista) ? lista : []) {
+    if (item?.status === 'cancelado') continue;
+    const dt = parseIsoParaDate(item?.data_homologacao);
+    if (!dt) continue;
+    const diasAte = Math.round((dt.getTime() - hoje.getTime()) / 86400_000);
+    if (diasAte >= 0 && diasAte <= diasJanela) {
+      out.push({ ...item, diasAte });
+    }
+  }
+  return out.sort((a, b) => a.diasAte - b.diasAte);
+}
+
+function escaparCsv(valor) {
+  const s = String(valor ?? '').replace(/\r?\n/g, ' ').replace(/"/g, '""');
+  return `"${s}"`;
+}
+
+/**
+ * Gera CSV UTF-8 com BOM separado por ";" compatível com Microsoft Excel (PT-BR).
+ */
+export function gerarCsvHomologacoes(lista = []) {
+  const cabecalho = [
+    'Cliente',
+    'Matrícula',
+    'Colaborador',
+    'CPF',
+    'Cidade',
+    'Modalidade',
+    'Admissão',
+    'Desligamento',
+    'Prazo 10d CLT',
+    'Homologação',
+    'Local',
+    'Status',
+    'Docs Atendidos',
+    'Pendências',
+    'Ativos / Logística Reversa',
+    'Ressalvas Pós-Homologação',
+  ];
+
+  const linhas = (Array.isArray(lista) ? lista : []).map((item) => {
+    const conf = confrontarDocumentosLegais(item?.documentos_entregues, item?.tipo_contratacao, item);
+    const prazoClt = calcularPrazoClt10Dias(item);
+    const statusLabel =
+      item?.status === 'homologado'
+        ? 'Feita'
+        : item?.status === 'remoto'
+          ? 'Remota'
+          : item?.status === 'cancelado'
+            ? 'Cancelado'
+            : item?.status === 'apto'
+              ? 'Apto'
+              : 'Pendente';
+    return [
+      item?.empresa_nome || '',
+      item?.matricula || '',
+      item?.candidato_nome || '',
+      item?.cpf || '',
+      item?.cidade || '',
+      item?.tipo_contratacao || '',
+      item?.data_admissao ? formatarDataBr(item.data_admissao) : '',
+      prazoClt?.dataDesligamento ? formatarDataBr(prazoClt.dataDesligamento) : '',
+      prazoClt?.dataLimiteClt ? formatarDataBr(prazoClt.dataLimiteClt) : '',
+      item?.data_homologacao ? formatarDataBr(item.data_homologacao) : '',
+      item?.local_homologacao || (item?.status === 'remoto' ? 'TEAMS' : ''),
+      statusLabel,
+      `${conf.totalAtendidos}/${conf.totalObrigatorios}`,
+      conf.faltantes.map((d) => d.label).join(', '),
+      item?.ativos_info || '',
+      item?.ressalva_pos_homologacao || '',
+    ]
+      .map(escaparCsv)
+      .join(';');
+  });
+
+  return `\uFEFF${[cabecalho.map(escaparCsv).join(';'), ...linhas].join('\r\n')}`;
+}
+
 export async function listarContratacoesBanco() {
   const { data, error } = await supabase
     .from('contratacoes_homologacao')
@@ -642,6 +943,9 @@ export async function salvarContratacaoBanco(item) {
     candidato_nome: String(item.candidato_nome || '').trim(),
     cpf: String(item.cpf || '').trim(),
     telefone: String(item.telefone || '').trim(),
+    matricula: String(item.matricula || '').trim(),
+    cidade: String(item.cidade || '').trim(),
+    local_homologacao: String(item.local_homologacao || '').trim(),
     email_origem: String(item.email_origem || '').trim(),
     email_message_id: String(item.email_message_id || '').trim(),
     funcionario_id: item.funcionario_id || null,
@@ -650,9 +954,12 @@ export async function salvarContratacaoBanco(item) {
     cargo: String(item.cargo || 'PROMOTOR').trim(),
     tipo_contratacao: String(item.tipo_contratacao || 'CLT').trim(),
     data_admissao: item.data_admissao || null,
+    data_desligamento: item.data_desligamento || null,
     data_limite_docs: item.data_limite_docs || null,
     data_homologacao: item.data_homologacao || null,
     documentos_entregues: Array.isArray(item.documentos_entregues) ? item.documentos_entregues : [],
+    ativos_info: String(item.ativos_info || '').trim(),
+    ressalva_pos_homologacao: String(item.ressalva_pos_homologacao || '').trim(),
     observacoes: String(item.observacoes || '').trim(),
     status: statusValido,
     atualizado_em: new Date().toISOString(),

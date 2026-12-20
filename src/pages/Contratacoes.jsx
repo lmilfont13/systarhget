@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Mail, Plus, Trash2, CheckCircle2, AlertTriangle, Copy, ClipboardPaste,
   UserCheck, Search, Sparkles, X, Save, Calendar, ChevronDown, ChevronUp, ExternalLink, Send,
-  Scale, ShieldAlert, ShieldCheck, Loader2, Laptop,
+  Scale, ShieldAlert, ShieldCheck, Loader2, Laptop, FileDown, FileSpreadsheet, Users, Clock, Package,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -17,6 +17,7 @@ import {
 } from '../lib/mandabem';
 import {
   avaliarSemaforoHomologacao,
+  calcularPrazoClt10Dias,
   categoriaProcesso,
   confrontarDocumentosLegais,
   cruzarComCadastro,
@@ -25,7 +26,11 @@ import {
   documentosObrigatorios,
   ehHomologacao,
   excluirContratacaoBanco,
+  filtrarProximasHomologacoes,
+  gerarCobrancasPorSetor,
+  gerarCsvHomologacoes,
   gerarEmailCobrancaDocs,
+  gerarEmailEntregaTarhget,
   gerarMensagemCobrancaDocs,
   listarContratacoesBanco,
   PROIBICOES_LEGAIS_ADMISSAO,
@@ -33,6 +38,7 @@ import {
   TIPOS_ADMISSAO,
   TIPOS_HOMOLOGACAO,
 } from '../lib/homologacao';
+import { baixarPdfHomologacoes } from '../pdf/homologacoesPdf';
 import { PageHeader, Panel, Button } from '../components/ui';
 
 const SEMAFORO_ESTILO = {
@@ -86,18 +92,130 @@ function InputDataBr({ value, onChange, className = '', placeholder = 'DD/MM/AAA
   );
 }
 
+function PainelDetalhesHomologacao({ item, onSalvar }) {
+  const [matricula, setMatricula] = useState(item.matricula || '');
+  const [cidade, setCidade] = useState(item.cidade || '');
+  const [localHom, setLocalHom] = useState(item.local_homologacao || '');
+  const [dataDesl, setDataDesl] = useState(item.data_desligamento || '');
+  const [ativos, setAtivos] = useState(item.ativos_info || '');
+  const [ressalva, setRessalva] = useState(item.ressalva_pos_homologacao || '');
+  const [salvando, setSalvando] = useState(false);
+
+  async function salvar() {
+    setSalvando(true);
+    try {
+      await onSalvar(item, {
+        matricula: matricula.trim(),
+        cidade: cidade.trim(),
+        local_homologacao: localHom.trim(),
+        data_desligamento: dataDesl || null,
+        ativos_info: ativos.trim(),
+        ressalva_pos_homologacao: ressalva.trim(),
+      });
+      toast.success('Detalhes da homologação atualizados!');
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 rounded-xl border border-line bg-white p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+          <Package className="h-4 w-4 text-brand-600" />
+          Dados da Homologação, Ativos / Logística Reversa &amp; Ressalvas
+        </div>
+        <Button size="sm" onClick={salvar} disabled={salvando}>
+          <Save className="h-3.5 w-3.5" />
+          {salvando ? 'Salvando...' : 'Salvar detalhes'}
+        </Button>
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Matrícula</label>
+          <input
+            type="text"
+            value={matricula}
+            onChange={(e) => setMatricula(e.target.value)}
+            placeholder="Ex.: 008428"
+            className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Cidade / UF</label>
+          <input
+            type="text"
+            value={cidade}
+            onChange={(e) => setCidade(e.target.value)}
+            placeholder="Ex.: FORTALEZA-CE"
+            className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Local</label>
+          <input
+            type="text"
+            value={localHom}
+            onChange={(e) => setLocalHom(e.target.value)}
+            placeholder="TARHGET / TEAMS"
+            className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Data Desligamento (CLT 10d)</label>
+          <InputDataBr
+            value={dataDesl}
+            onChange={(iso) => setDataDesl(iso)}
+            className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">
+            Ativos / Devolução / Código Logística Reversa
+          </label>
+          <textarea
+            rows={2}
+            value={ativos}
+            onChange={(e) => setAtivos(e.target.value)}
+            placeholder="Ex.: 3 polos, 1 bota 42, Galaxy A13 IMEI ..., código reverso pendente"
+            className="w-full rounded-md border border-line bg-white p-2 text-xs text-ink"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-[11px] font-medium text-amber-800">
+            Ressalva Pós-Homologação (mantém alerta mesmo após Feita/Remota)
+          </label>
+          <textarea
+            rows={2}
+            value={ressalva}
+            onChange={(e) => setRessalva(e.target.value)}
+            placeholder="Ex.: Falta depósito rescisório, ressalva KM R$ 234,00, nome cortado no SD..."
+            className="w-full rounded-md border border-amber-300 bg-amber-50/40 p-2 text-xs text-ink"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function candidatoEmBranco() {
   return {
     candidato_nome: '',
     cpf: '',
     telefone: '',
+    matricula: '',
+    cidade: '',
+    local_homologacao: '',
     empresa_nome: '',
     cargo: 'PROMOTOR',
     tipo_contratacao: 'Homologação (PD)',
     data_admissao: '',
+    data_desligamento: '',
     data_limite_docs: '',
     data_homologacao: '',
     documentos_entregues: [],
+    ativos_info: '',
+    ressalva_pos_homologacao: '',
     observacoes: '',
     status: 'pendente',
   };
@@ -140,6 +258,12 @@ export default function Contratacoes() {
 
   // Modal guia legal (CLT / eSocial / Lei 6.019)
   const [modalGuiaLegal, setModalGuiaLegal] = useState(false);
+
+  // Modal cobrança em lote por setor
+  const [modalSetores, setModalSetores] = useState(false);
+  const [setorAtivoId, setSetorAtivoId] = useState('');
+  const [incluirRemotosLote, setIncluirRemotosLote] = useState(false);
+  const [rascunhosSetor, setRascunhosSetor] = useState({});
 
   // Sinalizador ao vivo da busca de e-mails (SSE)
   const [buscaProgresso, setBuscaProgresso] = useState(null);
@@ -213,11 +337,19 @@ export default function Contratacoes() {
           .filter(Boolean);
         const obsUnicas = [...new Set(obsPartes)].join(' | ').slice(0, 600);
 
+        const ressalvaPartes = [atual.ressalva_pos_homologacao, c.ressalva_pos_homologacao]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        const ressalvaFinal = [...new Set(ressalvaPartes)].join(' | ').slice(0, 400);
+
         const salvo = await salvarContratacaoBanco({
           ...atual,
           tipo_contratacao: tipoFinal,
           cpf: soDigitos(atual.cpf).length === 11 ? atual.cpf : (c.cpf || atual.cpf),
           telefone: atual.telefone || c.telefone || '',
+          matricula: atual.matricula || c.matricula || '',
+          cidade: atual.cidade || c.cidade || '',
+          local_homologacao: c.local_homologacao || atual.local_homologacao || '',
           email_origem: c.email_origem || atual.email_origem || '',
           email_message_id: c.email_message_id || atual.email_message_id || '',
           funcionario_id: atual.funcionario_id || funcionario?.id || null,
@@ -228,9 +360,15 @@ export default function Contratacoes() {
               : (atual.empresa_nome || c.empresa_nome || emp?.nome || ''),
           cargo: atual.cargo && atual.cargo !== 'PROMOTOR' ? atual.cargo : (c.cargo || atual.cargo),
           data_admissao: atual.data_admissao || c.data_admissao || null,
+          data_desligamento: atual.data_desligamento || c.data_desligamento || null,
           data_limite_docs: atual.data_limite_docs || c.data_limite_docs || null,
           data_homologacao: c.data_homologacao || atual.data_homologacao || null,
           documentos_entregues: docsUnidos,
+          ativos_info:
+            (c.ativos_info && c.ativos_info.length > (atual.ativos_info || '').length)
+              ? c.ativos_info
+              : (atual.ativos_info || c.ativos_info || ''),
+          ressalva_pos_homologacao: ressalvaFinal,
           observacoes: obsUnicas,
           status: statusMerged,
         });
@@ -484,35 +622,95 @@ export default function Contratacoes() {
     );
   }
 
-  function abrirModalEmail(item) {
-    const modelo = gerarEmailCobrancaDocs(item);
+  function abrirModalEmail(item, abaInicial = 'cobranca') {
+    const cobranca = gerarEmailCobrancaDocs(item);
+    const entrega = gerarEmailEntregaTarhget(item);
+    const selecionado = abaInicial === 'entrega' ? entrega : cobranca;
     setModalEmail({
+      item,
+      aba: abaInicial,
       candidato: item.candidato_nome,
       para: item.email_origem || '',
-      assunto: modelo.assunto,
-      corpo: modelo.corpo,
+      assunto: selecionado.assunto,
+      corpo: selecionado.corpo,
+      cobranca,
+      entrega,
     });
   }
 
-  const filtrados = useMemo(() => {
-    const q = normalizarTexto(busca);
-    return lista.filter((item) => {
-      if (resultadoAssunto && !resultadoAssunto.ids.includes(item.id)) {
-        return false;
-      }
-      if (filtroFluxo !== 'todos' && categoriaProcesso(item.tipo_contratacao) !== filtroFluxo) {
-        return false;
-      }
+  function trocarAbaModalEmail(novaAba) {
+    setModalEmail((prev) => {
+      if (!prev) return prev;
+      const modelo = novaAba === 'entrega' ? prev.entrega : prev.cobranca;
+      return {
+        ...prev,
+        aba: novaAba,
+        assunto: modelo.assunto,
+        corpo: modelo.corpo,
+      };
+    });
+  }
+
+  function exportarCsv() {
+    const csv = gerarCsvHomologacoes(filtrados);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'relatorio-homologacoes-tarhget.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast.success('Planilha CSV (Excel) exportada!');
+  }
+
+  async function exportarPdf() {
+    try {
+      await baixarPdfHomologacoes(filtrados);
+      toast.success('Relatório PDF exportado!');
+    } catch (err) {
+      console.error('Erro ao exportar PDF:', err);
+      toast.error('Não consegui gerar o relatório PDF.');
+    }
+  }
+
+  const cobrancasPorSetor = useMemo(
+    () => gerarCobrancasPorSetor(lista, { incluirRemotos: incluirRemotosLote }),
+    [lista, incluirRemotosLote],
+  );
+
+  const proximasHomologacoes = useMemo(
+    () => filtrarProximasHomologacoes(lista, new Date(), 7),
+    [lista],
+  );
+
+  const setorSelecionado = useMemo(() => {
+    if (cobrancasPorSetor.length === 0) return null;
+    return cobrancasPorSetor.find((s) => s.id === setorAtivoId) || cobrancasPorSetor[0];
+  }, [cobrancasPorSetor, setorAtivoId]);
+
+  const qBusca = normalizarTexto(busca);
+  const filtrados = lista.filter((item) => {
+    if (resultadoAssunto && !resultadoAssunto.ids.includes(item.id)) {
+      return false;
+    }
+    if (filtroFluxo !== 'todos' && categoriaProcesso(item.tipo_contratacao) !== filtroFluxo) {
+      return false;
+    }
+    if (filtroSemaforo === 'ressalva') {
+      if (!String(item.ressalva_pos_homologacao || '').trim()) return false;
+    } else {
       const av = avaliarSemaforoHomologacao(item);
       if (filtroSemaforo === 'ok') {
         if (!['verde', 'concluido', 'remoto'].includes(av.nivel)) return false;
       } else if (filtroSemaforo !== 'todos' && av.nivel !== filtroSemaforo) {
         return false;
       }
-      if (!q) return true;
-      return normalizarTexto([item.candidato_nome, item.cpf, item.empresa_nome, item.cargo].join(' ')).includes(q);
-    });
-  }, [lista, busca, filtroSemaforo, filtroFluxo, resultadoAssunto]);
+    }
+    if (!qBusca) return true;
+    return normalizarTexto([item.candidato_nome, item.cpf, item.empresa_nome, item.cargo, item.cidade, item.matricula].join(' ')).includes(qBusca);
+  });
 
   const resumo = useMemo(() => {
     let aptos = 0;
@@ -535,9 +733,32 @@ export default function Contratacoes() {
         description="Consulte os e-mails do Outlook, controle datas de homologação e cruze os documentos obrigatórios para saber o que falta."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setRascunhosSetor({});
+                setModalSetores(true);
+              }}
+            >
+              <Users className="h-4 w-4" />
+              Cobrar por Setor
+              {cobrancasPorSetor.length > 0 && (
+                <span className="ml-1 rounded-full bg-brand-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  {cobrancasPorSetor.reduce((acc, s) => acc + s.totalItens, 0)}
+                </span>
+              )}
+            </Button>
+            <Button variant="secondary" onClick={exportarCsv} title="Exportar planilha Excel (CSV)">
+              <FileSpreadsheet className="h-4 w-4" />
+              Excel
+            </Button>
+            <Button variant="secondary" onClick={exportarPdf} title="Exportar relatório PDF">
+              <FileDown className="h-4 w-4" />
+              PDF
+            </Button>
             <Button variant="secondary" onClick={() => setModalGuiaLegal(true)}>
               <Scale className="h-4 w-4" />
-              Base Legal (CLT / eSocial)
+              Base Legal
             </Button>
             <Button variant="secondary" onClick={() => setModalTexto(true)}>
               <ClipboardPaste className="h-4 w-4" />
@@ -861,6 +1082,57 @@ export default function Contratacoes() {
         )}
       </Panel>
 
+      {/* Mini-agenda da semana */}
+      {proximasHomologacoes.length > 0 && (
+        <div className="rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50/80 via-white to-white p-4 shadow-sm">
+          <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-indigo-800">
+            <Calendar className="h-4 w-4" />
+            Próximas Homologações (próximos 7 dias)
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {proximasHomologacoes.map((ph) => {
+              const quando =
+                ph.diasAte === 0 ? 'Hoje' : ph.diasAte === 1 ? 'Amanhã' : formatarDataBr(ph.data_homologacao).slice(0, 5);
+              const isRem = ph.status === 'remoto' || /teams|online|remot/i.test(ph.local_homologacao || '');
+              return (
+                <button
+                  key={ph.id}
+                  type="button"
+                  onClick={() => {
+                    setResultadoAssunto(null);
+                    setFiltroSemaforo('todos');
+                    setFiltroFluxo('todos');
+                    setExpandidoId(ph.id);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg border border-line bg-white px-3 py-2 text-left text-xs shadow-xs transition-colors hover:border-indigo-300 hover:bg-indigo-50/40"
+                >
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                      ph.diasAte === 0
+                        ? 'bg-rose-600 text-white'
+                        : ph.diasAte === 1
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-indigo-100 text-indigo-800'
+                    }`}
+                  >
+                    {quando}
+                  </span>
+                  <span className="font-semibold text-ink">{ph.candidato_nome}</span>
+                  {ph.empresa_nome && <span className="text-slate-500">({ph.empresa_nome})</span>}
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                      isRem ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    {isRem ? 'Teams' : ph.local_homologacao || 'Presencial'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Painel de cards clicáveis para filtrar rápido */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         <button
@@ -943,6 +1215,7 @@ export default function Contratacoes() {
             <option value="verde">Aptos para homologação</option>
             <option value="remoto">Homologação remota</option>
             <option value="concluido">Já homologados</option>
+            <option value="ressalva">Com ressalva aberta</option>
             <option value="cancelado">Cancelados</option>
           </select>
         </div>
@@ -1007,11 +1280,13 @@ export default function Contratacoes() {
                 {filtrados.map((item) => {
                   const av = avaliarSemaforoHomologacao(item);
                   const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao, item);
+                  const prazoClt = calcularPrazoClt10Dias(item);
                   const isHom = ehHomologacao(item.tipo_contratacao);
                   const feita = item.status === 'homologado';
                   const remoto = item.status === 'remoto';
                   const cancelado = item.status === 'cancelado';
                   const pendenteStatus = !feita && !remoto && !cancelado;
+                  const temRessalva = Boolean(String(item.ressalva_pos_homologacao || '').trim());
                   const aberto = expandidoId === item.id;
 
                   return (
@@ -1026,6 +1301,15 @@ export default function Contratacoes() {
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
                               {item.tipo_contratacao}
                             </span>
+                            {temRessalva && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
+                                title={item.ressalva_pos_homologacao}
+                              >
+                                <AlertTriangle className="h-3 w-3" />
+                                Ressalva aberta
+                              </span>
+                            )}
                             {item.funcionario_id && (
                               <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700">
                                 No cadastro
@@ -1035,7 +1319,8 @@ export default function Contratacoes() {
                           <p className="mt-1 text-xs text-slate-500">
                             {[
                               item.empresa_nome || null,
-                              item.cargo || null,
+                              item.cidade || null,
+                              item.matricula ? `Mat.: ${item.matricula}` : null,
                               item.cpf ? `CPF: ${item.cpf}` : null,
                             ]
                               .filter(Boolean)
@@ -1061,6 +1346,27 @@ export default function Contratacoes() {
                                 className="h-6 w-24 rounded border border-line bg-white px-1.5 text-[11px] text-ink"
                               />
                             </div>
+                            {prazoClt && (
+                              <div
+                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  prazoClt.vencido
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : prazoClt.urgente
+                                      ? 'bg-amber-100 text-amber-900'
+                                      : prazoClt.encerrado
+                                        ? 'bg-slate-100 text-slate-600'
+                                        : 'bg-sky-50 text-sky-800'
+                                }`}
+                                title={`Prazo legal de 10 dias corridos do desligamento (${formatarDataBr(prazoClt.dataDesligamento)}) — Art. 477, § 6º CLT`}
+                              >
+                                <Clock className="h-3 w-3" />
+                                {prazoClt.vencido
+                                  ? `CLT 10d vencido (${formatarDataBr(prazoClt.dataLimiteClt)})`
+                                  : prazoClt.encerrado
+                                    ? `CLT 10d: ${formatarDataBr(prazoClt.dataLimiteClt)}`
+                                    : `CLT 10d: ${formatarDataBr(prazoClt.dataLimiteClt)} • ${prazoClt.diasRestantesClt === 0 ? 'hoje' : `${prazoClt.diasRestantesClt}d`}`}
+                              </div>
+                            )}
                           </div>
                         </td>
 
@@ -1132,10 +1438,17 @@ export default function Contratacoes() {
 
                         <td className="px-4 py-3 align-top max-w-xs">
                           {feita ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Homologação concluída
-                            </span>
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Homologação concluída
+                              </span>
+                              {temRessalva && (
+                                <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900">
+                                  ⚠️ {item.ressalva_pos_homologacao}
+                                </p>
+                              )}
+                            </div>
                           ) : remoto ? (
                             <div className="space-y-1">
                               <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
@@ -1145,6 +1458,11 @@ export default function Contratacoes() {
                               <p className="text-[11px] text-slate-500">
                                 Conduzida remotamente (Teams / online)
                               </p>
+                              {temRessalva && (
+                                <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900">
+                                  ⚠️ {item.ressalva_pos_homologacao}
+                                </p>
+                              )}
                             </div>
                           ) : cancelado ? (
                             <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-500">
@@ -1315,6 +1633,7 @@ export default function Contratacoes() {
                                 {item.observacoes}
                               </p>
                             )}
+                            <PainelDetalhesHomologacao key={item.id} item={item} onSalvar={atualizarItem} />
                           </td>
                         </tr>
                       )}
@@ -1488,13 +1807,13 @@ export default function Contratacoes() {
         </div>
       )}
 
-      {/* Modal E-mail Modelado de Cobrança */}
+      {/* Modal E-mail Modelado (Cobrança / Entrega Padrão Tarhget) */}
       {modalEmail && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-2xl rounded-2xl border border-line bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
               <h3 className="text-base font-semibold text-ink">
-                E-mail de Cobrança — {modalEmail.candidato}
+                E-mail — {modalEmail.candidato}
               </h3>
               <button
                 type="button"
@@ -1505,6 +1824,32 @@ export default function Contratacoes() {
               </button>
             </div>
             <div className="space-y-3 p-5">
+              {modalEmail.item && ehHomologacao(modalEmail.item.tipo_contratacao) && (
+                <div className="inline-flex rounded-lg border border-line bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => trocarAbaModalEmail('cobranca')}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      modalEmail.aba === 'cobranca'
+                        ? 'bg-brand-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    Cobrança de Pendências
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => trocarAbaModalEmail('entrega')}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      modalEmail.aba === 'entrega'
+                        ? 'bg-brand-600 text-white shadow-sm'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    Entrega de Kit (Padrão Tarhget)
+                  </button>
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">Para (e-mail)</label>
                 <input
@@ -1556,6 +1901,134 @@ export default function Contratacoes() {
                 <ExternalLink className="h-4 w-4" />
                 Abrir no E-mail
               </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Cobrança em Lote por Setor */}
+      {modalSetores && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-line bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
+              <div className="flex items-center gap-2">
+                <Users className="h-5 w-5 text-brand-600" />
+                <h3 className="text-base font-semibold text-ink">Cobrança em Lote por Setor</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalSetores(false)}
+                className="text-slate-400 hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-4 p-5">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={incluirRemotosLote}
+                  onChange={(e) => {
+                    setIncluirRemotosLote(e.target.checked);
+                    setRascunhosSetor({});
+                  }}
+                  className="rounded border-line"
+                />
+                Incluir homologações marcadas como <strong>Remota</strong> na cobrança
+              </label>
+
+              {!setorSelecionado ? (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
+                  Nenhuma pendência de setor em aberto no momento!
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    {cobrancasPorSetor.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setSetorAtivoId(s.id)}
+                        className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          setorSelecionado.id === s.id
+                            ? 'border-brand-600 bg-brand-600 text-white'
+                            : 'border-line bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {s.nome} ({s.totalItens})
+                      </button>
+                    ))}
+                  </div>
+
+                  {(() => {
+                    const edit = rascunhosSetor[setorSelecionado.id] || {
+                      para: setorSelecionado.email,
+                      assunto: setorSelecionado.assunto,
+                      corpo: setorSelecionado.corpo,
+                    };
+                    const atualizarCampo = (campo, valor) =>
+                      setRascunhosSetor((prev) => ({
+                        ...prev,
+                        [setorSelecionado.id]: { ...edit, [campo]: valor },
+                      }));
+                    return (
+                      <div className="space-y-3">
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-600">Para (e-mail do setor)</label>
+                          <input
+                            type="email"
+                            value={edit.para}
+                            onChange={(e) => atualizarCampo('para', e.target.value)}
+                            placeholder="setor@empresa.com.br"
+                            className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-600">Assunto</label>
+                          <input
+                            type="text"
+                            value={edit.assunto}
+                            onChange={(e) => atualizarCampo('assunto', e.target.value)}
+                            className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-600">Corpo do E-mail</label>
+                          <textarea
+                            rows={11}
+                            value={edit.corpo}
+                            onChange={(e) => atualizarCampo('corpo', e.target.value)}
+                            className="w-full rounded-lg border border-line p-3 text-sm focus:border-brand focus:outline-none"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-3">
+                          <Button variant="secondary" onClick={() => setModalSetores(false)}>Fechar</Button>
+                          <Button
+                            variant="secondary"
+                            onClick={() => {
+                              const texto = `Assunto: ${edit.assunto}\n\n${edit.corpo}`;
+                              navigator.clipboard.writeText(texto).then(
+                                () => toast.success(`E-mail de ${setorSelecionado.nome} copiado!`),
+                                () => toast.error('Não consegui copiar.'),
+                              );
+                            }}
+                          >
+                            <Copy className="h-4 w-4" />
+                            Copiar
+                          </Button>
+                          <a
+                            href={`mailto:${encodeURIComponent(edit.para || '')}?subject=${encodeURIComponent(edit.assunto)}&body=${encodeURIComponent(edit.corpo)}`}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-4 text-sm font-medium text-white hover:opacity-90"
+                          >
+                            <ExternalLink className="h-4 w-4" />
+                            Abrir no E-mail
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </>
+              )}
             </div>
           </div>
         </div>
