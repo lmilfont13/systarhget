@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   FileText, Plus, Trash2, Download, Building2, Receipt, Files, Sparkles,
-  Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check, Search,
+  Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check, Search, Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { listarEmpresas } from '../lib/dados';
@@ -199,6 +199,18 @@ export default function Reembolsos() {
       normalizarTexto([t.cliente, t.razaoSocial, t.contato, t.cnpj, t.label].join(' ')).includes(q),
     );
   }, [tomadores, buscaCliente]);
+
+  const modelosDoCliente = useMemo(() => {
+    const proprios = modelos.filter((m) => clienteAtivoId && m.tomadorId === clienteAtivoId);
+    const gerais = modelos.filter((m) => !m.tomadorId);
+    return [...proprios, ...gerais];
+  }, [modelos, clienteAtivoId]);
+
+  const modelosOutros = useMemo(() => {
+    return modelos
+      .filter((m) => m.tomadorId && m.tomadorId !== clienteAtivoId)
+      .sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' }));
+  }, [modelos, clienteAtivoId]);
 
   const totalGeral = useMemo(
     () => itens.reduce((acc, i) => acc + (Number(i.qtd) || 0) * (Number(i.valorUnit) || 0), 0),
@@ -502,6 +514,73 @@ export default function Reembolsos() {
     }
   }
 
+  async function emissaoRelampago(t, modelo) {
+    if (!t || !modelo) return;
+    selecionarClienteCabecalho(t.id, { atualizarDespesa: false });
+    const novoCliente = t.cliente || cliente;
+    const novaCidade = t.cidade || 'FORTALEZA';
+    const itemPronto = {
+      ...criarItemVazio(),
+      job: modelo.job || 'REEMBOLSO',
+      descricao: resolverVariaveisModelo(modelo.descricao, {
+        competencia,
+        data: dataEmissao,
+        cliente: novoCliente,
+        cidade: novaCidade,
+      }),
+      templateDescricao: modelo.descricao,
+      tipoDespesa: modelo.tipoDespesa || 'Outras despesas',
+      qtd: Number(modelo.qtd) || 1,
+      valorUnit: Number(modelo.valorUnit) || 0,
+    };
+    setItens([itemPronto]);
+
+    setGerando(true);
+    try {
+      const docPadrao = t.documentoPadrao || 'spar';
+      const slug = normalizarTexto(novoCliente || 'cliente').replace(/\s+/g, '-') || 'reembolso';
+      const dados = {
+        numeroRecibo,
+        dataEmissao,
+        vencimento,
+        cliente: novoCliente,
+        cidade: novaCidade,
+        competencia,
+        tomadorRazaoSocial: t.razaoSocial || '',
+        tomadorCnpj: t.cnpj || '',
+        tomadorEndereco: t.endereco || '',
+        tomadorContato: t.contato || '',
+        tomadorTelefone: t.telefone || '',
+        tomadorEmail: t.email || '',
+        sparEmpresa: t.sparEmpresa || 'temporarios',
+        gestor: t.gestor || '',
+        importanciaAdiantada,
+        tiposCusto,
+        itens: [itemPronto],
+      };
+
+      const bytesRecibo = await gerarPdfReciboTarhget(dados);
+      baixarPdf(bytesRecibo, `recibo-tarhget-${numeroRecibo}-${slug}.pdf`);
+      registrarNumeroRecibo(numeroRecibo);
+      setNumeroRecibo(proximoNumeroRecibo());
+
+      if (docPadrao === 'spar') {
+        const bytesSpar = await gerarPdfFormularioSpar(dados);
+        baixarPdf(bytesSpar, `formulario-spar-${slug}.pdf`);
+      } else if (docPadrao === 'nd') {
+        const bytesNd = await gerarPdfNotaDebito(dados);
+        baixarPdf(bytesNd, `nota-debito-${numeroRecibo}-${slug}.pdf`);
+      }
+
+      toast.success(`Emissão relâmpago concluída para ${novoCliente}!`);
+    } catch (err) {
+      console.error('Erro na emissão relâmpago:', err);
+      toast.error('Não consegui gerar a emissão relâmpago.');
+    } finally {
+      setGerando(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -573,6 +652,7 @@ export default function Reembolsos() {
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {tomadoresFiltrados.map((t) => {
               const ativo = clienteAtivoId === t.id;
+              const modeloPadrao = modelos.find((m) => m.tomadorId === t.id && Number(m.valorUnit) > 0);
               return (
                 <div
                   key={t.id}
@@ -595,13 +675,30 @@ export default function Reembolsos() {
                       <p className="truncate text-[11px] text-slate-400">
                         {[t.contato, t.cnpj].filter(Boolean).join(' • ')}
                       </p>
-                      <span className="mt-1.5 inline-block rounded border border-line bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                        {t.documentoPadrao === 'nd'
-                          ? 'Recibo + Nota de Débito'
-                          : t.documentoPadrao === 'recibo'
-                            ? 'Somente Recibo Tarhget'
-                            : 'Recibo + Formulário SPAR'}
-                      </span>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span className="inline-block rounded border border-line bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                          {t.documentoPadrao === 'nd'
+                            ? 'Recibo + Nota de Débito'
+                            : t.documentoPadrao === 'recibo'
+                              ? 'Somente Recibo Tarhget'
+                              : 'Recibo + Formulário SPAR'}
+                        </span>
+                        {modeloPadrao && (
+                          <button
+                            type="button"
+                            disabled={gerando}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              emissaoRelampago(t, modeloPadrao);
+                            }}
+                            title={`Emissão relâmpago: ${modeloPadrao.nome} (${formatarMoeda((modeloPadrao.qtd || 1) * modeloPadrao.valorUnit)})`}
+                            className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
+                          >
+                            <Zap className="h-2.5 w-2.5" />
+                            Relâmpago {formatarMoeda((modeloPadrao.qtd || 1) * modeloPadrao.valorUnit)}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {tomadores.length > 1 && (
                       <button
@@ -890,8 +987,10 @@ export default function Reembolsos() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-slate-500">Despesas rápidas:</span>
-            {modelos.map((m) => (
+            <span className="text-xs font-medium text-slate-500">
+              {cliente ? `Despesas de ${cliente} & gerais:` : 'Despesas rápidas:'}
+            </span>
+            {modelosDoCliente.map((m) => (
               <button
                 key={m.id}
                 type="button"
@@ -905,6 +1004,23 @@ export default function Reembolsos() {
                 )}
               </button>
             ))}
+            {modelosOutros.length > 0 && (
+              <select
+                value=""
+                onChange={(e) => {
+                  const mod = modelos.find((m) => m.id === e.target.value);
+                  if (mod) aplicarModelo(mod);
+                }}
+                className="h-7 rounded-lg border border-line bg-white px-2.5 text-xs text-slate-600"
+              >
+                <option value="">+ Outra empresa...</option>
+                {modelosOutros.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.nome}{m.valorUnit > 0 ? ` (${formatarMoeda(m.qtd * m.valorUnit)})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 
