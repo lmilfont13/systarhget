@@ -2,11 +2,19 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   FileText, Plus, Trash2, Download, Building2, Receipt, Files, Sparkles,
-  Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check, Search, Zap,
+  Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check, Search, Zap, Truck,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { supabase } from '../lib/supabase';
 import { listarEmpresas, listarFuncionarios } from '../lib/dados';
-import { formatarMoeda, mascaraDataBr, normalizarTexto } from '../lib/mandabem';
+import {
+  conciliarEnvios,
+  formatarDataBr,
+  formatarMoeda,
+  mascaraDataBr,
+  normalizarTexto,
+  soDigitos,
+} from '../lib/mandabem';
 import {
   aplicarPromotorNaDescricao,
   carregarModelosDespesa,
@@ -14,6 +22,7 @@ import {
   competenciaPorOffset,
   excluirModeloBanco,
   excluirTomadorBanco,
+  intervaloDaCompetencia,
   listarModelosBanco,
   listarTomadoresBanco,
   resolverVariaveisModelo,
@@ -153,6 +162,19 @@ export default function Reembolsos() {
   const [editModelo, setEditModelo] = useState(modeloEmBranco);
   const nomeModeloRef = useRef(null);
 
+  // Busca integrada da Manda Bem direto no Reembolsos
+  const [modalMandaBem, setModalMandaBem] = useState(false);
+  const [buscandoMandaBem, setBuscandoMandaBem] = useState(false);
+  const [enviosMandaBem, setEnviosMandaBem] = useState([]);
+  const [cepOrigemMb, setCepOrigemMb] = useState(() => {
+    try {
+      const s = JSON.parse(localStorage.getItem('systarhget:mandabem-origem') || '{}');
+      return String(s.cepOrigem || '');
+    } catch {
+      return '';
+    }
+  });
+
   useEffect(() => {
     if (!modalModelos) return undefined;
     const t = setTimeout(() => nomeModeloRef.current?.focus(), 30);
@@ -186,7 +208,27 @@ export default function Reembolsos() {
 
     listarTomadoresBanco()
       .then((lista) => {
-        if (lista.length > 0) setTomadores(lista);
+        if (lista.length > 0) {
+          setTomadores(lista);
+          if (stInicial?.cliente) {
+            const q = normalizarTexto(stInicial.cliente);
+            const match = lista.find(
+              (t) =>
+                normalizarTexto(t.cliente) === q ||
+                normalizarTexto(t.razaoSocial).includes(q) ||
+                q.includes(normalizarTexto(t.cliente || '___')),
+            );
+            if (match) {
+              setClienteAtivoId(match.id);
+              setDocumentoPadrao(match.documentoPadrao || 'spar');
+              setCidade(match.cidade || 'FORTALEZA');
+              setTomadorEndereco(match.endereco || '');
+              setTomadorContato(match.contato || '');
+              setTomadorTelefone(match.telefone || '');
+              setTomadorEmail(match.email || '');
+            }
+          }
+        }
       })
       .catch(() => {});
   }, []);
@@ -362,7 +404,92 @@ export default function Reembolsos() {
     );
   }
 
+  async function buscarEnviosMandaBemNaTela() {
+    const { start_date, end_date } = intervaloDaCompetencia(competencia);
+    const cepLimpo = soDigitos(cepOrigemMb).slice(0, 8);
+    if (cepLimpo) {
+      try {
+        const atual = JSON.parse(localStorage.getItem('systarhget:mandabem-origem') || '{}');
+        localStorage.setItem('systarhget:mandabem-origem', JSON.stringify({ ...atual, cepOrigem: cepLimpo }));
+      } catch {
+        // ignora
+      }
+    }
+
+    setModalMandaBem(true);
+    setBuscandoMandaBem(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('mandabem-envios', {
+        body: {
+          start_date,
+          end_date,
+          cep_origem: cepLimpo,
+          peso: '0.3',
+          altura: '2',
+          largura: '16',
+          comprimento: '24',
+        },
+      });
+      if (error || data?.erro) {
+        toast.error(data?.erro || error?.message || 'Não consegui consultar a Manda Bem.');
+        return;
+      }
+      const lista = Array.isArray(data?.envios) ? data.envios : [];
+      const conciliados = conciliarEnvios(lista, funcionarios);
+      setEnviosMandaBem(conciliados);
+      if (conciliados.length === 0) {
+        toast.info(`Nenhum envio encontrado na Manda Bem em ${competencia}.`);
+      }
+    } catch (err) {
+      console.error('Erro ao buscar Manda Bem em Reembolsos:', err);
+      toast.error('Falha ao consultar Manda Bem.');
+    } finally {
+      setBuscandoMandaBem(false);
+    }
+  }
+
+  function incluirEnviosMandaBemNasDespesas() {
+    const escolhidos = enviosMandaBem.filter((i) => i.incluir);
+    if (escolhidos.length === 0) {
+      toast.error('Marque pelo menos um envio para incluir.');
+      return;
+    }
+    const novasLinhas = escolhidos.map((i) => {
+      const e = i.envio || {};
+      const func = funcionarios.find((f) => f.id === i.promotorId);
+      const dataBr = formatarDataBr(e.data) || dataEmissao;
+      const servico = e.servico || 'Correios';
+      const rastreio = e.rastreio ? `rastreio: ${e.rastreio}` : '';
+      const destino = [e.cidade, e.estado].filter(Boolean).join('/');
+      const nomePromotor = func?.nome || e.destinatario || '';
+      const desc = `${servico} ${dataBr} ${rastreio} ref. ao envio para o colaborador${destino ? ` de ${destino}` : ''}${nomePromotor ? ` : ${nomePromotor}` : ''}`
+        .replace(/\s+/g, ' ')
+        .trim();
+      return {
+        ...criarItemVazio(),
+        data: dataBr,
+        job: 'ENVIOS CORREIOS',
+        descricao: desc,
+        promotorId: i.promotorId || '',
+        tipoDespesa: 'Outras despesas',
+        qtd: 1,
+        valorUnit: Number((Number(i.valorCobrado) || 0).toFixed(2)),
+      };
+    });
+
+    setItens((prev) => {
+      const vazio = prev.length === 1 && !prev[0].descricao && !prev[0].valorUnit;
+      return vazio ? novasLinhas : [...prev, ...novasLinhas];
+    });
+    setModalMandaBem(false);
+    toast.success(`${novasLinhas.length} envio(s) incluído(s) nas despesas!`);
+  }
+
   function aplicarModelo(modelo) {
+    if (modelo.id === 'envios-correios') {
+      buscarEnviosMandaBemNaTela();
+      return;
+    }
     const cli = modelo.cliente || cliente;
     const cid = modelo.cidade || cidade;
     if (modelo.tomadorId) {
@@ -953,6 +1080,10 @@ export default function Reembolsos() {
         meta={`Total: ${formatarMoeda(totalGeral)}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="secondary" onClick={buscarEnviosMandaBemNaTela}>
+              <Truck className="h-3.5 w-3.5" />
+              Puxar Correios (Manda Bem)
+            </Button>
             <Button size="sm" variant="secondary" onClick={() => setModalModelos(true)}>
               <Settings2 className="h-3.5 w-3.5" />
               Gerenciar despesas padrão ({modelos.length})
@@ -1269,6 +1400,151 @@ export default function Reembolsos() {
           />
         )}
       </div>
+
+      {/* Modal de Busca Direta na Manda Bem */}
+      {modalMandaBem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-ink">
+                  Envios na Manda Bem — Competência {competencia}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Marque os envios que deseja incluir no recibo/fatura de <strong>{cliente || 'cliente'}</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalMandaBem(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3 border-b border-line-soft bg-slate-50/70 px-5 py-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">CEP de origem (para cotar R$)</label>
+                <input
+                  type="text"
+                  maxLength={8}
+                  placeholder="00000000"
+                  value={cepOrigemMb}
+                  onChange={(e) => setCepOrigemMb(soDigitos(e.target.value).slice(0, 8))}
+                  className="h-8 w-32 rounded-md border border-line bg-white px-2.5 text-xs text-ink tabular-nums"
+                />
+              </div>
+              <Button size="sm" variant="secondary" disabled={buscandoMandaBem} onClick={buscarEnviosMandaBemNaTela}>
+                {buscandoMandaBem ? 'Consultando Manda Bem...' : 'Atualizar / Recotar valores'}
+              </Button>
+            </div>
+
+            <div className="p-5">
+              {buscandoMandaBem ? (
+                <p className="py-8 text-center text-sm text-slate-500">Consultando envios na Manda Bem...</p>
+              ) : enviosMandaBem.length === 0 ? (
+                <p className="py-8 text-center text-sm text-slate-500">
+                  Nenhum envio encontrado na Manda Bem para {competencia}.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-line">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-line-soft bg-slate-50 text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2 w-10">Usar</th>
+                        <th className="px-3 py-2">Data / Rastreio</th>
+                        <th className="px-3 py-2">Destinatário / Promotor</th>
+                        <th className="px-3 py-2">Empresa</th>
+                        <th className="px-3 py-2 text-right w-28">Valor (R$)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line-soft">
+                      {enviosMandaBem.map((item) => {
+                        const e = item.envio || {};
+                        const emp = empresas.find((x) => x.id === item.empresaId);
+                        return (
+                          <tr key={item.uid}>
+                            <td className="px-3 py-2">
+                              <input
+                                type="checkbox"
+                                checked={item.incluir}
+                                onChange={(ev) =>
+                                  setEnviosMandaBem((prev) =>
+                                    prev.map((x) => (x.uid === item.uid ? { ...x, incluir: ev.target.checked } : x)),
+                                  )
+                                }
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="font-semibold text-ink">{e.rastreio || e.id}</div>
+                              <div className="text-slate-500">
+                                {formatarDataBr(e.data)} • {e.servico}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="font-medium text-ink">{e.destinatario}</div>
+                              <select
+                                value={item.promotorId}
+                                onChange={(ev) => {
+                                  const pid = ev.target.value;
+                                  const f = funcionarios.find((x) => x.id === pid);
+                                  setEnviosMandaBem((prev) =>
+                                    prev.map((x) =>
+                                      x.uid === item.uid
+                                        ? { ...x, promotorId: pid, empresaId: f?.empresa_id || x.empresaId }
+                                        : x,
+                                    ),
+                                  );
+                                }}
+                                className="mt-1 h-7 w-full rounded border border-line bg-white px-1.5 text-[11px]"
+                              >
+                                <option value="">-- Sem promotor vinculado --</option>
+                                {funcionarios.map((f) => (
+                                  <option key={f.id} value={f.id}>{f.nome}</option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="px-3 py-2 text-slate-600">{emp?.nome || '-'}</td>
+                            <td className="px-3 py-2 text-right">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={item.valorCobrado}
+                                onChange={(ev) =>
+                                  setEnviosMandaBem((prev) =>
+                                    prev.map((x) =>
+                                      x.uid === item.uid
+                                        ? { ...x, valorCobrado: Number(ev.target.value) || 0 }
+                                        : x,
+                                    ),
+                                  )
+                                }
+                                className="h-7 w-24 rounded border border-line bg-white px-2 text-right font-medium tabular-nums"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-line-soft px-5 py-4">
+              <Button variant="secondary" onClick={() => setModalMandaBem(false)}>
+                Cancelar
+              </Button>
+              <Button disabled={enviosMandaBem.length === 0} onClick={incluirEnviosMandaBemNasDespesas}>
+                <Plus className="h-4 w-4" />
+                Incluir selecionados nas despesas
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de Gerenciar Modelos de Despesa */}
       {modalModelos && (

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { aplicarPromotorNaDescricao, competenciaPorOffset, resolverVariaveisModelo } from './modelosDespesa';
+import {
+  aplicarPromotorNaDescricao,
+  competenciaPorOffset,
+  intervaloDaCompetencia,
+  resolverVariaveisModelo,
+} from './modelosDespesa';
 
 describe('modelosDespesa', () => {
   it('calcula competência por offset de mês', () => {
@@ -7,6 +12,17 @@ describe('modelosDespesa', () => {
     expect(competenciaPorOffset(0, ref)).toBe('DEZEMBRO-26');
     expect(competenciaPorOffset(1, ref)).toBe('JANEIRO-27');
     expect(competenciaPorOffset(-1, ref)).toBe('NOVEMBRO-26');
+  });
+
+  it('calcula intervalo de datas da competência', () => {
+    expect(intervaloDaCompetencia('NOVEMBRO-26')).toEqual({
+      start_date: '2026-11-01',
+      end_date: '2026-11-30',
+    });
+    expect(intervaloDaCompetencia('DEZEMBRO-26')).toEqual({
+      start_date: '2026-12-01',
+      end_date: '2026-12-31',
+    });
   });
 
   it('substitui variáveis dinâmicas na descrição do modelo', () => {

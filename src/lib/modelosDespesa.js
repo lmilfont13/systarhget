@@ -54,6 +54,19 @@ export function competenciaPorOffset(offset = 0, referencia = new Date()) {
   return `${MESES_PT[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
 }
 
+/** Converte "DEZEMBRO-26" em { start_date: "2026-12-01", end_date: "2026-12-31" }. */
+export function intervaloDaCompetencia(competencia, referencia = new Date()) {
+  const [mesStr, anoStr] = String(competencia || '').toUpperCase().trim().split('-');
+  const idxMes = MESES_PT.indexOf(mesStr);
+  const mes = idxMes >= 0 ? idxMes : referencia.getMonth();
+  const ano = anoStr && anoStr.length === 2 ? Number(`20${anoStr}`) : referencia.getFullYear();
+  const ini = new Date(ano, mes, 1);
+  const fim = new Date(ano, mes + 1, 0);
+  const fmt = (d) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return { start_date: fmt(ini), end_date: fmt(fim) };
+}
+
 /**
  * Substitui variáveis dinâmicas na descrição do modelo:
  * {COMPETENCIA}, {MES}, {ANO}, {ANO2}, {DATA}, {CLIENTE}, {CIDADE}, {PROMOTOR}

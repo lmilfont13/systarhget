@@ -741,7 +741,7 @@ export default function Envios() {
                   </Button>
                   <Button size="sm" onClick={() => abrirReembolsoEmpresa(grupo)}>
                     <Receipt className="h-3.5 w-3.5" />
-                    Recibo / SPAR
+                    Gerar Recibo / Fatura
                   </Button>
                 </div>
               </div>
