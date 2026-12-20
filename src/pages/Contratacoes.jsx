@@ -3,6 +3,7 @@ import {
   Mail, Plus, Trash2, CheckCircle2, AlertTriangle, Copy, ClipboardPaste,
   UserCheck, Search, Sparkles, X, Save, Calendar, ChevronDown, ChevronUp, ExternalLink, Send,
   Scale, ShieldAlert, ShieldCheck, Loader2, Laptop, FileDown, FileSpreadsheet, Users, Clock, Package,
+  History, MessageCircle, RefreshCw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -17,22 +18,28 @@ import {
 } from '../lib/mandabem';
 import {
   avaliarSemaforoHomologacao,
+  avaliarStatusCobranca,
   calcularPrazoClt10Dias,
   categoriaProcesso,
+  CC_PADRAO_HOMOLOGACAO,
   confrontarDocumentosLegais,
   cruzarComCadastro,
   DOCUMENTOS_ADMISSAO_CHECKLIST,
   DOCUMENTOS_HOMOLOGACAO_CHECKLIST,
   documentosObrigatorios,
   ehHomologacao,
+  enviarEmailHomologacaoDireto,
   excluirContratacaoBanco,
+  executarAutomacaoHomologacao,
   filtrarProximasHomologacoes,
   gerarCobrancasPorSetor,
   gerarCsvHomologacoes,
   gerarEmailCobrancaDocs,
   gerarEmailEntregaTarhget,
   gerarMensagemCobrancaDocs,
+  listarCobrancasBanco,
   listarContratacoesBanco,
+  listarSyncLogsBanco,
   PROIBICOES_LEGAIS_ADMISSAO,
   salvarContratacaoBanco,
   TIPOS_ADMISSAO,
@@ -57,6 +64,17 @@ const RANK_STATUS = {
   homologado: 4,
   cancelado: 5,
 };
+
+function formatarDataHoraCurta(isoStr) {
+  if (!isoStr) return '';
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return '';
+  const dia = String(dt.getDate()).padStart(2, '0');
+  const mes = String(dt.getMonth() + 1).padStart(2, '0');
+  const hora = String(dt.getHours()).padStart(2, '0');
+  const min = String(dt.getMinutes()).padStart(2, '0');
+  return `${dia}/${mes} ${hora}:${min}`;
+}
 
 function InputDataBr({ value, onChange, className = '', placeholder = 'DD/MM/AAAA' }) {
   const [rascunho, setRascunho] = useState(null);
@@ -225,7 +243,12 @@ export default function Contratacoes() {
   const [lista, setLista] = useState([]);
   const [funcionarios, setFuncionarios] = useState([]);
   const [empresas, setEmpresas] = useState([]);
+  const [cobrancas, setCobrancas] = useState([]);
+  const [syncLogs, setSyncLogs] = useState([]);
   const [carregando, setCarregando] = useState(true);
+  const [enviandoEmail, setEnviandoEmail] = useState(false);
+  const [enviandoSetor, setEnviandoSetor] = useState(false);
+  const [enviandoBoletim, setEnviandoBoletim] = useState(false);
 
   const periodoInicial = useMemo(() => calcularPeriodoAtalho('15d'), []);
   const [startDateBr, setStartDateBr] = useState(periodoInicial.inicio);
@@ -269,11 +292,19 @@ export default function Contratacoes() {
   const [buscaProgresso, setBuscaProgresso] = useState(null);
 
   useEffect(() => {
-    Promise.all([listarContratacoesBanco(), listarFuncionarios(), listarEmpresas()])
-      .then(([conts, funcs, emps]) => {
+    Promise.all([
+      listarContratacoesBanco(),
+      listarFuncionarios(),
+      listarEmpresas(),
+      listarCobrancasBanco().catch(() => []),
+      listarSyncLogsBanco().catch(() => []),
+    ])
+      .then(([conts, funcs, emps, cobs, logs]) => {
         setLista(conts);
         setFuncionarios(funcs || []);
         setEmpresas(emps || []);
+        setCobrancas(cobs || []);
+        setSyncLogs(logs || []);
       })
       .catch((err) => {
         console.error('Erro ao carregar contratações:', err);
@@ -630,12 +661,87 @@ export default function Contratacoes() {
       item,
       aba: abaInicial,
       candidato: item.candidato_nome,
-      para: item.email_origem || '',
+      para: item.email_origem && item.email_origem.includes('@') ? item.email_origem : '',
+      cc: CC_PADRAO_HOMOLOGACAO,
       assunto: selecionado.assunto,
       corpo: selecionado.corpo,
       cobranca,
       entrega,
     });
+  }
+
+  async function enviarEmailIndividualDireto() {
+    if (!modalEmail?.para?.trim()) {
+      toast.error('Informe ao menos um destinatário no campo "Para".');
+      return;
+    }
+    setEnviandoEmail(true);
+    try {
+      await enviarEmailHomologacaoDireto({
+        para: modalEmail.para.trim(),
+        cc: (modalEmail.cc || '').trim(),
+        assunto: modalEmail.assunto,
+        corpo: modalEmail.corpo,
+        tipo: modalEmail.aba === 'entrega' ? 'entrega' : 'cobranca',
+        contratacao_id: modalEmail.item?.id || null,
+      });
+      const atualizadas = await listarCobrancasBanco().catch(() => cobrancas);
+      setCobrancas(atualizadas);
+      toast.success('E-mail enviado diretamente via Hostinger SMTP e registrado no histórico!');
+      setModalEmail(null);
+    } catch (err) {
+      console.error('Erro ao enviar e-mail SMTP:', err);
+      toast.error(err.message || 'Falha ao enviar e-mail.');
+    } finally {
+      setEnviandoEmail(false);
+    }
+  }
+
+  async function enviarEmailSetorDireto(setor, edit) {
+    if (!edit?.para?.trim()) {
+      toast.error('Informe o e-mail do setor no campo "Para".');
+      return;
+    }
+    setEnviandoSetor(true);
+    try {
+      await enviarEmailHomologacaoDireto({
+        para: edit.para.trim(),
+        cc: (edit.cc || '').trim(),
+        assunto: edit.assunto,
+        corpo: edit.corpo,
+        tipo: 'lote_setor',
+        setor: setor.nome,
+        contratacao_ids: setor.itens.map((i) => i.id).filter(Boolean),
+      });
+      const atualizadas = await listarCobrancasBanco().catch(() => cobrancas);
+      setCobrancas(atualizadas);
+      toast.success(`Cobrança enviada para ${setor.nome} via SMTP e registrada no histórico!`);
+      setModalSetores(false);
+    } catch (err) {
+      console.error('Erro ao enviar cobrança em lote SMTP:', err);
+      toast.error(err.message || 'Falha ao enviar e-mail para o setor.');
+    } finally {
+      setEnviandoSetor(false);
+    }
+  }
+
+  async function dispararBoletimWhatsApp() {
+    setEnviandoBoletim(true);
+    try {
+      const res = await executarAutomacaoHomologacao('apenas_boletim');
+      const logs = await listarSyncLogsBanco().catch(() => syncLogs);
+      setSyncLogs(logs);
+      if (res?.whatsapp_enviado) {
+        toast.success(`Boletim enviado no WhatsApp (${res.canal_whatsapp})!`);
+      } else {
+        toast.warning(res?.aviso || 'Boletim gerado, mas nenhum canal WhatsApp respondeu.');
+      }
+    } catch (err) {
+      console.error('Erro ao enviar boletim WhatsApp:', err);
+      toast.error(err.message || 'Falha ao enviar boletim no WhatsApp.');
+    } finally {
+      setEnviandoBoletim(false);
+    }
   }
 
   function trocarAbaModalEmail(novaAba) {
@@ -771,6 +877,42 @@ export default function Contratacoes() {
           </div>
         }
       />
+
+      {/* Barra de status de automação (pg_cron + WhatsApp) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50/80 via-white to-white px-4 py-2.5 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-0.5 font-semibold text-white">
+            <RefreshCw className="h-3 w-3" />
+            Auto-Sync Ativo (Seg–Sáb 08h e 14h)
+          </span>
+          {syncLogs.length > 0 ? (
+            <span className="text-slate-600">
+              Última execução:{' '}
+              <strong className="text-ink tabular-nums">
+                {formatarDataHoraCurta(syncLogs[0].executado_em)}
+              </strong>{' '}
+              — {syncLogs[0].resumo || (syncLogs[0].erro ? `Erro: ${syncLogs[0].erro}` : 'OK')}
+            </span>
+          ) : (
+            <span className="text-slate-500">
+              Aguardando a próxima execução automática (08h00 com boletim WhatsApp / 14h00 apenas sync).
+            </span>
+          )}
+        </div>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={enviandoBoletim}
+          onClick={dispararBoletimWhatsApp}
+        >
+          {enviandoBoletim ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+          )}
+          {enviandoBoletim ? 'Enviando...' : 'Enviar Boletim WhatsApp'}
+        </Button>
+      </div>
 
       {/* Barra de consulta de e-mail com período */}
       <Panel title="Consultar E-mails por Período (Hostinger / IMAP)" icon={Mail}>
@@ -1281,6 +1423,7 @@ export default function Contratacoes() {
                   const av = avaliarSemaforoHomologacao(item);
                   const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao, item);
                   const prazoClt = calcularPrazoClt10Dias(item);
+                  const statusCob = avaliarStatusCobranca(item, cobrancas);
                   const isHom = ehHomologacao(item.tipo_contratacao);
                   const feita = item.status === 'homologado';
                   const remoto = item.status === 'remoto';
@@ -1310,6 +1453,23 @@ export default function Contratacoes() {
                                 Ressalva aberta
                               </span>
                             )}
+                            {statusCob.precisaFollowUp ? (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900"
+                                title={`Último envio em ${formatarDataHoraCurta(statusCob.ultimaCobranca.enviado_em)} para ${statusCob.ultimaCobranca.para}`}
+                              >
+                                <Clock className="h-3 w-3" />
+                                Follow-up (+24h)
+                              </span>
+                            ) : statusCob.ultimaCobranca ? (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-800 tabular-nums"
+                                title={`Último envio para ${statusCob.ultimaCobranca.para}`}
+                              >
+                                <Mail className="h-3 w-3" />
+                                Cobrado {formatarDataHoraCurta(statusCob.ultimaCobranca.enviado_em)}
+                              </span>
+                            ) : null}
                             {item.funcionario_id && (
                               <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700">
                                 No cadastro
@@ -1634,6 +1794,37 @@ export default function Contratacoes() {
                               </p>
                             )}
                             <PainelDetalhesHomologacao key={item.id} item={item} onSalvar={atualizarItem} />
+                            {statusCob.historico.length > 0 && (
+                              <div className="mt-3 rounded-xl border border-line bg-white p-3.5">
+                                <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-ink">
+                                  <History className="h-3.5 w-3.5 text-brand-600" />
+                                  Histórico de Envios / Cobranças ({statusCob.historico.length})
+                                </div>
+                                <div className="space-y-1.5 text-[11px]">
+                                  {statusCob.historico.slice(0, 5).map((h) => (
+                                    <div
+                                      key={h.id}
+                                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-soft bg-slate-50/70 px-2.5 py-1.5"
+                                    >
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 uppercase">
+                                          {h.tipo === 'lote_setor'
+                                            ? h.setor || 'Lote setor'
+                                            : h.tipo === 'entrega'
+                                              ? 'Entrega kit'
+                                              : 'Cobrança'}
+                                        </span>
+                                        <span className="font-medium text-ink">{h.para}</span>
+                                        {h.cc && <span className="text-slate-400">CC: {h.cc}</span>}
+                                      </div>
+                                      <span className="text-slate-500 tabular-nums">
+                                        {formatarDataHoraCurta(h.enviado_em)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       )}
@@ -1850,15 +2041,41 @@ export default function Contratacoes() {
                   </button>
                 </div>
               )}
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Para (e-mail)</label>
-                <input
-                  type="email"
-                  value={modalEmail.para}
-                  onChange={(e) => setModalEmail({ ...modalEmail, para: e.target.value })}
-                  placeholder="email@empresa.com.br"
-                  className="h-9 w-full rounded-lg border border-line px-3 text-sm"
-                />
+              {(() => {
+                const sc = modalEmail.item ? avaliarStatusCobranca(modalEmail.item, cobrancas) : null;
+                if (!sc?.recente24h) return null;
+                return (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      Atenção: já houve um envio para este colaborador em{' '}
+                      <strong>{formatarDataHoraCurta(sc.ultimaCobranca.enviado_em)}</strong> ({sc.ultimaCobranca.para}).
+                      Confirme antes de reenviar para evitar duplicidade.
+                    </span>
+                  </div>
+                );
+              })()}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Para (e-mail — separe múltiplos com vírgula)</label>
+                  <input
+                    type="text"
+                    value={modalEmail.para}
+                    onChange={(e) => setModalEmail({ ...modalEmail, para: e.target.value })}
+                    placeholder="email@empresa.com.br"
+                    className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">CC (opcional)</label>
+                  <input
+                    type="text"
+                    value={modalEmail.cc || ''}
+                    onChange={(e) => setModalEmail({ ...modalEmail, cc: e.target.value })}
+                    placeholder="copia@tarhgetfortaleza.com.br"
+                    className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                  />
+                </div>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">Assunto</label>
@@ -1895,12 +2112,16 @@ export default function Contratacoes() {
                 Copiar Assunto e Corpo
               </Button>
               <a
-                href={`mailto:${encodeURIComponent(modalEmail.para || '')}?subject=${encodeURIComponent(modalEmail.assunto)}&body=${encodeURIComponent(modalEmail.corpo)}`}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-4 text-sm font-medium text-white hover:opacity-90"
+                href={`mailto:${encodeURIComponent(modalEmail.para || '')}?${modalEmail.cc ? `cc=${encodeURIComponent(modalEmail.cc)}&` : ''}subject=${encodeURIComponent(modalEmail.assunto)}&body=${encodeURIComponent(modalEmail.corpo)}`}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 <ExternalLink className="h-4 w-4" />
                 Abrir no E-mail
               </a>
+              <Button disabled={enviandoEmail} onClick={enviarEmailIndividualDireto}>
+                {enviandoEmail ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                {enviandoEmail ? 'Enviando...' : 'Enviar Agora'}
+              </Button>
             </div>
           </div>
         </div>
@@ -1963,9 +2184,13 @@ export default function Contratacoes() {
                   {(() => {
                     const edit = rascunhosSetor[setorSelecionado.id] || {
                       para: setorSelecionado.email,
+                      cc: CC_PADRAO_HOMOLOGACAO,
                       assunto: setorSelecionado.assunto,
                       corpo: setorSelecionado.corpo,
                     };
+                    const recentesSetor = setorSelecionado.itens.filter(
+                      (it) => avaliarStatusCobranca(it, cobrancas).recente24h,
+                    );
                     const atualizarCampo = (campo, valor) =>
                       setRascunhosSetor((prev) => ({
                         ...prev,
@@ -1973,15 +2198,35 @@ export default function Contratacoes() {
                       }));
                     return (
                       <div className="space-y-3">
-                        <div>
-                          <label className="mb-1 block text-xs font-medium text-slate-600">Para (e-mail do setor)</label>
-                          <input
-                            type="email"
-                            value={edit.para}
-                            onChange={(e) => atualizarCampo('para', e.target.value)}
-                            placeholder="setor@empresa.com.br"
-                            className="h-9 w-full rounded-lg border border-line px-3 text-sm"
-                          />
+                        {recentesSetor.length > 0 && (
+                          <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                            <span>
+                              Atenção: <strong>{recentesSetor.length}</strong> colaborador(es) deste lote já receberam cobrança nas últimas 24h. Confirme antes de reenviar.
+                            </span>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-600">Para (e-mail do setor)</label>
+                            <input
+                              type="text"
+                              value={edit.para}
+                              onChange={(e) => atualizarCampo('para', e.target.value)}
+                              placeholder="setor@empresa.com.br"
+                              className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-600">CC (opcional)</label>
+                            <input
+                              type="text"
+                              value={edit.cc || ''}
+                              onChange={(e) => atualizarCampo('cc', e.target.value)}
+                              placeholder="copia@tarhgetfortaleza.com.br"
+                              className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                            />
+                          </div>
                         </div>
                         <div>
                           <label className="mb-1 block text-xs font-medium text-slate-600">Assunto</label>
@@ -2017,12 +2262,19 @@ export default function Contratacoes() {
                             Copiar
                           </Button>
                           <a
-                            href={`mailto:${encodeURIComponent(edit.para || '')}?subject=${encodeURIComponent(edit.assunto)}&body=${encodeURIComponent(edit.corpo)}`}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-4 text-sm font-medium text-white hover:opacity-90"
+                            href={`mailto:${encodeURIComponent(edit.para || '')}?${edit.cc ? `cc=${encodeURIComponent(edit.cc)}&` : ''}subject=${encodeURIComponent(edit.assunto)}&body=${encodeURIComponent(edit.corpo)}`}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50"
                           >
                             <ExternalLink className="h-4 w-4" />
                             Abrir no E-mail
                           </a>
+                          <Button
+                            disabled={enviandoSetor}
+                            onClick={() => enviarEmailSetorDireto(setorSelecionado, edit)}
+                          >
+                            {enviandoSetor ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                            {enviandoSetor ? 'Enviando...' : 'Enviar Agora'}
+                          </Button>
                         </div>
                       </div>
                     );

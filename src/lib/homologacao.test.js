@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   avaliarSemaforoHomologacao,
+  avaliarStatusCobranca,
   calcularPrazoClt10Dias,
   confrontarDocumentosLegais,
   cruzarComCadastro,
@@ -310,5 +311,35 @@ describe('homologacao', () => {
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('"Prazo 10d CLT"');
     expect(csv).toContain('"Mirna"');
+  });
+
+  it('avalia status de cobrança (< 24h anti-duplicação, >= 24h follow-up, sem alerta quando encerrado)', () => {
+    const agora = new Date('2026-12-20T18:00:00Z');
+    const cobrancas = [
+      { id: 'c1', contratacao_id: 'h1', enviado_em: '2026-12-20T10:00:00Z', para: 'dp@gpssa.com.br', tipo: 'cobranca' },
+      { id: 'c2', contratacao_id: 'h2', enviado_em: '2026-12-18T12:00:00Z', para: 'bko@gpssa.com.br', tipo: 'lote_setor' },
+      { id: 'c3', contratacao_id: 'h3', enviado_em: '2026-12-18T12:00:00Z', para: 'dp@gpssa.com.br', tipo: 'cobranca' },
+      { id: 'c4', contratacao_id: 'h4', enviado_em: '2026-12-18T12:00:00Z', para: 'dp@gpssa.com.br', tipo: 'cobranca' },
+    ];
+
+    const sem = avaliarStatusCobranca({ id: 'h0', status: 'pendente' }, cobrancas, agora);
+    expect(sem.ultimaCobranca).toBeNull();
+    expect(sem.recente24h).toBe(false);
+    expect(sem.precisaFollowUp).toBe(false);
+
+    const rec = avaliarStatusCobranca({ id: 'h1', status: 'pendente' }, cobrancas, agora);
+    expect(rec.recente24h).toBe(true);
+    expect(rec.precisaFollowUp).toBe(false);
+    expect(Math.round(rec.horasDesdeCobranca)).toBe(8);
+
+    const fol = avaliarStatusCobranca({ id: 'h2', status: 'pendente' }, cobrancas, agora);
+    expect(fol.recente24h).toBe(false);
+    expect(fol.precisaFollowUp).toBe(true);
+
+    const hom = avaliarStatusCobranca({ id: 'h3', status: 'homologado' }, cobrancas, agora);
+    expect(hom.precisaFollowUp).toBe(false);
+
+    const rem = avaliarStatusCobranca({ id: 'h4', status: 'remoto' }, cobrancas, agora);
+    expect(rem.precisaFollowUp).toBe(false);
   });
 });

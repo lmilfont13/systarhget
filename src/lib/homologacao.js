@@ -977,3 +977,81 @@ export async function excluirContratacaoBanco(id) {
   const { error } = await supabase.from('contratacoes_homologacao').delete().eq('id', id);
   if (error) throw error;
 }
+
+export const CC_PADRAO_HOMOLOGACAO = 'luciano.milfont@tarhgetfortaleza.com.br';
+
+export async function listarCobrancasBanco() {
+  const { data, error } = await supabase
+    .from('homologacao_cobrancas')
+    .select('*')
+    .order('enviado_em', { ascending: false })
+    .limit(200);
+  if (error) throw error;
+  return data || [];
+}
+
+export async function listarSyncLogsBanco() {
+  const { data, error } = await supabase
+    .from('homologacao_sync_logs')
+    .select('*')
+    .order('executado_em', { ascending: false })
+    .limit(10);
+  if (error) throw error;
+  return data || [];
+}
+
+export async function enviarEmailHomologacaoDireto(payload) {
+  const { data, error } = await supabase.functions.invoke('enviar-email-homologacao', {
+    body: payload,
+  });
+  if (error) throw new Error(error.message || 'Falha ao chamar envio de e-mail.');
+  if (data?.erro) throw new Error(data.erro);
+  return data;
+}
+
+export async function executarAutomacaoHomologacao(modo = 'apenas_boletim') {
+  const { data, error } = await supabase.functions.invoke('sincronizar-homologacoes-cron', {
+    body: { modo },
+  });
+  if (error) throw new Error(error.message || 'Falha ao executar automação.');
+  if (data?.erro) throw new Error(data.erro);
+  return data;
+}
+
+/**
+ * Avalia o histórico de cobranças de um registro para exibir badge "Cobrado",
+ * alerta anti-duplicação (< 24h) e sinalização de follow-up (+24h sem conclusão).
+ */
+export function avaliarStatusCobranca(item, cobrancas = [], referencia = new Date()) {
+  const lista = Array.isArray(cobrancas) ? cobrancas : [];
+  const historico = lista
+    .filter((c) => item?.id && c?.contratacao_id === item.id)
+    .sort((a, b) => (Date.parse(b.enviado_em) || 0) - (Date.parse(a.enviado_em) || 0));
+
+  const ultimaCobranca = historico[0] || null;
+  if (!ultimaCobranca) {
+    return {
+      ultimaCobranca: null,
+      historico: [],
+      horasDesdeCobranca: null,
+      recente24h: false,
+      precisaFollowUp: false,
+    };
+  }
+
+  const tsEnvio = Date.parse(ultimaCobranca.enviado_em);
+  const horasDesdeCobranca = Number.isNaN(tsEnvio)
+    ? null
+    : Math.max(0, (referencia.getTime() - tsEnvio) / 3600_000);
+  const recente24h = horasDesdeCobranca !== null && horasDesdeCobranca < 24;
+  const encerrado = ['homologado', 'remoto', 'cancelado'].includes(item?.status);
+  const precisaFollowUp = horasDesdeCobranca !== null && horasDesdeCobranca >= 24 && !encerrado;
+
+  return {
+    ultimaCobranca,
+    historico,
+    horasDesdeCobranca,
+    recente24h,
+    precisaFollowUp,
+  };
+}

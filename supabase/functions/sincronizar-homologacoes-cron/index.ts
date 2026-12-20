@@ -1,0 +1,584 @@
+// Sincronização automática de e-mails IMAP + IA + merge em contratacoes_homologacao
+// + disparo opcional de boletim diário no WhatsApp.
+// Autenticação dupla: header x-cron-secret (pg_cron) OU JWT admin (botão manual).
+import { clienteServico, CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
+import { buscarEmailsImap, type MensagemImap } from './imap.ts';
+import { enviarBoletimWhatsApp, montarBoletimHomologacoes } from './whatsapp.ts';
+
+const MODELO_IA = 'claude-sonnet-5-5';
+
+const TIPOS_HOMOLOGACAO = [
+  'Homologação (PD)',
+  'Homologação (DSJC)',
+  'Homologação (APT)',
+  'Homologação (TC)',
+];
+const TIPOS_ADMISSAO = ['CLT', 'Temporário', 'Intermitente', 'Autônomo'];
+const TIPOS_VALIDOS = [...TIPOS_HOMOLOGACAO, ...TIPOS_ADMISSAO];
+const STATUS_VALIDOS = ['pendente', 'apto', 'homologado', 'remoto', 'cancelado'];
+
+const CODIGOS_DOCS_HOMOLOGACAO = [
+  'termo_desligamento',
+  'agendamento_homologacao',
+  'termo_convenio',
+  'aso_dm',
+  'devolucao_ativos',
+  'entrevista_desligamento',
+  'folha_ponto',
+  'espelho_saldo',
+  'trct',
+  'sd',
+];
+
+const CODIGOS_DOCS_ADMISSAO = [
+  'rg',
+  'cpf',
+  'titulo_eleitor',
+  'comprovante_residencia',
+  'pis',
+  'ctps',
+  'certidao',
+  'reservista',
+  'aso',
+  'contrato_trabalho',
+  'foto_3x4',
+  'dados_bancarios',
+  'escolaridade',
+];
+
+const CODIGOS_DOCS = [...CODIGOS_DOCS_HOMOLOGACAO, ...CODIGOS_DOCS_ADMISSAO];
+
+const PROMPT_SISTEMA = `Você é um analista sênior de RH e Homologação da Tarhget Log Consultoria e Serviços LTDA (Fortaleza/CE).
+Você recebe uma thread cronológica de e-mails (com mensagens [RECEBIDO] da GPS/POP/Seven/Evertrade/DP/BKO e [ENVIADO PELA TARHGET]), incluindo a lista real de nomes de arquivos anexados em cada e-mail.
+
+Extraia cada colaborador/candidato citado e responda SOMENTE com JSON válido no formato:
+{"candidatos":[{"candidato_nome":"","cpf":"","telefone":"","matricula":"","cidade":"","local_homologacao":"","empresa_nome":"","cargo":"PROMOTOR","tipo_contratacao":"Homologação (PD)","data_admissao":"","data_desligamento":"","data_limite_docs":"","data_homologacao":"","documentos_entregues":[],"status":"pendente","ativos_info":"","ressalva_pos_homologacao":"","observacoes":""}]}
+
+### 1. CLASSIFICAÇÃO OBRIGATÓRIA DE "tipo_contratacao"
+Use EXATAMENTE um dos valores abaixo:
+- **Homologação / Desligamento**: "Homologação (PD)", "Homologação (DSJC)", "Homologação (APT)", "Homologação (TC)"
+- **Admissão / Contratação**: "CLT", "Temporário", "Intermitente" ou "Autônomo"
+
+### 2. CÓDIGOS VÁLIDOS DE "documentos_entregues"
+Inclua APENAS códigos COMPROVADOS pelo corpo da thread ou pelos nomes dos anexos.
+- **Homologação / Desligamento**: ${CODIGOS_DOCS_HOMOLOGACAO.join(', ')}. (Nota: mero encaminhamento de ASO DM NÃO comprova realização; "não possui convênio" comprova termo_convenio; "sem saldo" comprova espelho_saldo; sd não se aplica a PD/TC.)
+- **Admissão / Contratação**: ${CODIGOS_DOCS_ADMISSAO.join(', ')}.
+
+### 3. REGRAS DE THREAD E "status"
+- Leia em ordem cronológica; o último [ENVIADO PELA TARHGET] com ✔️/❌ é a referência mais atualizada (mas mantenha documentos comprovados em e-mails posteriores).
+- Datas sempre em "YYYY-MM-DD" (ou "").
+- status: "cancelado" | "homologado" | "remoto" (Teams/online/outro município) | "apto" | "pendente".
+- Em e-mails consolidados ("KIT RESCISÓRIO", "DOCUMENTOS RESCISÓRIOS"), extraia TODOS os colaboradores da tabela/anexos.
+- Leia blocos "[CONTEÚDO DO ANEXO *.docx]:" para data/hora/local (TARHGET vs TEAMS), matrícula e CPF.
+- Não inclua nomes de remetentes, assinaturas, supervisores ou analistas de RH. Se não houver candidato/colaborador, devolva {"candidatos":[]}.`;
+
+interface CandidatoExtraido {
+  candidato_nome: string;
+  cpf: string;
+  telefone: string;
+  matricula: string;
+  cidade: string;
+  local_homologacao: string;
+  empresa_nome: string;
+  cargo: string;
+  tipo_contratacao: string;
+  data_admissao: string;
+  data_desligamento: string;
+  data_limite_docs: string;
+  data_homologacao: string;
+  documentos_entregues: string[];
+  status: string;
+  ativos_info: string;
+  ressalva_pos_homologacao: string;
+  observacoes: string;
+  email_message_id?: string;
+  email_origem?: string;
+}
+
+const RANK_STATUS: Record<string, number> = {
+  pendente: 1,
+  apto: 2,
+  remoto: 3,
+  homologado: 4,
+  cancelado: 5,
+};
+
+function limparHtml(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizarTexto(s: string): string {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function soDigitos(s: string): string {
+  return String(s || '').replace(/\D/g, '');
+}
+
+function ehHomologacaoTipo(tipo: string): boolean {
+  return TIPOS_HOMOLOGACAO.includes(tipo) || /^homologa/i.test(tipo);
+}
+
+function normalizarAssuntoThread(assunto: string): string {
+  let s = String(assunto || '').trim();
+  for (let i = 0; i < 6; i += 1) {
+    s = s.replace(/^\s*(re|res|enc|fw|fwd|urgente)\s*[:!\-]+\s*/i, '');
+  }
+  return normalizarTexto(s).replace(/[:\-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'sem-assunto';
+}
+
+function cortarCitacaoEmail(corpo: string): string {
+  const partes = corpo.split(/\r?\n_{5,}\r?\n|\r?\nDe:\s|\r?\nEnviad[ao]\s+em:\s/i);
+  return (partes[0] || corpo).trim();
+}
+
+function agruparEmThreads(mensagens: MensagemImap[]) {
+  const mapa = new Map<string, MensagemImap[]>();
+  for (const m of mensagens) {
+    const chave = normalizarAssuntoThread(m.subject);
+    const lista = mapa.get(chave) || [];
+    lista.push(m);
+    mapa.set(chave, lista);
+  }
+
+  const threads: {
+    chave: string;
+    assunto: string;
+    idReferencia: string;
+    remetenteResumo: string;
+    texto: string;
+    ultimaData: number;
+  }[] = [];
+
+  for (const [chave, msgs] of mapa.entries()) {
+    const ordenadas = [...msgs].sort((a, b) => (Date.parse(a.date) || 0) - (Date.parse(b.date) || 0));
+    const ultima = ordenadas[ordenadas.length - 1];
+    const blocos = ordenadas.map((m) => {
+      const marcador = m.pasta === 'SENT' ? '[ENVIADO PELA TARHGET]' : '[RECEBIDO]';
+      const corpoLimpo = cortarCitacaoEmail(limparHtml(m.body)).slice(0, 2200);
+      const anexosStr = m.attachments.length > 0 ? `Anexos: [${m.attachments.join(', ')}]` : 'Anexos: []';
+      return [
+        `${marcador} Data: ${m.date}`,
+        `De: ${m.from}${m.to ? ` | Para: ${m.to}` : ''}`,
+        `Assunto: ${m.subject}`,
+        anexosStr,
+        `Corpo:\n${corpoLimpo}`,
+      ].join('\n');
+    });
+
+    threads.push({
+      chave,
+      assunto: ultima.subject || 'Sem assunto',
+      idReferencia: `thread-${chave.slice(0, 48)}-${ultima.id}`,
+      remetenteResumo: `${ultima.subject} (${ordenadas.length} msg)`,
+      texto: `THREAD: ${ultima.subject}\n${'='.repeat(50)}\n${blocos.join('\n\n---\n\n')}`.slice(0, 11500),
+      ultimaData: Date.parse(ultima.date) || 0,
+    });
+  }
+
+  return threads.sort((a, b) => b.ultimaData - a.ultimaData);
+}
+
+function consolidarCandidatos(lista: CandidatoExtraido[]): CandidatoExtraido[] {
+  const mapa = new Map<string, CandidatoExtraido>();
+
+  for (const cand of lista) {
+    const cat = ehHomologacaoTipo(cand.tipo_contratacao) ? 'hom' : 'adm';
+    const cpfDig = soDigitos(cand.cpf);
+    const chave = cpfDig.length === 11
+      ? `${cat}-cpf-${cpfDig}`
+      : `${cat}-nome-${normalizarTexto(cand.candidato_nome)}`;
+
+    const existente = mapa.get(chave);
+    if (!existente) {
+      mapa.set(chave, {
+        ...cand,
+        documentos_entregues: [...new Set(cand.documentos_entregues)],
+      });
+      continue;
+    }
+
+    const docsUnidos = [...new Set([...existente.documentos_entregues, ...cand.documentos_entregues])];
+    const statusFinal =
+      (RANK_STATUS[cand.status] || 1) >= (RANK_STATUS[existente.status] || 1)
+        ? cand.status
+        : existente.status;
+
+    const obsUnicas = [...new Set([existente.observacoes, cand.observacoes].map((s) => s.trim()).filter(Boolean))];
+    const ressalvaUnica = [...new Set([existente.ressalva_pos_homologacao, cand.ressalva_pos_homologacao].map((s) => s.trim()).filter(Boolean))];
+
+    mapa.set(chave, {
+      ...existente,
+      candidato_nome: cand.candidato_nome.length > existente.candidato_nome.length ? cand.candidato_nome : existente.candidato_nome,
+      cpf: soDigitos(existente.cpf).length === 11 ? existente.cpf : (cand.cpf || existente.cpf),
+      telefone: existente.telefone || cand.telefone,
+      matricula: existente.matricula || cand.matricula,
+      cidade: existente.cidade || cand.cidade,
+      local_homologacao: cand.local_homologacao || existente.local_homologacao,
+      empresa_nome: existente.empresa_nome || cand.empresa_nome,
+      cargo: existente.cargo && existente.cargo !== 'PROMOTOR' ? existente.cargo : (cand.cargo || existente.cargo),
+      tipo_contratacao: existente.tipo_contratacao || cand.tipo_contratacao,
+      data_admissao: existente.data_admissao || cand.data_admissao,
+      data_desligamento: existente.data_desligamento || cand.data_desligamento,
+      data_limite_docs: existente.data_limite_docs || cand.data_limite_docs,
+      data_homologacao: cand.data_homologacao || existente.data_homologacao,
+      documentos_entregues: docsUnidos,
+      status: statusFinal,
+      ativos_info: cand.ativos_info.length > existente.ativos_info.length ? cand.ativos_info : existente.ativos_info,
+      ressalva_pos_homologacao: ressalvaUnica.join(' | ').slice(0, 400),
+      observacoes: obsUnicas.join(' | ').slice(0, 600),
+      email_message_id: existente.email_message_id || cand.email_message_id,
+      email_origem: existente.email_origem || cand.email_origem,
+    });
+  }
+
+  return [...mapa.values()];
+}
+
+async function extrairComIA(texto: string, apiKey: string): Promise<CandidatoExtraido[]> {
+  const resp = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: MODELO_IA,
+      max_tokens: 2400,
+      system: PROMPT_SISTEMA,
+      messages: [{ role: 'user', content: texto.slice(0, 12000) }],
+    }),
+  });
+
+  if (!resp.ok) {
+    throw new Error(`Anthropic ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+  }
+
+  const data = await resp.json();
+  const bruto = String(data?.content?.[0]?.text || '').trim();
+  const match = /\{[\s\S]*\}/.exec(bruto);
+  if (!match) return [];
+  const parsed = JSON.parse(match[0]);
+  const lista = Array.isArray(parsed?.candidatos) ? parsed.candidatos : [];
+  return lista
+    .filter((c: Record<string, unknown>) => String(c?.candidato_nome || '').trim().length >= 2)
+    .map((c: Record<string, unknown>) => {
+      const tipoBruto = String(c.tipo_contratacao || '').trim();
+      const tipo = TIPOS_VALIDOS.includes(tipoBruto) ? tipoBruto : 'Homologação (PD)';
+      const statusBruto = String(c.status || '').trim().toLowerCase();
+      const status = STATUS_VALIDOS.includes(statusBruto) ? statusBruto : 'pendente';
+      const codigosPermitidos = ehHomologacaoTipo(tipo) ? CODIGOS_DOCS_HOMOLOGACAO : CODIGOS_DOCS_ADMISSAO;
+
+      return {
+        candidato_nome: String(c.candidato_nome || '').trim(),
+        cpf: String(c.cpf || '').trim(),
+        telefone: String(c.telefone || '').trim(),
+        matricula: String(c.matricula || '').trim(),
+        cidade: String(c.cidade || '').trim(),
+        local_homologacao: String(c.local_homologacao || '').trim(),
+        empresa_nome: String(c.empresa_nome || '').trim(),
+        cargo: String(c.cargo || 'PROMOTOR').trim() || 'PROMOTOR',
+        tipo_contratacao: tipo,
+        data_admissao: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_admissao || '')) ? String(c.data_admissao) : '',
+        data_desligamento: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_desligamento || '')) ? String(c.data_desligamento) : '',
+        data_limite_docs: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_limite_docs || '')) ? String(c.data_limite_docs) : '',
+        data_homologacao: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_homologacao || '')) ? String(c.data_homologacao) : '',
+        documentos_entregues: Array.isArray(c.documentos_entregues)
+          ? [...new Set(c.documentos_entregues.map(String).filter((d) => codigosPermitidos.includes(d) && CODIGOS_DOCS.includes(d)))]
+          : [],
+        status,
+        ativos_info: String(c.ativos_info || '').trim(),
+        ressalva_pos_homologacao: String(c.ressalva_pos_homologacao || '').trim(),
+        observacoes: String(c.observacoes || '').trim(),
+      };
+    });
+}
+
+function compararConjuntos(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const setA = new Set(a);
+  return b.every((item) => setA.has(item));
+}
+
+async function salvarMergeNoBanco(candidatos: CandidatoExtraido[]) {
+  const db = clienteServico();
+  const { data: existentes, error } = await db
+    .from('contratacoes_homologacao')
+    .select('*');
+  if (error) throw error;
+
+  const listaAtual = (existentes || []) as Record<string, unknown>[];
+  let novos = 0;
+  let atualizados = 0;
+
+  for (const cand of candidatos) {
+    const cpfDig = soDigitos(cand.cpf);
+    const nomeNorm = normalizarTexto(cand.candidato_nome);
+    const ehHom = ehHomologacaoTipo(cand.tipo_contratacao);
+
+    const encontrado = listaAtual.find((row) => {
+      const rowCpf = soDigitos(String(row.cpf || ''));
+      const rowNome = normalizarTexto(String(row.candidato_nome || ''));
+      const rowHom = ehHomologacaoTipo(String(row.tipo_contratacao || ''));
+      const mesmaCat = rowHom === ehHom || (!rowHom && ehHom && String(row.tipo_contratacao || '') === 'CLT');
+      if (!mesmaCat) return false;
+      if (cpfDig.length === 11 && rowCpf.length === 11 && cpfDig === rowCpf) return true;
+      return Boolean(nomeNorm && rowNome && nomeNorm === rowNome);
+    });
+
+    if (!encontrado) {
+      const payload = {
+        candidato_nome: cand.candidato_nome,
+        cpf: cand.cpf || null,
+        telefone: cand.telefone || null,
+        matricula: cand.matricula || null,
+        cidade: cand.cidade || null,
+        local_homologacao: cand.local_homologacao || null,
+        empresa_nome: cand.empresa_nome || null,
+        cargo: cand.cargo || 'PROMOTOR',
+        tipo_contratacao: cand.tipo_contratacao || 'Homologação (PD)',
+        data_admissao: cand.data_admissao || null,
+        data_desligamento: cand.data_desligamento || null,
+        data_limite_docs: cand.data_limite_docs || null,
+        data_homologacao: cand.data_homologacao || null,
+        documentos_entregues: cand.documentos_entregues,
+        status: cand.status || 'pendente',
+        ativos_info: cand.ativos_info || null,
+        ressalva_pos_homologacao: cand.ressalva_pos_homologacao || null,
+        observacoes: cand.observacoes || null,
+        email_message_id: cand.email_message_id || null,
+        email_origem: cand.email_origem || null,
+      };
+      const { data: inserido, error: errIns } = await db
+        .from('contratacoes_homologacao')
+        .insert(payload)
+        .select()
+        .single();
+      if (errIns) {
+        console.error('sync insert erro:', errIns);
+        continue;
+      }
+      if (inserido) listaAtual.push(inserido as Record<string, unknown>);
+      novos += 1;
+      continue;
+    }
+
+    const docsAtuais = Array.isArray(encontrado.documentos_entregues)
+      ? encontrado.documentos_entregues.map(String)
+      : [];
+    const docsUnidos = [...new Set([...docsAtuais, ...cand.documentos_entregues])];
+
+    const statusAtual = String(encontrado.status || 'pendente');
+    const statusNovo = (RANK_STATUS[cand.status] || 1) > (RANK_STATUS[statusAtual] || 1)
+      ? cand.status
+      : statusAtual;
+
+    const tipoAtual = String(encontrado.tipo_contratacao || '');
+    const tipoNovo = !ehHomologacaoTipo(tipoAtual) && ehHom ? cand.tipo_contratacao : tipoAtual;
+
+    const patch: Record<string, unknown> = {};
+    if (!compararConjuntos(docsAtuais, docsUnidos)) patch.documentos_entregues = docsUnidos;
+    if (statusNovo !== statusAtual) patch.status = statusNovo;
+    if (tipoNovo !== tipoAtual) patch.tipo_contratacao = tipoNovo;
+
+    const camposTexto = [
+      'cpf',
+      'telefone',
+      'matricula',
+      'cidade',
+      'local_homologacao',
+      'empresa_nome',
+      'data_admissao',
+      'data_desligamento',
+      'data_limite_docs',
+      'data_homologacao',
+      'ativos_info',
+      'ressalva_pos_homologacao',
+    ] as const;
+
+    for (const campo of camposTexto) {
+      const valAtual = String(encontrado[campo] || '').trim();
+      const valCand = String(cand[campo] || '').trim();
+      if (!valAtual && valCand) patch[campo] = valCand;
+    }
+
+    if (Object.keys(patch).length > 0) {
+      patch.atualizado_em = new Date().toISOString();
+      const { error: errUpd } = await db
+        .from('contratacoes_homologacao')
+        .update(patch)
+        .eq('id', encontrado.id);
+      if (errUpd) {
+        console.error('sync update erro:', errUpd);
+        continue;
+      }
+      Object.assign(encontrado, patch);
+      atualizados += 1;
+    }
+  }
+
+  return { novos, atualizados };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
+  if (req.method !== 'POST') return resposta({ erro: 'Método não permitido.' }, 405);
+
+  const cronSecretEnv = Deno.env.get('CRON_SECRET')?.trim() || '';
+  const cronSecretHeader = req.headers.get('x-cron-secret')?.trim() || '';
+  const autenticadoViaCron = Boolean(cronSecretEnv && cronSecretHeader && cronSecretHeader === cronSecretEnv);
+
+  if (!autenticadoViaCron) {
+    const user = await usuarioDaRequisicao(req);
+    if (!user) return resposta({ erro: 'Entre na sua conta ou informe x-cron-secret válido.' }, 401);
+    if (papelDe(user) !== 'admin') return resposta({ erro: 'Sem permissão.' }, 403);
+  }
+
+  let body: Record<string, unknown> = {};
+  try {
+    body = await req.json();
+  } catch {
+    body = {};
+  }
+
+  const modoRaw = String(body.modo || 'sync_e_boletim');
+  const modo = ['sync_e_boletim', 'apenas_sync', 'apenas_boletim'].includes(modoRaw)
+    ? modoRaw
+    : 'sync_e_boletim';
+  const dias = Math.min(30, Math.max(1, Number(body.dias) || 15));
+  const origem = autenticadoViaCron ? 'cron' : (modo === 'apenas_boletim' ? 'boletim' : 'manual');
+
+  const db = clienteServico();
+  let novos = 0;
+  let atualizados = 0;
+  let totalEmails = 0;
+  let whatsappEnviado = false;
+  let previa = '';
+  let canalWhatsapp = 'nenhum';
+  let avisoErro = '';
+
+  try {
+    if (modo !== 'apenas_boletim') {
+      const anthropicKey = Deno.env.get('ANTHROPIC_API_KEY')?.trim();
+      const imapHost = Deno.env.get('IMAP_HOST')?.trim() || 'imap.hostinger.com';
+      const imapPort = Number(Deno.env.get('IMAP_PORT') || 993);
+      const imapUser = Deno.env.get('IMAP_USER')?.trim() || '';
+      const imapPass = Deno.env.get('IMAP_PASS')?.trim() || '';
+
+      if (!anthropicKey || !imapUser || !imapPass) {
+        throw new Error('Secrets IMAP_USER/IMAP_PASS ou ANTHROPIC_API_KEY ausentes.');
+      }
+
+      const mensagens = await buscarEmailsImap({
+        host: imapHost,
+        port: imapPort,
+        user: imapUser,
+        pass: imapPass,
+        dias,
+        limite: 80,
+      });
+      totalEmails = mensagens.length;
+
+      const threads = agruparEmThreads(mensagens).slice(0, 20);
+      const extraidosBrutos: CandidatoExtraido[] = [];
+
+      for (const th of threads) {
+        const extraidos = await extrairComIA(th.texto, anthropicKey);
+        for (const c of extraidos) {
+          extraidosBrutos.push({
+            ...c,
+            email_message_id: th.idReferencia,
+            email_origem: th.remetenteResumo,
+          });
+        }
+      }
+
+      const consolidados = consolidarCandidatos(extraidosBrutos);
+      const merge = await salvarMergeNoBanco(consolidados);
+      novos = merge.novos;
+      atualizados = merge.atualizados;
+    }
+
+    if (modo === 'sync_e_boletim' || modo === 'apenas_boletim') {
+      const { data: registros, error: errReg } = await db
+        .from('contratacoes_homologacao')
+        .select('*')
+        .order('data_homologacao', { ascending: true });
+      if (errReg) throw errReg;
+
+      previa = montarBoletimHomologacoes(
+        (registros || []) as Record<string, unknown>[] as never[],
+        modo === 'apenas_boletim' ? undefined : { novos, atualizados, total_emails: totalEmails },
+      );
+
+      const envioWa = await enviarBoletimWhatsApp(previa);
+      whatsappEnviado = envioWa.enviado;
+      canalWhatsapp = envioWa.canal;
+      if (envioWa.erro) avisoErro = envioWa.erro;
+    }
+
+    const resumo = modo === 'apenas_boletim'
+      ? (whatsappEnviado
+        ? `Boletim enviado via ${canalWhatsapp}.`
+        : `Boletim gerado (${avisoErro || 'sem canal ativo'}).`)
+      : `${novos} novo(s), ${atualizados} atualizado(s) de ${totalEmails} e-mail(s)${
+          modo === 'sync_e_boletim'
+            ? (whatsappEnviado ? ` • WhatsApp (${canalWhatsapp}) OK` : ` • WhatsApp não enviado`)
+            : ''
+        }.`;
+
+    const { data: log } = await db
+      .from('homologacao_sync_logs')
+      .insert({
+        origem,
+        novos,
+        atualizados,
+        total_emails: totalEmails,
+        whatsapp_enviado: whatsappEnviado,
+        resumo,
+        erro: avisoErro || null,
+      })
+      .select()
+      .single();
+
+    return resposta({
+      ok: true,
+      modo,
+      novos,
+      atualizados,
+      total_emails: totalEmails,
+      whatsapp_enviado: whatsappEnviado,
+      canal_whatsapp: canalWhatsapp,
+      previa,
+      aviso: avisoErro || null,
+      log: log || null,
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : 'erro desconhecido';
+    console.error('sincronizar-homologacoes-cron:', e);
+
+    await db.from('homologacao_sync_logs').insert({
+      origem,
+      novos,
+      atualizados,
+      total_emails: totalEmails,
+      whatsapp_enviado: whatsappEnviado,
+      resumo: `Falha na execução (${modo})`,
+      erro: msg.slice(0, 500),
+    });
+
+    return resposta({ ok: false, erro: msg }, 500);
+  }
+});
