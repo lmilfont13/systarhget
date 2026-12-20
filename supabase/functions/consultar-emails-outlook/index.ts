@@ -20,15 +20,16 @@ const CODIGOS_DOCS = [
   'escolaridade',
 ];
 
-const PROMPT_SISTEMA = `Você lê e-mails de RH, operações e agências sobre contratação de candidatos/promotores, admissão, homologação e envio de documentos.
-Extraia cada candidato citado no e-mail. Responda SOMENTE com JSON válido no formato:
+const PROMPT_SISTEMA = `Você lê e-mails de RH, operações e agências sobre contratação de candidatos/promotores, admissão, homologação, desligamento/PD (Pedido de Demissão/Desligamento) e envio de documentos.
+Extraia cada candidato/colaborador citado no e-mail. Responda SOMENTE com JSON válido no formato:
 {"candidatos":[{"candidato_nome":"","cpf":"","telefone":"","empresa_nome":"","cargo":"PROMOTOR","tipo_contratacao":"CLT","data_admissao":"","data_limite_docs":"","data_homologacao":"","documentos_entregues":[],"observacoes":""}]}
 
 Regras:
-- Datas sempre no formato YYYY-MM-DD (ou "" se não informada).
+- Datas sempre no formato YYYY-MM-DD (ou "" se não informada). Se o assunto tiver data tipo "14-12-26 PD ...", considere como data de homologação/PD se aplicável.
 - "tipo_contratacao": use um de "CLT", "Temporário", "Intermitente" ou "Autônomo" (padrão "CLT").
 - "documentos_entregues": inclua APENAS códigos desta lista que o e-mail ou lista de anexos comprove que foram enviados/entregues: ${CODIGOS_DOCS.join(', ')}.
-- Se não houver nenhum candidato no texto, devolva {"candidatos":[]}.`;
+- Em "observacoes", resuma em 1 frase se é Contratação/Admissão ou Homologação/PD e o projeto (ex: "PD / Homologação - Projeto M. Dias Branco (Blitz)").
+- Se não houver nenhum candidato/colaborador no texto, devolva {"candidatos":[]}.`;
 
 function limparHtml(html: string): string {
   return html
@@ -142,20 +143,24 @@ Deno.serve(async (req) => {
 
   try {
     const dias = Math.min(60, Math.max(1, Number(body.dias) || 15));
+    const dataInicial = String(body.data_inicial || '').trim();
+    const dataFinal = String(body.data_final || '').trim();
     const mensagens = await buscarEmailsImap({
       host: imapHost,
       port: imapPort,
       user: imapUser,
       pass: imapPass,
+      dataInicial,
+      dataFinal,
       dias,
-      limite: 15,
+      limite: 25,
     });
 
-    const palavrasChave = /(contrata|admiss|homolog|document|promotor|aso|ctps|candidato)/i;
+    const palavrasChave = /(contrata|admiss|homolog|document|promotor|aso|ctps|candidato|\bpd\b|projeto|deslig|rescis|demiss|exame|ficha|blitz)/i;
     const relevantes = mensagens.filter((m) => palavrasChave.test(m.subject) || palavrasChave.test(m.body));
 
     const encontrados: Record<string, unknown>[] = [];
-    for (const m of relevantes.slice(0, 8)) {
+    for (const m of relevantes.slice(0, 12)) {
       const textoMsg = [
         `Assunto: ${m.subject}`,
         `De: ${m.from}`,

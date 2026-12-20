@@ -84,18 +84,26 @@ class LeitorImap {
   }
 }
 
+function paraDataImap(date: Date): string {
+  return `${String(date.getDate()).padStart(2, '0')}-${MESES_IMAP[date.getMonth()]}-${date.getFullYear()}`;
+}
+
 export async function buscarEmailsImap({
   host,
   port,
   user,
   pass,
+  dataInicial,
+  dataFinal,
   dias = 15,
-  limite = 15,
+  limite = 25,
 }: {
   host: string;
   port: number;
   user: string;
   pass: string;
+  dataInicial?: string;
+  dataFinal?: string;
   dias?: number;
   limite?: number;
 }) {
@@ -107,9 +115,23 @@ export async function buscarEmailsImap({
     await imap.comando(`LOGIN ${escaparImap(user)} ${escaparImap(pass)}`);
     await imap.comando('EXAMINE INBOX');
 
-    const desde = new Date(Date.now() - dias * 86400_000);
-    const dataImap = `${String(desde.getDate()).padStart(2, '0')}-${MESES_IMAP[desde.getMonth()]}-${desde.getFullYear()}`;
-    const searchResp = await imap.comando(`SEARCH SINCE ${dataImap}`);
+    let criterioBusca = '';
+    if (dataInicial && /^\d{4}-\d{2}-\d{2}$/.test(dataInicial)) {
+      const [y1, m1, d1] = dataInicial.split('-').map(Number);
+      const ini = new Date(y1, m1 - 1, d1);
+      criterioBusca = `SINCE ${paraDataImap(ini)}`;
+      if (dataFinal && /^\d{4}-\d{2}-\d{2}$/.test(dataFinal)) {
+        const [y2, m2, d2] = dataFinal.split('-').map(Number);
+        // BEFORE em IMAP é exclusivo, então somamos +1 dia
+        const fim = new Date(y2, m2 - 1, d2 + 1);
+        criterioBusca += ` BEFORE ${paraDataImap(fim)}`;
+      }
+    } else {
+      const desde = new Date(Date.now() - dias * 86400_000);
+      criterioBusca = `SINCE ${paraDataImap(desde)}`;
+    }
+
+    const searchResp = await imap.comando(`SEARCH ${criterioBusca}`);
 
     const linhaSearch = searchResp.split(/\r?\n/).find((l) => l.startsWith('* SEARCH'));
     const ids = linhaSearch

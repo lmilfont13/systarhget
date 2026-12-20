@@ -6,7 +6,13 @@ import {
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
 import { listarEmpresas, listarFuncionarios } from '../lib/dados';
-import { formatarDataBr, normalizarTexto } from '../lib/mandabem';
+import {
+  calcularPeriodoAtalho,
+  dataBrParaIso,
+  formatarDataBr,
+  mascaraDataBr,
+  normalizarTexto,
+} from '../lib/mandabem';
 import {
   avaliarSemaforoHomologacao,
   cruzarComCadastro,
@@ -50,6 +56,10 @@ export default function Contratacoes() {
   const [empresas, setEmpresas] = useState([]);
   const [carregando, setCarregando] = useState(true);
 
+  const periodoInicial = useMemo(() => calcularPeriodoAtalho('15d'), []);
+  const [startDateBr, setStartDateBr] = useState(periodoInicial.inicio);
+  const [endDateBr, setEndDateBr] = useState(periodoInicial.fim);
+  const [atalhoAtivo, setAtalhoAtivo] = useState('15d');
   const [caixaEmail, setCaixaEmail] = useState('vanessa.freitas@tarhgetfortaleza.com.br');
   const [consultandoEmail, setConsultandoEmail] = useState(false);
   const [avisoOutlook, setAvisoOutlook] = useState(false);
@@ -113,12 +123,34 @@ export default function Contratacoes() {
     toast.success(`${salvos} candidato(s) importado(s) e cruzado(s) com o cadastro!`);
   }
 
+  function aplicarAtalho(id) {
+    const { inicio, fim } = calcularPeriodoAtalho(id);
+    setStartDateBr(inicio);
+    setEndDateBr(fim);
+    setAtalhoAtivo(id);
+  }
+
   async function consultarEmailsOutlook() {
+    const data_inicial = dataBrParaIso(startDateBr);
+    const data_final = dataBrParaIso(endDateBr);
+    if (!data_inicial || !data_final) {
+      toast.error('Informe a data inicial e a data final no formato DD/MM/AAAA.');
+      return;
+    }
+    if (data_inicial > data_final) {
+      toast.error('A data inicial não pode ser maior que a data final.');
+      return;
+    }
     setConsultandoEmail(true);
     setAvisoOutlook(false);
     try {
       const { data, error } = await supabase.functions.invoke('consultar-emails-outlook', {
-        body: { modo: 'outlook', dias: 15, caixa_email: caixaEmail.trim() },
+        body: {
+          modo: 'outlook',
+          data_inicial,
+          data_final,
+          caixa_email: caixaEmail.trim(),
+        },
       });
       if (error) {
         let msg = error.message || 'Erro ao consultar Outlook.';
@@ -278,23 +310,74 @@ export default function Contratacoes() {
         }
       />
 
-      {/* Barra de consulta de e-mail Outlook */}
-      <Panel title="Consultar E-mails (Microsoft 365 / Outlook)" icon={Mail}>
-        <div className="flex flex-wrap items-end gap-3 p-5">
-          <div className="min-w-[260px] flex-1 max-w-md">
-            <label className="mb-1 block text-xs font-medium text-slate-600">Caixa de e-mail a consultar</label>
-            <input
-              type="email"
-              value={caixaEmail}
-              onChange={(e) => setCaixaEmail(e.target.value)}
-              placeholder="vanessa.freitas@tarhgetfortaleza.com.br"
-              className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-            />
+      {/* Barra de consulta de e-mail com período */}
+      <Panel title="Consultar E-mails por Período (Hostinger / IMAP)" icon={Mail}>
+        <div className="space-y-3 p-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500">Período rápido:</span>
+            {[
+              ['7d', 'Últimos 7 dias'],
+              ['15d', 'Últimos 15 dias'],
+              ['30d', 'Últimos 30 dias'],
+              ['mes_atual', 'Mês atual'],
+            ].map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => aplicarAtalho(id)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  atalhoAtivo === id
+                    ? 'border-brand-600 bg-brand-600 text-white'
+                    : 'border-line bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <Button onClick={consultarEmailsOutlook} disabled={consultandoEmail}>
-            <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
-            {consultandoEmail ? 'Lendo e-mails...' : 'Consultar E-mails'}
-          </Button>
+
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">Data inicial (DD/MM/AAAA)</label>
+              <input
+                type="text"
+                maxLength={10}
+                value={startDateBr}
+                onChange={(e) => {
+                  setStartDateBr(mascaraDataBr(e.target.value));
+                  setAtalhoAtivo('');
+                }}
+                className="h-9 w-36 rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">Data final (DD/MM/AAAA)</label>
+              <input
+                type="text"
+                maxLength={10}
+                value={endDateBr}
+                onChange={(e) => {
+                  setEndDateBr(mascaraDataBr(e.target.value));
+                  setAtalhoAtivo('');
+                }}
+                className="h-9 w-36 rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
+              />
+            </div>
+            <div className="min-w-[240px] flex-1 max-w-sm">
+              <label className="mb-1 block text-xs font-medium text-slate-600">Caixa de e-mail</label>
+              <input
+                type="email"
+                value={caixaEmail}
+                onChange={(e) => setCaixaEmail(e.target.value)}
+                placeholder="vanessa.freitas@tarhgetfortaleza.com.br"
+                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
+              />
+            </div>
+            <Button onClick={consultarEmailsOutlook} disabled={consultandoEmail}>
+              <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
+              {consultandoEmail ? 'Lendo e-mails...' : 'Consultar E-mails'}
+            </Button>
+          </div>
         </div>
 
         {avisoOutlook && (
@@ -314,24 +397,40 @@ export default function Contratacoes() {
         )}
       </Panel>
 
-      {/* Cards de resumo */}
+      {/* Painel de cards clicáveis para filtrar rápido */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-        <div className="panel p-4">
+        <button
+          type="button"
+          onClick={() => setFiltroSemaforo('todos')}
+          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'todos' ? 'ring-2 ring-brand-600' : 'hover:border-slate-300'}`}
+        >
           <p className="text-xs font-medium text-slate-500">Total em processo</p>
           <p className="mt-1 text-2xl font-semibold text-ink tabular-nums">{resumo.total}</p>
-        </div>
-        <div className="panel p-4">
-          <p className="text-xs font-medium text-slate-500">Aptos / Homologados</p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setFiltroSemaforo('verde')}
+          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'verde' ? 'ring-2 ring-emerald-600' : 'hover:border-slate-300'}`}
+        >
+          <p className="text-xs font-medium text-slate-500">Aptos p/ Homologação</p>
           <p className="mt-1 text-2xl font-semibold text-emerald-700 tabular-nums">{resumo.aptos}</p>
-        </div>
-        <div className="panel p-4">
-          <p className="text-xs font-medium text-slate-500">Pendentes de docs</p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setFiltroSemaforo('amarelo')}
+          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'amarelo' ? 'ring-2 ring-amber-600' : 'hover:border-slate-300'}`}
+        >
+          <p className="text-xs font-medium text-slate-500">Faltando documentos</p>
           <p className="mt-1 text-2xl font-semibold text-amber-700 tabular-nums">{resumo.pendentes}</p>
-        </div>
-        <div className="panel p-4">
+        </button>
+        <button
+          type="button"
+          onClick={() => setFiltroSemaforo('vermelho')}
+          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'vermelho' ? 'ring-2 ring-rose-600' : 'hover:border-slate-300'}`}
+        >
           <p className="text-xs font-medium text-slate-500">Urgente / Prazo vencido</p>
           <p className="mt-1 text-2xl font-semibold text-rose-700 tabular-nums">{resumo.criticos}</p>
-        </div>
+        </button>
       </div>
 
       {/* Lista de candidatos e cruzamento de documentos */}
