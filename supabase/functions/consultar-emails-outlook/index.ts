@@ -386,7 +386,11 @@ Deno.serve(async (req) => {
   const dias = Math.min(60, Math.max(1, Number(body.dias) || 15));
   const dataInicial = String(body.data_inicial || '').trim();
   const dataFinal = String(body.data_final || '').trim();
+  const assunto = String(body.assunto || '').trim();
   const usarStream = body.stream === true;
+  const prefixoFiltro = assunto
+    ? `Filtro de assunto solicitado pelo usuário: "${assunto}"\n\n`
+    : '';
 
   if (!usarStream) {
     try {
@@ -397,6 +401,7 @@ Deno.serve(async (req) => {
         pass: imapPass,
         dataInicial,
         dataFinal,
+        assunto,
         dias,
         limite: 80,
       });
@@ -405,7 +410,7 @@ Deno.serve(async (req) => {
       const bruto: CandidatoExtraido[] = [];
 
       for (const th of threads) {
-        const extraidos = await extrairComIA(th.texto, anthropicKey);
+        const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey);
         for (const c of extraidos) {
           bruto.push({
             ...c,
@@ -452,6 +457,7 @@ Deno.serve(async (req) => {
           pass: imapPass,
           dataInicial,
           dataFinal,
+          assunto,
           dias,
           limite: 80,
           onProgress: (info) => {
@@ -469,7 +475,9 @@ Deno.serve(async (req) => {
                 etapa: 'buscando_periodo',
                 progresso: 22,
                 titulo: 'Varrendo INBOX e Enviados',
-                detalhe: 'Filtrando cabeçalhos do período (PD, TC, APT, DSJC, Kits Rescisórios e Admissões)...',
+                detalhe: assunto
+                  ? `Buscando e-mails com assunto "${assunto}" no período...`
+                  : 'Filtrando cabeçalhos do período (PD, TC, APT, DSJC, Kits Rescisórios e Admissões)...',
               });
             } else if (info.etapa === 'baixando') {
               const frac = info.totalLote ? (info.baixados || 0) / info.totalLote : 1;
@@ -515,7 +523,7 @@ Deno.serve(async (req) => {
             candidatosEncontrados: encontradosBrutos.length,
           });
 
-          const extraidos = await extrairComIA(th.texto, anthropicKey);
+          const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey);
           for (const c of extraidos) {
             encontradosBrutos.push({
               ...c,
@@ -531,7 +539,9 @@ Deno.serve(async (req) => {
           etapa: 'concluido',
           progresso: 100,
           titulo: 'Busca e conferência concluídas',
-          detalhe: `${consolidados.length} colaborador(es) consolidado(s) a partir de ${threads.length} conversa(s) (INBOX + Enviados).`,
+          detalhe: assunto
+            ? `${consolidados.length} colaborador(es) consolidado(s) para o filtro "${assunto}" (${threads.length} conversa(s)).`
+            : `${consolidados.length} colaborador(es) consolidado(s) a partir de ${threads.length} conversa(s) (INBOX + Enviados).`,
           totalPeriodo: totalPeriodo || mensagens.length,
           relevantes: totalRelevantes || mensagens.length,
           totalAnalisar: threads.length,

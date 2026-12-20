@@ -305,8 +305,24 @@ function parsearCabecalhosBatch(raw: string): { seq: string; uid: string; subjec
   return itens;
 }
 
-function assuntoEhRelevante(subject: string): boolean {
+const REGEX_DEVOLUCAO = /(undelivered|n[aã]o\s+[eé]\s+poss[ií]vel\s+entregar)/i;
+
+function normalizarParaBusca(s: string): string {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function assuntoEhRelevante(subject: string, termosAssunto: string[]): boolean {
   if (!subject) return false;
+  if (termosAssunto.length > 0) {
+    if (REGEX_DEVOLUCAO.test(subject)) return false;
+    const norm = normalizarParaBusca(subject);
+    return termosAssunto.every((t) => norm.includes(t));
+  }
   if (REGEX_ASSUNTO_RUIDO.test(subject)) return false;
   return REGEX_ASSUNTO_RELEVANTE.test(subject);
 }
@@ -322,6 +338,7 @@ async function varrerPastaCabecalhos(
   pasta: 'INBOX' | 'SENT',
   criterioBusca: string,
   limiteCabecalhos: number,
+  termosAssunto: string[] = [],
 ): Promise<{ total: number; relevantes: { pastaImap: string; pasta: 'INBOX' | 'SENT'; seq: string; uid: string; subject: string; from: string; to: string; date: string }[] }> {
   await imap.comando(`EXAMINE ${escaparImap(nomePastaImap)}`);
   const searchResp = await imap.comando(`SEARCH ${criterioBusca}`);
@@ -346,7 +363,7 @@ async function varrerPastaCabecalhos(
       );
       const parsed = parsearCabecalhosBatch(raw);
       for (const h of parsed) {
-        if (assuntoEhRelevante(h.subject)) {
+        if (assuntoEhRelevante(h.subject, termosAssunto)) {
           relevantes.push({ ...h, pastaImap: nomePastaImap, pasta });
         }
       }
@@ -365,6 +382,7 @@ export async function buscarEmailsImap({
   pass,
   dataInicial,
   dataFinal,
+  assunto,
   dias = 15,
   limite = 80,
   onProgress,
@@ -375,6 +393,7 @@ export async function buscarEmailsImap({
   pass: string;
   dataInicial?: string;
   dataFinal?: string;
+  assunto?: string;
   dias?: number;
   limite?: number;
   onProgress?: (info: { etapa: string; totalPeriodo?: number; relevantes?: number; baixados?: number; totalLote?: number }) => void;
@@ -404,14 +423,41 @@ export async function buscarEmailsImap({
       criterioBusca = `SINCE ${paraDataImap(desde)}`;
     }
 
-    const inboxRes = await varrerPastaCabecalhos(imap, 'INBOX', 'INBOX', criterioBusca, 180);
+    const termosAssunto = normalizarParaBusca(assunto || '')
+      .split(/\s+/)
+      .filter(Boolean);
+    const limiteCabInbox = termosAssunto.length > 0 ? 400 : 180;
+    const limiteCabSent = termosAssunto.length > 0 ? 200 : 100;
+
+    const inboxRes = await varrerPastaCabecalhos(
+      imap,
+      'INBOX',
+      'INBOX',
+      criterioBusca,
+      limiteCabInbox,
+      termosAssunto,
+    );
 
     let sentRes: { total: number; relevantes: typeof inboxRes.relevantes } = { total: 0, relevantes: [] };
     try {
-      sentRes = await varrerPastaCabecalhos(imap, 'INBOX.Sent', 'SENT', criterioBusca, 100);
+      sentRes = await varrerPastaCabecalhos(
+        imap,
+        'INBOX.Sent',
+        'SENT',
+        criterioBusca,
+        limiteCabSent,
+        termosAssunto,
+      );
     } catch {
       try {
-        sentRes = await varrerPastaCabecalhos(imap, 'Sent', 'SENT', criterioBusca, 100);
+        sentRes = await varrerPastaCabecalhos(
+          imap,
+          'Sent',
+          'SENT',
+          criterioBusca,
+          limiteCabSent,
+          termosAssunto,
+        );
       } catch {
         // pasta Sent opcional
       }

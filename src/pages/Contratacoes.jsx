@@ -52,6 +52,40 @@ const RANK_STATUS = {
   cancelado: 5,
 };
 
+function InputDataBr({ value, onChange, className = '', placeholder = 'DD/MM/AAAA' }) {
+  const [rascunho, setRascunho] = useState(null);
+  const texto = rascunho ?? (value ? formatarDataBr(value) : '');
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      maxLength={10}
+      placeholder={placeholder}
+      value={texto}
+      onChange={(e) => {
+        const mascarado = mascaraDataBr(e.target.value);
+        if (mascarado === '') {
+          setRascunho(null);
+          onChange('');
+          return;
+        }
+        if (mascarado.length === 10) {
+          const iso = dataBrParaIso(mascarado);
+          if (iso) {
+            setRascunho(null);
+            onChange(iso);
+            return;
+          }
+        }
+        setRascunho(mascarado);
+      }}
+      onBlur={() => setRascunho(null)}
+      className={`tabular-nums ${className}`}
+    />
+  );
+}
+
 function candidatoEmBranco() {
   return {
     candidato_nome: '',
@@ -80,6 +114,7 @@ export default function Contratacoes() {
   const [endDateBr, setEndDateBr] = useState(periodoInicial.fim);
   const [atalhoAtivo, setAtalhoAtivo] = useState('15d');
   const [caixaEmail, setCaixaEmail] = useState('vanessa.freitas@tarhgetfortaleza.com.br');
+  const [filtroAssunto, setFiltroAssunto] = useState('');
   const [consultandoEmail, setConsultandoEmail] = useState(false);
   const [avisoOutlook, setAvisoOutlook] = useState(false);
 
@@ -240,11 +275,14 @@ export default function Contratacoes() {
     }
     setConsultandoEmail(true);
     setAvisoOutlook(false);
+    const assuntoBusca = filtroAssunto.trim();
     setBuscaProgresso({
       etapa: 'conectando',
       progresso: 6,
       titulo: 'Iniciando conexão segura',
-      detalhe: `Preparando leitura da caixa ${caixaEmail.trim() || 'IMAP'}...`,
+      detalhe: assuntoBusca
+        ? `Filtrando assunto "${assuntoBusca}" em ${caixaEmail.trim() || 'IMAP'}...`
+        : `Preparando leitura da caixa ${caixaEmail.trim() || 'IMAP'}...`,
       totalPeriodo: 0,
       relevantes: 0,
       analisados: 0,
@@ -269,6 +307,7 @@ export default function Contratacoes() {
           data_inicial,
           data_final,
           caixa_email: caixaEmail.trim(),
+          assunto: assuntoBusca,
           stream: true,
         }),
       });
@@ -546,7 +585,7 @@ export default function Contratacoes() {
                 className="h-9 w-36 rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
               />
             </div>
-            <div className="min-w-[240px] flex-1 max-w-sm">
+            <div className="min-w-[220px] flex-1 max-w-xs">
               <label className="mb-1 block text-xs font-medium text-slate-600">Caixa de e-mail</label>
               <input
                 type="email"
@@ -555,6 +594,32 @@ export default function Contratacoes() {
                 placeholder="vanessa.freitas@tarhgetfortaleza.com.br"
                 className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
               />
+            </div>
+            <div className="min-w-[220px] flex-1 max-w-xs">
+              <label className="mb-1 block text-xs font-medium text-slate-600">Assunto / Funcionário (opcional)</label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={filtroAssunto}
+                  onChange={(e) => setFiltroAssunto(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !consultandoEmail) consultarEmailsOutlook();
+                  }}
+                  placeholder="Ex.: Mirna, Joana, Kit Rescisório..."
+                  className="h-9 w-full rounded-lg border border-line bg-white pl-8 pr-7 text-sm text-ink"
+                />
+                {filtroAssunto && (
+                  <button
+                    type="button"
+                    onClick={() => setFiltroAssunto('')}
+                    className="absolute right-2 top-2.5 rounded text-slate-400 hover:text-ink"
+                    title="Limpar filtro de assunto"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
             </div>
             <Button onClick={consultarEmailsOutlook} disabled={consultandoEmail}>
               <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
@@ -909,21 +974,19 @@ export default function Contratacoes() {
                         <td className="px-4 py-3 align-top">
                           <div className="space-y-1.5">
                             <div className="flex items-center gap-1.5 text-xs">
-                              <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                              <input
-                                type="date"
+                              <Calendar className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                              <InputDataBr
                                 value={item.data_homologacao || ''}
-                                onChange={(e) => atualizarItem(item, { data_homologacao: e.target.value || null })}
-                                className="h-7 rounded border border-line bg-white px-2 text-xs text-ink"
+                                onChange={(iso) => atualizarItem(item, { data_homologacao: iso || null })}
+                                className="h-7 w-28 rounded border border-line bg-white px-2 text-xs text-ink"
                               />
                             </div>
                             <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                               <span>Limite docs:</span>
-                              <input
-                                type="date"
+                              <InputDataBr
                                 value={item.data_limite_docs || ''}
-                                onChange={(e) => atualizarItem(item, { data_limite_docs: e.target.value || null })}
-                                className="h-6 rounded border border-line bg-white px-1.5 text-[11px] text-ink"
+                                onChange={(iso) => atualizarItem(item, { data_limite_docs: iso || null })}
+                                className="h-6 w-24 rounded border border-line bg-white px-1.5 text-[11px] text-ink"
                               />
                             </div>
                           </div>
@@ -1263,29 +1326,26 @@ export default function Contratacoes() {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Data de Homologação</label>
-                <input
-                  type="date"
+                <label className="mb-1 block text-xs font-medium text-slate-600">Data de Homologação (DD/MM/AAAA)</label>
+                <InputDataBr
                   value={novoForm.data_homologacao}
-                  onChange={(e) => setNovoForm((p) => ({ ...p, data_homologacao: e.target.value }))}
+                  onChange={(iso) => setNovoForm((p) => ({ ...p, data_homologacao: iso }))}
                   className="h-9 w-full rounded-lg border border-line px-3 text-sm"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Limite de Documentos</label>
-                <input
-                  type="date"
+                <label className="mb-1 block text-xs font-medium text-slate-600">Limite de Documentos (DD/MM/AAAA)</label>
+                <InputDataBr
                   value={novoForm.data_limite_docs}
-                  onChange={(e) => setNovoForm((p) => ({ ...p, data_limite_docs: e.target.value }))}
+                  onChange={(iso) => setNovoForm((p) => ({ ...p, data_limite_docs: iso }))}
                   className="h-9 w-full rounded-lg border border-line px-3 text-sm"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Admissão Prevista</label>
-                <input
-                  type="date"
+                <label className="mb-1 block text-xs font-medium text-slate-600">Admissão Prevista (DD/MM/AAAA)</label>
+                <InputDataBr
                   value={novoForm.data_admissao}
-                  onChange={(e) => setNovoForm((p) => ({ ...p, data_admissao: e.target.value }))}
+                  onChange={(iso) => setNovoForm((p) => ({ ...p, data_admissao: iso }))}
                   className="h-9 w-full rounded-lg border border-line px-3 text-sm"
                 />
               </div>
