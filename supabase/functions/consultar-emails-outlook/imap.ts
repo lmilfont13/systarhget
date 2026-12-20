@@ -25,6 +25,8 @@ const REGEX_ASSUNTO_RUIDO =
 const REGEX_IMAGEM_ASSINATURA =
   /^(image\d*\.(png|jpe?g|gif|bmp)|image\.png|outlook-[a-z0-9]+\.(png|jpe?g|gif)|assinatura.*\.(png|jpe?g|gif))$/i;
 
+const REGEX_REACAO_AUTOMATICA = /^\[(like|heart|thumbsup|clap|smile)\]\s+.*reacted to your message/i;
+
 function escaparImap(str: string): string {
   return `"${str.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
@@ -364,7 +366,7 @@ export async function buscarEmailsImap({
   dataInicial,
   dataFinal,
   dias = 15,
-  limite = 35,
+  limite = 80,
   onProgress,
 }: {
   host: string;
@@ -416,9 +418,17 @@ export async function buscarEmailsImap({
     }
 
     const totalPeriodo = inboxRes.total + sentRes.total;
-    const candidatosCabecalho = [...inboxRes.relevantes, ...sentRes.relevantes]
+    // Reserva espaço dedicado para INBOX.Sent (fechamentos enviados pela Tarhget) + INBOX
+    const limiteSent = Math.min(30, Math.floor(limite * 0.4));
+    const limiteInbox = Math.max(0, limite - limiteSent);
+    const sentSelecionados = [...sentRes.relevantes]
       .sort((a, b) => timestampDeData(b.date) - timestampDeData(a.date))
-      .slice(0, limite);
+      .slice(0, limiteSent);
+    const inboxSelecionados = [...inboxRes.relevantes]
+      .sort((a, b) => timestampDeData(b.date) - timestampDeData(a.date))
+      .slice(0, limiteInbox);
+    const candidatosCabecalho = [...sentSelecionados, ...inboxSelecionados]
+      .sort((a, b) => timestampDeData(b.date) - timestampDeData(a.date));
 
     onProgress?.({
       etapa: 'baixando',
@@ -447,6 +457,9 @@ export async function buscarEmailsImap({
           );
           const attachments = extrairAnexosDeBodyStructure(raw);
           const body = decodificarTextoMime(raw);
+          if (attachments.length === 0 && REGEX_REACAO_AUTOMATICA.test(body.trim())) {
+            continue;
+          }
 
           mensagens.push({
             id: `${h.pasta.toLowerCase()}-${h.uid}`,

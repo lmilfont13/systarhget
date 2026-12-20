@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Mail, Plus, Trash2, CheckCircle2, AlertTriangle, Copy, ClipboardPaste,
   UserCheck, Search, Sparkles, X, Save, Calendar, ChevronDown, ChevronUp, ExternalLink, Send,
-  Scale, ShieldAlert, ShieldCheck, Loader2,
+  Scale, ShieldAlert, ShieldCheck, Loader2, Laptop,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -37,6 +37,7 @@ import { PageHeader, Panel, Button } from '../components/ui';
 
 const SEMAFORO_ESTILO = {
   concluido: 'border-slate-200 bg-slate-100 text-slate-700',
+  remoto: 'border-indigo-200 bg-indigo-50 text-indigo-700',
   cancelado: 'border-slate-200 bg-slate-100 text-slate-500 line-through',
   verde: 'border-emerald-200 bg-emerald-50 text-emerald-700',
   amarelo: 'border-amber-200 bg-amber-50 text-amber-800',
@@ -46,8 +47,9 @@ const SEMAFORO_ESTILO = {
 const RANK_STATUS = {
   pendente: 1,
   apto: 2,
-  homologado: 3,
-  cancelado: 4,
+  remoto: 3,
+  homologado: 4,
+  cancelado: 5,
 };
 
 function candidatoEmBranco() {
@@ -135,8 +137,12 @@ export default function Contratacoes() {
       const cpfDig = soDigitos(c.cpf);
       const nomeNorm = normalizarTexto(c.candidato_nome);
 
+      // Corresponde por CPF (11 dígitos) ou nome normalizado mesmo se o registro antigo
+      // ainda estiver gravado como legado 'CLT' (permitindo upgrade para 'Homologação (...)').
       const idxExistente = listaAtual.findIndex((x) => {
-        if (categoriaProcesso(x.tipo_contratacao) !== cat) return false;
+        const mesmaCategoria = categoriaProcesso(x.tipo_contratacao) === cat;
+        const legadoClt = x.tipo_contratacao === 'CLT' && cat === 'homologacao';
+        if (!mesmaCategoria && !legadoClt) return false;
         const xCpf = soDigitos(x.cpf);
         if (cpfDig.length === 11 && xCpf.length === 11 && xCpf === cpfDig) return true;
         return Boolean(nomeNorm) && normalizarTexto(x.candidato_nome) === nomeNorm;
@@ -147,13 +153,19 @@ export default function Contratacoes() {
 
       if (idxExistente >= 0) {
         const atual = listaAtual[idxExistente];
+        const tipoFinal =
+          atual.tipo_contratacao === 'CLT' && ehHomologacao(c.tipo_contratacao)
+            ? c.tipo_contratacao
+            : (atual.tipo_contratacao || c.tipo_contratacao);
+        const permitidosTipoFinal = new Set(documentosObrigatorios(tipoFinal).map((d) => d.id));
         const docsUnidos = [
           ...new Set([
             ...(Array.isArray(atual.documentos_entregues) ? atual.documentos_entregues : []),
             ...(Array.isArray(c.documentos_entregues) ? c.documentos_entregues : []),
             ...docsDoCadastro,
           ]),
-        ];
+        ].filter((id) => permitidosTipoFinal.has(id));
+
         const statusEntrada = c.status || 'pendente';
         const statusMerged =
           (RANK_STATUS[statusEntrada] || 1) >= (RANK_STATUS[atual.status] || 1)
@@ -166,13 +178,17 @@ export default function Contratacoes() {
 
         const salvo = await salvarContratacaoBanco({
           ...atual,
+          tipo_contratacao: tipoFinal,
           cpf: soDigitos(atual.cpf).length === 11 ? atual.cpf : (c.cpf || atual.cpf),
           telefone: atual.telefone || c.telefone || '',
           email_origem: c.email_origem || atual.email_origem || '',
           email_message_id: c.email_message_id || atual.email_message_id || '',
           funcionario_id: atual.funcionario_id || funcionario?.id || null,
           empresa_id: atual.empresa_id || emp?.id || funcionario?.empresa_id || null,
-          empresa_nome: atual.empresa_nome || c.empresa_nome || emp?.nome || '',
+          empresa_nome:
+            (ehHomologacao(tipoFinal) && /tarhget/i.test(atual.empresa_nome || '') && c.empresa_nome)
+              ? c.empresa_nome
+              : (atual.empresa_nome || c.empresa_nome || emp?.nome || ''),
           cargo: atual.cargo && atual.cargo !== 'PROMOTOR' ? atual.cargo : (c.cargo || atual.cargo),
           data_admissao: atual.data_admissao || c.data_admissao || null,
           data_limite_docs: atual.data_limite_docs || c.data_limite_docs || null,
@@ -387,7 +403,11 @@ export default function Contratacoes() {
     const novaLista = [...atuais];
     const aval = avaliarSemaforoHomologacao({ ...item, documentos_entregues: novaLista });
     const novoStatus =
-      item.status === 'homologado' ? 'homologado' : aval.faltantes.length === 0 ? 'apto' : 'pendente';
+      item.status === 'homologado' || item.status === 'remoto' || item.status === 'cancelado'
+        ? item.status
+        : aval.faltantes.length === 0
+          ? 'apto'
+          : 'pendente';
     await atualizarItem(item, { documentos_entregues: novaLista, status: novoStatus });
   }
 
@@ -426,7 +446,11 @@ export default function Contratacoes() {
         return false;
       }
       const av = avaliarSemaforoHomologacao(item);
-      if (filtroSemaforo !== 'todos' && av.nivel !== filtroSemaforo) return false;
+      if (filtroSemaforo === 'ok') {
+        if (!['verde', 'concluido', 'remoto'].includes(av.nivel)) return false;
+      } else if (filtroSemaforo !== 'todos' && av.nivel !== filtroSemaforo) {
+        return false;
+      }
       if (!q) return true;
       return normalizarTexto([item.candidato_nome, item.cpf, item.empresa_nome, item.cargo].join(' ')).includes(q);
     });
@@ -439,7 +463,7 @@ export default function Contratacoes() {
     for (const item of lista) {
       const av = avaliarSemaforoHomologacao(item);
       if (av.nivel === 'cancelado') continue;
-      if (av.nivel === 'verde' || av.nivel === 'concluido') aptos += 1;
+      if (av.nivel === 'verde' || av.nivel === 'concluido' || av.nivel === 'remoto') aptos += 1;
       else if (av.nivel === 'vermelho') criticos += 1;
       else pendentes += 1;
     }
@@ -762,10 +786,10 @@ export default function Contratacoes() {
         </button>
         <button
           type="button"
-          onClick={() => setFiltroSemaforo('verde')}
-          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'verde' ? 'ring-2 ring-emerald-600' : 'hover:border-slate-300'}`}
+          onClick={() => setFiltroSemaforo('ok')}
+          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'ok' ? 'ring-2 ring-emerald-600' : 'hover:border-slate-300'}`}
         >
-          <p className="text-xs font-medium text-slate-500">Aptos p/ Homologação</p>
+          <p className="text-xs font-medium text-slate-500">Aptos / Feitas / Remotas</p>
           <p className="mt-1 text-2xl font-semibold text-emerald-700 tabular-nums">{resumo.aptos}</p>
         </button>
         <button
@@ -814,9 +838,11 @@ export default function Contratacoes() {
             className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
           >
             <option value="todos">Todos os status</option>
+            <option value="ok">Aptos / Feitas / Remotas</option>
             <option value="vermelho">Urgentes / Vencidos</option>
             <option value="amarelo">Faltando documentos</option>
             <option value="verde">Aptos para homologação</option>
+            <option value="remoto">Homologação remota</option>
             <option value="concluido">Já homologados</option>
             <option value="cancelado">Cancelados</option>
           </select>
@@ -846,7 +872,9 @@ export default function Contratacoes() {
                   const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao);
                   const isHom = ehHomologacao(item.tipo_contratacao);
                   const feita = item.status === 'homologado';
+                  const remoto = item.status === 'remoto';
                   const cancelado = item.status === 'cancelado';
+                  const pendenteStatus = !feita && !remoto && !cancelado;
                   const aberto = expandidoId === item.id;
 
                   return (
@@ -903,41 +931,91 @@ export default function Contratacoes() {
 
                         <td className="px-4 py-3 align-top">
                           {cancelado ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-500">
-                              Cancelado
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-500">
+                                Cancelado
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  atualizarItem(item, { status: conf.conforme ? 'apto' : 'pendente' })
+                                }
+                                className="text-[11px] font-medium text-slate-500 hover:text-ink hover:underline"
+                              >
+                                Reabrir
+                              </button>
+                            </div>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                atualizarItem(item, {
-                                  status: feita ? (conf.conforme ? 'apto' : 'pendente') : 'homologado',
-                                })
-                              }
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
-                                feita
-                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                  : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                              }`}
-                              title="Clique para alternar se a homologação já foi feita"
+                            <div
+                              className="inline-flex rounded-lg border border-line bg-slate-50 p-0.5"
+                              role="group"
+                              aria-label="Status da homologação"
                             >
-                              {feita ? (
-                                <>
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                  Sim — Feita
-                                </>
-                              ) : (
-                                <>
-                                  <AlertTriangle className="h-3.5 w-3.5" />
-                                  Não — Pendente
-                                </>
-                              )}
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  atualizarItem(item, { status: conf.conforme ? 'apto' : 'pendente' })
+                                }
+                                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                  pendenteStatus
+                                    ? 'bg-amber-500 text-white shadow-sm'
+                                    : 'text-slate-600 hover:bg-white'
+                                }`}
+                                title="Marcar como pendente"
+                              >
+                                Pendente
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => atualizarItem(item, { status: 'homologado' })}
+                                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                  feita
+                                    ? 'bg-emerald-600 text-white shadow-sm'
+                                    : 'text-slate-600 hover:bg-white'
+                                }`}
+                                title="Marcar homologação como feita"
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                Feita
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => atualizarItem(item, { status: 'remoto' })}
+                                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                  remoto
+                                    ? 'bg-indigo-600 text-white shadow-sm'
+                                    : 'text-slate-600 hover:bg-white'
+                                }`}
+                                title="Marcar homologação como remota (sem pendência)"
+                              >
+                                <Laptop className="h-3 w-3" />
+                                Remota
+                              </button>
+                            </div>
                           )}
                         </td>
 
                         <td className="px-4 py-3 align-top max-w-xs">
-                          {conf.conforme ? (
+                          {feita ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Homologação concluída
+                            </span>
+                          ) : remoto ? (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                                <Laptop className="h-3.5 w-3.5" />
+                                Remota — Sem pendência
+                              </span>
+                              <p className="text-[11px] text-slate-500">
+                                Conduzida remotamente (Teams / online)
+                              </p>
+                            </div>
+                          ) : cancelado ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-500">
+                              Processo cancelado
+                            </span>
+                          ) : conf.conforme ? (
                             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
                               <ShieldCheck className="h-3.5 w-3.5" />
                               Conforme pela Lei (100%)
@@ -971,7 +1049,9 @@ export default function Contratacoes() {
                             {aberto ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                             {aberto
                               ? 'Ocultar conferência legal'
-                              : `Confrontar Lei × Recebidos (${conf.totalRecebidos}/${conf.totalObrigatorios})`}
+                              : (feita || remoto)
+                                ? `Ver conferência (${conf.totalRecebidos}/${conf.totalObrigatorios})`
+                                : `Confrontar Lei × Recebidos (${conf.totalRecebidos}/${conf.totalObrigatorios})`}
                           </button>
                         </td>
 

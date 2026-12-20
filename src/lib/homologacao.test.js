@@ -88,6 +88,22 @@ describe('homologacao', () => {
     );
     expect(avCancelado.nivel).toBe('cancelado');
     expect(avCancelado.label).toBe('Cancelado');
+
+    const avRemoto = avaliarSemaforoHomologacao(
+      {
+        tipo_contratacao: 'Homologação (DSJC)',
+        status: 'remoto',
+        data_homologacao: '2026-12-10',
+        documentos_entregues: [],
+      },
+      hoje,
+    );
+    expect(avRemoto).toEqual({
+      nivel: 'remoto',
+      label: 'Homologação Remota',
+      faltantes: [],
+      diasRestantes: null,
+    });
   });
 
   it('gera mensagem de cobrança listando apenas documentos faltantes (admissão)', () => {

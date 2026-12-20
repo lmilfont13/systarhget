@@ -14,7 +14,7 @@ const TIPOS_HOMOLOGACAO = [
 ];
 const TIPOS_ADMISSAO = ['CLT', 'Temporário', 'Intermitente', 'Autônomo'];
 const TIPOS_VALIDOS = [...TIPOS_HOMOLOGACAO, ...TIPOS_ADMISSAO];
-const STATUS_VALIDOS = ['pendente', 'apto', 'homologado', 'cancelado'];
+const STATUS_VALIDOS = ['pendente', 'apto', 'homologado', 'remoto', 'cancelado'];
 
 const CODIGOS_DOCS_HOMOLOGACAO = [
   'termo_desligamento',
@@ -86,8 +86,9 @@ ${CODIGOS_DOCS_ADMISSAO.join(', ')}
 - Datas sempre em "YYYY-MM-DD" (ou "" se não informada). Nunca confunda data de admissão com data de homologação ("DT HOM", "agendada para DD/MM/AAAA", "homologação será em...").
 - Em "status", use EXATAMENTE um de:
   - "cancelado" — se a thread confirmar cancelamento do desligamento/processo.
-  - "homologado" — se a thread confirmar que a homologação foi realizada/concluída (ex: "homologação realizada hoje", ou kit final assinado com pendências = 0).
-  - "apto" — se todos os documentos aplicáveis já constarem como recebidos/conferidos, aguardando apenas data/assinatura final.
+  - "homologado" — se a thread confirmar que a homologação foi realizada/concluída (ex: "homologação realizada hoje", termos assinados finais inclusive via Gov.br, ou kit final assinado com pendências = 0).
+  - "remoto" — se a thread confirmar que a homologação será/é conduzida remotamente (ex: TEAMS, Microsoft Teams, homologação remota, homologação online, homologação digital, reside em outro município, modalidade remota por recesso), exceto se já constar concluída/assinada como "homologado".
+  - "apto" — se todos os documentos aplicáveis já constarem como recebidos/conferidos, aguardando apenas data/assinatura final presencial.
   - "pendente" — caso contrário (padrão).
 - Em e-mails consolidados ("KIT RESCISÓRIO", "KITS RESCISORIOS", "DOCUMENTOS RESCISÓRIOS"), extraia TODOS os colaboradores da tabela/anexos (mesmo que o nome não esteja no assunto), marcando "trct" e/ou "sd" conforme os anexos correspondentes ao CPF/nome de cada um.
 - Em "observacoes", escreva um resumo objetivo em 1–2 frases: cliente/projeto, cidade (se remota via Teams ou presencial na Tarhget), data de desligamento, pendências críticas (ex: falta espelho de saldo, ASO DM só encaminhado, ressalva de KM, falta código de logística reversa).
@@ -113,8 +114,9 @@ interface CandidatoExtraido {
 const RANK_STATUS: Record<string, number> = {
   pendente: 1,
   apto: 2,
-  homologado: 3,
-  cancelado: 4,
+  remoto: 3,
+  homologado: 4,
+  cancelado: 5,
 };
 
 function limparHtml(html: string): string {
@@ -396,10 +398,10 @@ Deno.serve(async (req) => {
         dataInicial,
         dataFinal,
         dias,
-        limite: 35,
+        limite: 80,
       });
 
-      const threads = agruparEmThreads(mensagens).slice(0, 18);
+      const threads = agruparEmThreads(mensagens).slice(0, 25);
       const bruto: CandidatoExtraido[] = [];
 
       for (const th of threads) {
@@ -451,7 +453,7 @@ Deno.serve(async (req) => {
           dataInicial,
           dataFinal,
           dias,
-          limite: 35,
+          limite: 80,
           onProgress: (info) => {
             if (info.totalPeriodo !== undefined) totalPeriodo = info.totalPeriodo;
             if (info.relevantes !== undefined) totalRelevantes = info.relevantes;
@@ -483,7 +485,7 @@ Deno.serve(async (req) => {
           },
         });
 
-        const threads = agruparEmThreads(mensagens).slice(0, 18);
+        const threads = agruparEmThreads(mensagens).slice(0, 25);
 
         enviar({
           etapa: 'filtrando',

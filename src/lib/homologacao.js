@@ -12,7 +12,7 @@ export const TIPOS_ADMISSAO = ['CLT', 'Temporário', 'Intermitente', 'Autônomo'
 
 export const TIPOS_CONTRATACAO = [...TIPOS_HOMOLOGACAO, ...TIPOS_ADMISSAO];
 
-export const STATUS_PERMITIDOS = ['pendente', 'apto', 'homologado', 'cancelado'];
+export const STATUS_PERMITIDOS = ['pendente', 'apto', 'homologado', 'remoto', 'cancelado'];
 
 export function ehHomologacao(tipoContratacao = '') {
   const s = String(tipoContratacao || '').trim();
@@ -326,6 +326,9 @@ export function avaliarSemaforoHomologacao(item, referencia = new Date()) {
   }
   if (item?.status === 'homologado') {
     return { nivel: 'concluido', label: 'Homologado', faltantes: [], diasRestantes: null };
+  }
+  if (item?.status === 'remoto') {
+    return { nivel: 'remoto', label: 'Homologação Remota', faltantes: [], diasRestantes: null };
   }
   const faltantes = documentosFaltantes(item?.documentos_entregues, item?.tipo_contratacao);
   const alvoStr = item?.data_limite_docs || item?.data_homologacao || item?.data_admissao || '';
