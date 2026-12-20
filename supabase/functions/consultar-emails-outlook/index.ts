@@ -389,7 +389,7 @@ Deno.serve(async (req) => {
   const assunto = String(body.assunto || '').trim();
   const usarStream = body.stream === true;
   const prefixoFiltro = assunto
-    ? `Filtro de assunto solicitado pelo usuário: "${assunto}"\n\n`
+    ? `Filtro de assunto solicitado pelo usuário: "${assunto}". Extraia e retorne APENAS o(s) colaborador(es) diretamente ligados a este assunto/filtro.\n\n`
     : '';
 
   if (!usarStream) {

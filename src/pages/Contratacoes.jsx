@@ -121,6 +121,7 @@ export default function Contratacoes() {
   const [busca, setBusca] = useState('');
   const [filtroSemaforo, setFiltroSemaforo] = useState('todos');
   const [filtroFluxo, setFiltroFluxo] = useState('todos');
+  const [resultadoAssunto, setResultadoAssunto] = useState(null);
 
   // Modal colar texto de e-mail
   const [modalTexto, setModalTexto] = useState(false);
@@ -160,11 +161,12 @@ export default function Contratacoes() {
   async function importarCandidatosExtraidos(candidatos = []) {
     if (candidatos.length === 0) {
       toast.info('Nenhum candidato ou homologação encontrado.');
-      return;
+      return [];
     }
 
     let novos = 0;
     let atualizados = 0;
+    const idsAfetados = [];
     const listaAtual = [...lista];
 
     for (const c of candidatos) {
@@ -234,6 +236,7 @@ export default function Contratacoes() {
         });
         listaAtual[idxExistente] = salvo;
         setLista((prev) => prev.map((x) => (x.id === salvo.id ? salvo : x)));
+        if (salvo?.id && !idsAfetados.includes(salvo.id)) idsAfetados.push(salvo.id);
         atualizados += 1;
         continue;
       }
@@ -249,10 +252,12 @@ export default function Contratacoes() {
       });
       listaAtual.unshift(salvo);
       setLista((prev) => [salvo, ...prev]);
+      if (salvo?.id && !idsAfetados.includes(salvo.id)) idsAfetados.push(salvo.id);
       novos += 1;
     }
 
     toast.success(`${novos} novo(s) e ${atualizados} atualizado(s) a partir dos e-mails!`);
+    return idsAfetados;
   }
 
   function aplicarAtalho(id) {
@@ -276,6 +281,9 @@ export default function Contratacoes() {
     setConsultandoEmail(true);
     setAvisoOutlook(false);
     const assuntoBusca = filtroAssunto.trim();
+    if (!assuntoBusca) {
+      setResultadoAssunto(null);
+    }
     setBuscaProgresso({
       etapa: 'conectando',
       progresso: 6,
@@ -360,7 +368,15 @@ export default function Contratacoes() {
       }
 
       if (resultadoFinal) {
-        await importarCandidatosExtraidos(resultadoFinal.candidatos || []);
+        const idsAfetados = await importarCandidatosExtraidos(resultadoFinal.candidatos || []);
+        if (assuntoBusca) {
+          setResultadoAssunto({ termo: assuntoBusca, ids: idsAfetados });
+          setFiltroSemaforo('todos');
+          setFiltroFluxo('todos');
+          setBusca('');
+        } else {
+          setResultadoAssunto(null);
+        }
       }
     } catch (err) {
       console.error('Erro ao consultar Outlook:', err);
@@ -481,6 +497,9 @@ export default function Contratacoes() {
   const filtrados = useMemo(() => {
     const q = normalizarTexto(busca);
     return lista.filter((item) => {
+      if (resultadoAssunto && !resultadoAssunto.ids.includes(item.id)) {
+        return false;
+      }
       if (filtroFluxo !== 'todos' && categoriaProcesso(item.tipo_contratacao) !== filtroFluxo) {
         return false;
       }
@@ -493,7 +512,7 @@ export default function Contratacoes() {
       if (!q) return true;
       return normalizarTexto([item.candidato_nome, item.cpf, item.empresa_nome, item.cargo].join(' ')).includes(q);
     });
-  }, [lista, busca, filtroSemaforo, filtroFluxo]);
+  }, [lista, busca, filtroSemaforo, filtroFluxo, resultadoAssunto]);
 
   const resumo = useMemo(() => {
     let aptos = 0;
@@ -612,7 +631,10 @@ export default function Contratacoes() {
                 {filtroAssunto && (
                   <button
                     type="button"
-                    onClick={() => setFiltroAssunto('')}
+                    onClick={() => {
+                      setFiltroAssunto('');
+                      setResultadoAssunto(null);
+                    }}
                     className="absolute right-2 top-2.5 rounded text-slate-400 hover:text-ink"
                     title="Limpar filtro de assunto"
                   >
@@ -843,32 +865,44 @@ export default function Contratacoes() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         <button
           type="button"
-          onClick={() => setFiltroSemaforo('todos')}
-          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'todos' ? 'ring-2 ring-brand-600' : 'hover:border-slate-300'}`}
+          onClick={() => {
+            setFiltroSemaforo('todos');
+            setResultadoAssunto(null);
+          }}
+          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'todos' && !resultadoAssunto ? 'ring-2 ring-brand-600' : 'hover:border-slate-300'}`}
         >
           <p className="text-xs font-medium text-slate-500">Total em processo</p>
           <p className="mt-1 text-2xl font-semibold text-ink tabular-nums">{resumo.total}</p>
         </button>
         <button
           type="button"
-          onClick={() => setFiltroSemaforo('ok')}
-          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'ok' ? 'ring-2 ring-emerald-600' : 'hover:border-slate-300'}`}
+          onClick={() => {
+            setFiltroSemaforo('ok');
+            setResultadoAssunto(null);
+          }}
+          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'ok' && !resultadoAssunto ? 'ring-2 ring-emerald-600' : 'hover:border-slate-300'}`}
         >
           <p className="text-xs font-medium text-slate-500">Aptos / Feitas / Remotas</p>
           <p className="mt-1 text-2xl font-semibold text-emerald-700 tabular-nums">{resumo.aptos}</p>
         </button>
         <button
           type="button"
-          onClick={() => setFiltroSemaforo('amarelo')}
-          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'amarelo' ? 'ring-2 ring-amber-600' : 'hover:border-slate-300'}`}
+          onClick={() => {
+            setFiltroSemaforo('amarelo');
+            setResultadoAssunto(null);
+          }}
+          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'amarelo' && !resultadoAssunto ? 'ring-2 ring-amber-600' : 'hover:border-slate-300'}`}
         >
           <p className="text-xs font-medium text-slate-500">Faltando documentos</p>
           <p className="mt-1 text-2xl font-semibold text-amber-700 tabular-nums">{resumo.pendentes}</p>
         </button>
         <button
           type="button"
-          onClick={() => setFiltroSemaforo('vermelho')}
-          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'vermelho' ? 'ring-2 ring-rose-600' : 'hover:border-slate-300'}`}
+          onClick={() => {
+            setFiltroSemaforo('vermelho');
+            setResultadoAssunto(null);
+          }}
+          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'vermelho' && !resultadoAssunto ? 'ring-2 ring-rose-600' : 'hover:border-slate-300'}`}
         >
           <p className="text-xs font-medium text-slate-500">Urgente / Prazo vencido</p>
           <p className="mt-1 text-2xl font-semibold text-rose-700 tabular-nums">{resumo.criticos}</p>
@@ -913,12 +947,50 @@ export default function Contratacoes() {
           </select>
         </div>
 
+        {resultadoAssunto && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200 bg-sky-50 px-5 py-2.5 text-xs text-sky-900">
+            <span>
+              Exibindo apenas o resultado da busca por assunto:{' '}
+              <strong>&quot;{resultadoAssunto.termo}&quot;</strong> ({filtrados.length} registro(s))
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setResultadoAssunto(null);
+                setFiltroAssunto('');
+              }}
+              className="rounded-md border border-sky-300 bg-white px-2.5 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+            >
+              Mostrar todos
+            </button>
+          </div>
+        )}
+
         {carregando ? (
           <p className="p-6 text-sm text-slate-500">Carregando...</p>
         ) : filtrados.length === 0 ? (
-          <p className="p-6 text-sm text-slate-500">
-            Nenhum candidato nesta visualização. Use <strong>Consultar E-mails</strong>, <strong>Colar E-mail</strong> ou <strong>Novo Candidato</strong>.
-          </p>
+          resultadoAssunto ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 p-6 text-sm text-slate-600">
+              <span>
+                Nenhum resultado encontrado para o assunto{' '}
+                <strong>&quot;{resultadoAssunto.termo}&quot;</strong> no período consultado.
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setResultadoAssunto(null);
+                  setFiltroAssunto('');
+                }}
+              >
+                Mostrar todos
+              </Button>
+            </div>
+          ) : (
+            <p className="p-6 text-sm text-slate-500">
+              Nenhum candidato nesta visualização. Use <strong>Consultar E-mails</strong>, <strong>Colar E-mail</strong> ou <strong>Novo Candidato</strong>.
+            </p>
+          )
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
