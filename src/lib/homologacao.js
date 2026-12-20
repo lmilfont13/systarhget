@@ -1,9 +1,122 @@
 import { supabase } from './supabase';
 import { formatarDataBr, normalizarTexto, soDigitos } from './mandabem';
 
-export const TIPOS_CONTRATACAO = ['CLT', 'Temporário', 'Intermitente', 'Autônomo'];
+export const TIPOS_HOMOLOGACAO = [
+  'Homologação (PD)',
+  'Homologação (DSJC)',
+  'Homologação (APT)',
+  'Homologação (TC)',
+];
 
-export const DOCUMENTOS_CHECKLIST = [
+export const TIPOS_ADMISSAO = ['CLT', 'Temporário', 'Intermitente', 'Autônomo'];
+
+export const TIPOS_CONTRATACAO = [...TIPOS_HOMOLOGACAO, ...TIPOS_ADMISSAO];
+
+export const STATUS_PERMITIDOS = ['pendente', 'apto', 'homologado', 'cancelado'];
+
+export function ehHomologacao(tipoContratacao = '') {
+  const s = String(tipoContratacao || '').trim();
+  return TIPOS_HOMOLOGACAO.includes(s) || /^homologa/i.test(s);
+}
+
+export function categoriaProcesso(tipoContratacao = '') {
+  return ehHomologacao(tipoContratacao) ? 'homologacao' : 'admissao';
+}
+
+export const DOCUMENTOS_HOMOLOGACAO_CHECKLIST = [
+  {
+    id: 'termo_desligamento',
+    label: 'Termo de Desligamento (PD / Aviso Prévio / TC)',
+    tipos: TIPOS_HOMOLOGACAO,
+    categoria: 'Rescisão & Formalização',
+    baseLegal: 'Arts. 477 e 487 da CLT',
+    prazoLegal: 'Na comunicação do desligamento',
+    bloqueiaInicio: true,
+  },
+  {
+    id: 'agendamento_homologacao',
+    label: 'Agendamento de Homologação',
+    tipos: TIPOS_HOMOLOGACAO,
+    categoria: 'Rescisão & Formalização',
+    baseLegal: 'Art. 477, § 6º da CLT (prazo 10 dias)',
+    prazoLegal: 'Assinado antes da homologação',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'termo_convenio',
+    label: 'Termo de Convênio (Hapvida / SulAmérica — ou sem convênio)',
+    tipos: TIPOS_HOMOLOGACAO,
+    categoria: 'Benefícios & Ativos',
+    baseLegal: 'Art. 30 da Lei 9.656/1998',
+    prazoLegal: 'Na demissão (marcar se não possuir)',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'aso_dm',
+    label: 'ASO Demissional (DM)',
+    tipos: TIPOS_HOMOLOGACAO,
+    categoria: 'Saúde Ocupacional (SST)',
+    baseLegal: 'Art. 168 da CLT / NR-7 (dispensa 90/135 dias) / eSocial S-2220',
+    prazoLegal: 'Até 10 dias do desligamento; antes da homologação',
+    bloqueiaInicio: true,
+  },
+  {
+    id: 'devolucao_ativos',
+    label: 'Termo de Devolução de Ativos (Uniformes / EPIs / Celular / Crachá)',
+    tipos: TIPOS_HOMOLOGACAO,
+    categoria: 'Benefícios & Ativos',
+    baseLegal: 'Art. 462, § 1º da CLT / Controle Patrimonial',
+    prazoLegal: 'Até o ato da homologação',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'entrevista_desligamento',
+    label: 'Entrevista de Desligamento (Forms)',
+    tipos: TIPOS_HOMOLOGACAO,
+    categoria: 'Rescisão & Formalização',
+    baseLegal: 'Procedimento RH Trade (forms.office.com/r/wLHYQHEKjn)',
+    prazoLegal: 'Obrigatória (ou marcar NÃO ACEITO)',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'folha_ponto',
+    label: 'Folha de Ponto (Tratada, Fechada e Assinada)',
+    tipos: TIPOS_HOMOLOGACAO,
+    categoria: 'Jornada & Financeiro',
+    baseLegal: 'Art. 74 da CLT / Portaria MTP 671/2021',
+    prazoLegal: 'Fechada pelo gestor, extraída pelo DP Ponto e assinada',
+    bloqueiaInicio: true,
+  },
+  {
+    id: 'espelho_saldo',
+    label: 'Espelho de Saldo (Deslocamento / KM / Prestação de Contas)',
+    tipos: TIPOS_HOMOLOGACAO,
+    categoria: 'Jornada & Financeiro',
+    baseLegal: 'Conferência Financeiro BKO (Verbas 378 / 612 / T59)',
+    prazoLegal: 'Enviado pelo BKO (ou confirmação "sem saldo")',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'trct',
+    label: 'TRCT (Termo de Rescisão do Contrato de Trabalho)',
+    tipos: TIPOS_HOMOLOGACAO,
+    categoria: 'Rescisão & Formalização',
+    baseLegal: 'Art. 477 da CLT / Portaria MTP 671/2021 / eSocial S-2299',
+    prazoLegal: 'Até 10 dias corridos do término',
+    bloqueiaInicio: true,
+  },
+  {
+    id: 'sd',
+    label: 'SD (Guia de Seguro-Desemprego)',
+    tipos: ['Homologação (DSJC)', 'Homologação (APT)'],
+    categoria: 'Benefícios & Ativos',
+    baseLegal: 'Lei 7.998/1990 (prazo 7 a 120 dias)',
+    prazoLegal: 'Entregue na homologação (somente DSJC/APT)',
+    bloqueiaInicio: true,
+  },
+];
+
+export const DOCUMENTOS_ADMISSAO_CHECKLIST = [
   {
     id: 'rg',
     label: 'RG / CIN / CNH (Foto)',
@@ -123,6 +236,11 @@ export const DOCUMENTOS_CHECKLIST = [
   },
 ];
 
+export const DOCUMENTOS_CHECKLIST = [
+  ...DOCUMENTOS_HOMOLOGACAO_CHECKLIST,
+  ...DOCUMENTOS_ADMISSAO_CHECKLIST,
+];
+
 export const PROIBICOES_LEGAIS_ADMISSAO = [
   'Teste, exame ou atestado de gravidez ou esterilização (Lei nº 9.029/1995).',
   'Exame de HIV ou certidão negativa de crédito (SPC/Serasa).',
@@ -141,7 +259,7 @@ export function documentosFaltantes(entregues = [], tipoContratacao = 'CLT') {
 }
 
 /**
- * Confronta os documentos exigidos pela legislação trabalhista com os recebidos da empresa.
+ * Confronta os documentos exigidos pela legislação trabalhista / kit rescisório com os recebidos.
  */
 export function confrontarDocumentosLegais(entregues = [], tipoContratacao = 'CLT') {
   const set = new Set(Array.isArray(entregues) ? entregues : []);
@@ -158,6 +276,7 @@ export function confrontarDocumentosLegais(entregues = [], tipoContratacao = 'CL
     itens.length > 0 ? Math.round((totalRecebidos / itens.length) * 100) : 100;
 
   return {
+    categoria: categoriaProcesso(tipoContratacao),
     itens,
     totalObrigatorios: itens.length,
     totalRecebidos,
@@ -169,7 +288,8 @@ export function confrontarDocumentosLegais(entregues = [], tipoContratacao = 'CL
 }
 
 /**
- * Cruza candidato com a tabela funcionarios e aproveita dados já cadastrados.
+ * Cruza candidato/colaborador com a tabela funcionarios e aproveita dados já cadastrados
+ * apenas para fluxos de admissão.
  */
 export function cruzarComCadastro(candidato, funcionarios = []) {
   const cpfCand = soDigitos(candidato?.cpf);
@@ -181,6 +301,10 @@ export function cruzarComCadastro(candidato, funcionarios = []) {
     const nomeNorm = normalizarTexto(candidato.candidato_nome);
     const matches = funcionarios.filter((f) => normalizarTexto(f.nome) === nomeNorm);
     if (matches.length === 1) func = matches[0];
+  }
+
+  if (ehHomologacao(candidato?.tipo_contratacao)) {
+    return { funcionario: func, docsDoCadastro: [] };
   }
 
   const docsDoCadastro = [];
@@ -197,6 +321,9 @@ export function cruzarComCadastro(candidato, funcionarios = []) {
  * Calcula semáforo de prontidão para homologação com base nos documentos faltantes e datas.
  */
 export function avaliarSemaforoHomologacao(item, referencia = new Date()) {
+  if (item?.status === 'cancelado') {
+    return { nivel: 'cancelado', label: 'Cancelado', faltantes: [], diasRestantes: null };
+  }
   if (item?.status === 'homologado') {
     return { nivel: 'concluido', label: 'Homologado', faltantes: [], diasRestantes: null };
   }
@@ -228,6 +355,30 @@ export function gerarMensagemCobrancaDocs(item) {
   const faltantes = documentosFaltantes(item?.documentos_entregues, item?.tipo_contratacao);
   const nome = item?.candidato_nome || 'Candidato';
   const empresa = item?.empresa_nome ? ` (${item.empresa_nome})` : '';
+
+  if (ehHomologacao(item?.tipo_contratacao)) {
+    const set = new Set(Array.isArray(item?.documentos_entregues) ? item.documentos_entregues : []);
+    const recebidos = documentosObrigatorios(item?.tipo_contratacao).filter((d) => set.has(d.id));
+    const dataHomol = item?.data_homologacao ? ` | Homologação: ${formatarDataBr(item.data_homologacao)}` : '';
+    const blocoRecebidos = recebidos.length
+      ? recebidos.map((d) => `- ${d.label}`).join('\n')
+      : '- Nenhum documento registrado ainda';
+    const blocoFaltantes = faltantes.length
+      ? faltantes.map((d) => `- ${d.label}`).join('\n')
+      : '- 0 (Documentação completa)';
+    return [
+      `Resumo de Homologação — ${nome}${empresa}${dataHomol}`,
+      `Modalidade: ${item?.tipo_contratacao}`,
+      '',
+      '✔️ Documentos já recebidos / conferidos:',
+      blocoRecebidos,
+      '',
+      '❌ Documentos Pendentes de Entrega / Assinatura na Homologação:',
+      blocoFaltantes,
+      ...(item?.observacoes ? ['', `Obs.: ${item.observacoes}`] : []),
+    ].join('\n');
+  }
+
   if (faltantes.length === 0) {
     return `Olá! Todos os documentos de ${nome}${empresa} já foram conferidos e estão completos para homologação.`;
   }
@@ -242,13 +393,59 @@ export function gerarMensagemCobrancaDocs(item) {
 
 /**
  * Gera assunto e corpo de e-mail modelado para cobrança de documentos faltantes.
+ * Para processos de Homologação/Desligamento, usa o padrão exato da Tarhget Fortaleza.
  */
 export function gerarEmailCobrancaDocs(item) {
-  const faltantes = documentosFaltantes(item?.documentos_entregues, item?.tipo_contratacao);
+  const obrigatorios = documentosObrigatorios(item?.tipo_contratacao);
+  const set = new Set(Array.isArray(item?.documentos_entregues) ? item.documentos_entregues : []);
+  const recebidos = obrigatorios.filter((d) => set.has(d.id));
+  const faltantes = obrigatorios.filter((d) => !set.has(d.id));
   const nome = item?.candidato_nome || 'Candidato';
   const empresa = item?.empresa_nome ? ` - ${item.empresa_nome}` : '';
   const dataHomol = item?.data_homologacao ? formatarDataBr(item.data_homologacao) : '';
   const dataLimite = item?.data_limite_docs ? formatarDataBr(item.data_limite_docs) : '';
+
+  if (ehHomologacao(item?.tipo_contratacao)) {
+    const assunto = `${item.tipo_contratacao} — ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''} | Tarhget Fortaleza`;
+    const cabecalho = [
+      `Cliente: ${item?.empresa_nome || 'Não informado'}`,
+      `Colaborador: ${nome}`,
+      `CPF: ${item?.cpf || 'Não informado'}`,
+      `Modalidade: ${item?.tipo_contratacao}`,
+      `Data da Homologação: ${dataHomol || 'A agendar'}`,
+      ...(dataLimite ? [`Prazo limite para envio dos documentos: ${dataLimite}`] : []),
+    ].join('\n');
+
+    const listaRecebidos = recebidos.length
+      ? recebidos.map((d) => `• ${d.label}`).join('\n')
+      : '• Nenhum documento recebido/conferido até o momento.';
+
+    const listaPendentes = faltantes.length
+      ? faltantes.map((d) => `• ${d.label}`).join('\n')
+      : '• 0 (Documentação completa)';
+
+    const corpo = [
+      'Prezados(as),',
+      '',
+      'Segue abaixo o status atualizado da conferência de documentos para homologação:',
+      '',
+      cabecalho,
+      '',
+      '✔️ Documentos já recebidos / conferidos:',
+      listaRecebidos,
+      '',
+      '❌ Documentos Pendentes de Entrega / Assinatura na Homologação:',
+      listaPendentes,
+      ...(item?.observacoes ? ['', `Observações: ${item.observacoes}`] : []),
+      '',
+      'Reforçamos o cumprimento do prazo legal de 10 dias corridos do término do contrato (Art. 477, § 6º da CLT). Agradecemos o retorno com urgência para concluirmos a homologação sem pendências.',
+      '',
+      'Atenciosamente,',
+      'Tarhget Log Consultoria e Serviços LTDA — Fortaleza/CE',
+    ].join('\n');
+
+    return { assunto, corpo, faltantes, recebidos };
+  }
 
   const assunto = `Pendência de Documentos para Homologação: ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''}`;
 
@@ -279,7 +476,7 @@ export function gerarEmailCobrancaDocs(item) {
     'Fortaleza/CE',
   ].join('\n');
 
-  return { assunto, corpo, faltantes };
+  return { assunto, corpo, faltantes, recebidos };
 }
 
 export async function listarContratacoesBanco() {
@@ -292,6 +489,7 @@ export async function listarContratacoesBanco() {
 }
 
 export async function salvarContratacaoBanco(item) {
+  const statusValido = STATUS_PERMITIDOS.includes(item.status) ? item.status : 'pendente';
   const payload = {
     ...(item.id ? { id: item.id } : {}),
     candidato_nome: String(item.candidato_nome || '').trim(),
@@ -309,7 +507,7 @@ export async function salvarContratacaoBanco(item) {
     data_homologacao: item.data_homologacao || null,
     documentos_entregues: Array.isArray(item.documentos_entregues) ? item.documentos_entregues : [],
     observacoes: String(item.observacoes || '').trim(),
-    status: item.status || 'pendente',
+    status: statusValido,
     atualizado_em: new Date().toISOString(),
   };
   const { data, error } = await supabase

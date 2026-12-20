@@ -13,27 +13,41 @@ import {
   formatarDataBr,
   mascaraDataBr,
   normalizarTexto,
+  soDigitos,
 } from '../lib/mandabem';
 import {
   avaliarSemaforoHomologacao,
+  categoriaProcesso,
   confrontarDocumentosLegais,
   cruzarComCadastro,
-  DOCUMENTOS_CHECKLIST,
+  DOCUMENTOS_ADMISSAO_CHECKLIST,
+  DOCUMENTOS_HOMOLOGACAO_CHECKLIST,
+  documentosObrigatorios,
+  ehHomologacao,
   excluirContratacaoBanco,
   gerarEmailCobrancaDocs,
   gerarMensagemCobrancaDocs,
   listarContratacoesBanco,
   PROIBICOES_LEGAIS_ADMISSAO,
   salvarContratacaoBanco,
-  TIPOS_CONTRATACAO,
+  TIPOS_ADMISSAO,
+  TIPOS_HOMOLOGACAO,
 } from '../lib/homologacao';
 import { PageHeader, Panel, Button } from '../components/ui';
 
 const SEMAFORO_ESTILO = {
   concluido: 'border-slate-200 bg-slate-100 text-slate-700',
+  cancelado: 'border-slate-200 bg-slate-100 text-slate-500 line-through',
   verde: 'border-emerald-200 bg-emerald-50 text-emerald-700',
   amarelo: 'border-amber-200 bg-amber-50 text-amber-800',
   vermelho: 'border-rose-200 bg-rose-50 text-rose-700',
+};
+
+const RANK_STATUS = {
+  pendente: 1,
+  apto: 2,
+  homologado: 3,
+  cancelado: 4,
 };
 
 function candidatoEmBranco() {
@@ -43,7 +57,7 @@ function candidatoEmBranco() {
     telefone: '',
     empresa_nome: '',
     cargo: 'PROMOTOR',
-    tipo_contratacao: 'CLT',
+    tipo_contratacao: 'Homologação (PD)',
     data_admissao: '',
     data_limite_docs: '',
     data_homologacao: '',
@@ -69,6 +83,7 @@ export default function Contratacoes() {
 
   const [busca, setBusca] = useState('');
   const [filtroSemaforo, setFiltroSemaforo] = useState('todos');
+  const [filtroFluxo, setFiltroFluxo] = useState('todos');
 
   // Modal colar texto de e-mail
   const [modalTexto, setModalTexto] = useState(false);
@@ -107,35 +122,86 @@ export default function Contratacoes() {
 
   async function importarCandidatosExtraidos(candidatos = []) {
     if (candidatos.length === 0) {
-      toast.info('Nenhum candidato de contratação encontrado.');
+      toast.info('Nenhum candidato ou homologação encontrado.');
       return;
     }
 
-    let salvos = 0;
+    let novos = 0;
+    let atualizados = 0;
+    const listaAtual = [...lista];
+
     for (const c of candidatos) {
-      // Evita duplicar se já existe pelo mesmo email_message_id + nome
-      const jaExiste = lista.some(
-        (x) =>
-          (c.email_message_id && x.email_message_id === c.email_message_id && normalizarTexto(x.candidato_nome) === normalizarTexto(c.candidato_nome)) ||
-          (c.cpf && x.cpf && x.cpf.replace(/\D/g, '') === c.cpf.replace(/\D/g, '') && x.status !== 'homologado'),
-      );
-      if (jaExiste) continue;
+      const cat = categoriaProcesso(c.tipo_contratacao);
+      const cpfDig = soDigitos(c.cpf);
+      const nomeNorm = normalizarTexto(c.candidato_nome);
+
+      const idxExistente = listaAtual.findIndex((x) => {
+        if (categoriaProcesso(x.tipo_contratacao) !== cat) return false;
+        const xCpf = soDigitos(x.cpf);
+        if (cpfDig.length === 11 && xCpf.length === 11 && xCpf === cpfDig) return true;
+        return Boolean(nomeNorm) && normalizarTexto(x.candidato_nome) === nomeNorm;
+      });
 
       const { funcionario, docsDoCadastro } = cruzarComCadastro(c, funcionarios);
       const emp = empresas.find((e) => normalizarTexto(e.nome) === normalizarTexto(c.empresa_nome));
-      const docsUnidos = [...new Set([...(c.documentos_entregues || []), ...docsDoCadastro])];
 
+      if (idxExistente >= 0) {
+        const atual = listaAtual[idxExistente];
+        const docsUnidos = [
+          ...new Set([
+            ...(Array.isArray(atual.documentos_entregues) ? atual.documentos_entregues : []),
+            ...(Array.isArray(c.documentos_entregues) ? c.documentos_entregues : []),
+            ...docsDoCadastro,
+          ]),
+        ];
+        const statusEntrada = c.status || 'pendente';
+        const statusMerged =
+          (RANK_STATUS[statusEntrada] || 1) >= (RANK_STATUS[atual.status] || 1)
+            ? statusEntrada
+            : atual.status;
+        const obsPartes = [atual.observacoes, c.observacoes]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        const obsUnicas = [...new Set(obsPartes)].join(' | ').slice(0, 600);
+
+        const salvo = await salvarContratacaoBanco({
+          ...atual,
+          cpf: soDigitos(atual.cpf).length === 11 ? atual.cpf : (c.cpf || atual.cpf),
+          telefone: atual.telefone || c.telefone || '',
+          email_origem: c.email_origem || atual.email_origem || '',
+          email_message_id: c.email_message_id || atual.email_message_id || '',
+          funcionario_id: atual.funcionario_id || funcionario?.id || null,
+          empresa_id: atual.empresa_id || emp?.id || funcionario?.empresa_id || null,
+          empresa_nome: atual.empresa_nome || c.empresa_nome || emp?.nome || '',
+          cargo: atual.cargo && atual.cargo !== 'PROMOTOR' ? atual.cargo : (c.cargo || atual.cargo),
+          data_admissao: atual.data_admissao || c.data_admissao || null,
+          data_limite_docs: atual.data_limite_docs || c.data_limite_docs || null,
+          data_homologacao: c.data_homologacao || atual.data_homologacao || null,
+          documentos_entregues: docsUnidos,
+          observacoes: obsUnicas,
+          status: statusMerged,
+        });
+        listaAtual[idxExistente] = salvo;
+        setLista((prev) => prev.map((x) => (x.id === salvo.id ? salvo : x)));
+        atualizados += 1;
+        continue;
+      }
+
+      const docsUnidos = [...new Set([...(c.documentos_entregues || []), ...docsDoCadastro])];
       const salvo = await salvarContratacaoBanco({
         ...c,
         funcionario_id: funcionario?.id || null,
         empresa_id: emp?.id || funcionario?.empresa_id || null,
         empresa_nome: c.empresa_nome || emp?.nome || '',
         documentos_entregues: docsUnidos,
+        status: c.status || 'pendente',
       });
+      listaAtual.unshift(salvo);
       setLista((prev) => [salvo, ...prev]);
-      salvos += 1;
+      novos += 1;
     }
-    toast.success(`${salvos} candidato(s) importado(s) e cruzado(s) com o cadastro!`);
+
+    toast.success(`${novos} novo(s) e ${atualizados} atualizado(s) a partir dos e-mails!`);
   }
 
   function aplicarAtalho(id) {
@@ -356,12 +422,15 @@ export default function Contratacoes() {
   const filtrados = useMemo(() => {
     const q = normalizarTexto(busca);
     return lista.filter((item) => {
+      if (filtroFluxo !== 'todos' && categoriaProcesso(item.tipo_contratacao) !== filtroFluxo) {
+        return false;
+      }
       const av = avaliarSemaforoHomologacao(item);
       if (filtroSemaforo !== 'todos' && av.nivel !== filtroSemaforo) return false;
       if (!q) return true;
       return normalizarTexto([item.candidato_nome, item.cpf, item.empresa_nome, item.cargo].join(' ')).includes(q);
     });
-  }, [lista, busca, filtroSemaforo]);
+  }, [lista, busca, filtroSemaforo, filtroFluxo]);
 
   const resumo = useMemo(() => {
     let aptos = 0;
@@ -369,6 +438,7 @@ export default function Contratacoes() {
     let criticos = 0;
     for (const item of lista) {
       const av = avaliarSemaforoHomologacao(item);
+      if (av.nivel === 'cancelado') continue;
       if (av.nivel === 'verde' || av.nivel === 'concluido') aptos += 1;
       else if (av.nivel === 'vermelho') criticos += 1;
       else pendentes += 1;
@@ -730,6 +800,15 @@ export default function Contratacoes() {
             />
           </div>
           <select
+            value={filtroFluxo}
+            onChange={(e) => setFiltroFluxo(e.target.value)}
+            className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
+          >
+            <option value="todos">Todos os fluxos</option>
+            <option value="homologacao">Homologação / Desligamento</option>
+            <option value="admissao">Admissão</option>
+          </select>
+          <select
             value={filtroSemaforo}
             onChange={(e) => setFiltroSemaforo(e.target.value)}
             className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
@@ -739,6 +818,7 @@ export default function Contratacoes() {
             <option value="amarelo">Faltando documentos</option>
             <option value="verde">Aptos para homologação</option>
             <option value="concluido">Já homologados</option>
+            <option value="cancelado">Cancelados</option>
           </select>
         </div>
 
@@ -764,7 +844,9 @@ export default function Contratacoes() {
                 {filtrados.map((item) => {
                   const av = avaliarSemaforoHomologacao(item);
                   const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao);
+                  const isHom = ehHomologacao(item.tipo_contratacao);
                   const feita = item.status === 'homologado';
+                  const cancelado = item.status === 'cancelado';
                   const aberto = expandidoId === item.id;
 
                   return (
@@ -820,32 +902,38 @@ export default function Contratacoes() {
                         </td>
 
                         <td className="px-4 py-3 align-top">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              atualizarItem(item, {
-                                status: feita ? (conf.conforme ? 'pronto' : 'pendente') : 'homologado',
-                              })
-                            }
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
-                              feita
-                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                            }`}
-                            title="Clique para alternar se a homologação já foi feita"
-                          >
-                            {feita ? (
-                              <>
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                Sim — Feita
-                              </>
-                            ) : (
-                              <>
-                                <AlertTriangle className="h-3.5 w-3.5" />
-                                Não — Pendente
-                              </>
-                            )}
-                          </button>
+                          {cancelado ? (
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-500">
+                              Cancelado
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                atualizarItem(item, {
+                                  status: feita ? (conf.conforme ? 'apto' : 'pendente') : 'homologado',
+                                })
+                              }
+                              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                                feita
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                  : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                              }`}
+                              title="Clique para alternar se a homologação já foi feita"
+                            >
+                              {feita ? (
+                                <>
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  Sim — Feita
+                                </>
+                              ) : (
+                                <>
+                                  <AlertTriangle className="h-3.5 w-3.5" />
+                                  Não — Pendente
+                                </>
+                              )}
+                            </button>
+                          )}
                         </td>
 
                         <td className="px-4 py-3 align-top max-w-xs">
@@ -916,7 +1004,9 @@ export default function Contratacoes() {
                               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-slate-50 px-4 py-2.5">
                                 <div className="flex items-center gap-2 text-xs font-semibold text-ink">
                                   <Scale className="h-4 w-4 text-brand-600" />
-                                  Conferência Legal ({item.tipo_contratacao}): Exigido na Lei × Recebido da Empresa
+                                  {isHom
+                                    ? `Conferência Kit Rescisório / Homologação (${item.tipo_contratacao})`
+                                    : `Conferência Legal de Admissão (${item.tipo_contratacao}): Exigido na Lei × Recebido`}
                                 </div>
                                 <span className="text-xs text-slate-500">
                                   {conf.totalRecebidos} de {conf.totalObrigatorios} entregues ({conf.percentualConformidade}%)
@@ -960,7 +1050,8 @@ export default function Contratacoes() {
                                             </span>
                                           ) : doc.statusConferencia === 'bloqueio' ? (
                                             <span className="inline-flex items-center gap-1 font-semibold text-rose-700">
-                                              <ShieldAlert className="h-3.5 w-3.5" /> Bloqueia início
+                                              <ShieldAlert className="h-3.5 w-3.5" />{' '}
+                                              {isHom ? 'Bloqueia homologação' : 'Bloqueia início'}
                                             </span>
                                           ) : (
                                             <span className="inline-flex items-center gap-1 font-medium text-amber-700">
@@ -1065,15 +1156,30 @@ export default function Contratacoes() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Tipo de contratação</label>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Tipo de processo</label>
                 <select
                   value={novoForm.tipo_contratacao}
-                  onChange={(e) => setNovoForm((p) => ({ ...p, tipo_contratacao: e.target.value }))}
+                  onChange={(e) => {
+                    const novoTipo = e.target.value;
+                    const permitidos = new Set(documentosObrigatorios(novoTipo).map((d) => d.id));
+                    setNovoForm((p) => ({
+                      ...p,
+                      tipo_contratacao: novoTipo,
+                      documentos_entregues: p.documentos_entregues.filter((id) => permitidos.has(id)),
+                    }));
+                  }}
                   className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm"
                 >
-                  {TIPOS_CONTRATACAO.map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
+                  <optgroup label="Homologação / Desligamento">
+                    {TIPOS_HOMOLOGACAO.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Admissão / Contratação">
+                    {TIPOS_ADMISSAO.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </optgroup>
                 </select>
               </div>
               <div>
@@ -1106,7 +1212,7 @@ export default function Contratacoes() {
               <div className="sm:col-span-2">
                 <p className="mb-1.5 text-xs font-medium text-slate-600">Documentos já entregues (opcional)</p>
                 <div className="flex flex-wrap gap-1.5">
-                  {DOCUMENTOS_CHECKLIST.map((d) => {
+                  {documentosObrigatorios(novoForm.tipo_contratacao).map((d) => {
                     const marcado = novoForm.documentos_entregues.includes(d.id);
                     return (
                       <button
@@ -1250,34 +1356,76 @@ export default function Contratacoes() {
                 </ul>
               </div>
 
-              <div className="overflow-x-auto rounded-lg border border-line">
-                <table className="w-full text-left">
-                  <thead className="border-b border-line-soft bg-slate-50 text-[11px] uppercase text-slate-500">
-                    <tr>
-                      <th className="px-3 py-2 font-semibold">Documento</th>
-                      <th className="px-3 py-2 font-semibold">Base Legal</th>
-                      <th className="px-3 py-2 font-semibold">Prazo</th>
-                      <th className="px-3 py-2 font-semibold">Regimes</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line-soft">
-                    {DOCUMENTOS_CHECKLIST.map((d) => (
-                      <tr key={d.id}>
-                        <td className="px-3 py-2 font-medium text-ink">
-                          {d.label}
-                          {d.bloqueiaInicio && (
-                            <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
-                              Bloqueia início
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-slate-600">{d.baseLegal}</td>
-                        <td className="px-3 py-2 text-slate-500">{d.prazoLegal}</td>
-                        <td className="px-3 py-2 text-slate-500">{d.tipos.join(', ')}</td>
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                  1. Kit Rescisório &amp; Homologação (Tarhget / CLT Art. 477 / NR-7 / Lei 7.998)
+                </h4>
+                <div className="overflow-x-auto rounded-lg border border-line">
+                  <table className="w-full text-left">
+                    <thead className="border-b border-line-soft bg-slate-50 text-[11px] uppercase text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2 font-semibold">Documento</th>
+                        <th className="px-3 py-2 font-semibold">Base Legal</th>
+                        <th className="px-3 py-2 font-semibold">Prazo</th>
+                        <th className="px-3 py-2 font-semibold">Modalidades</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-line-soft">
+                      {DOCUMENTOS_HOMOLOGACAO_CHECKLIST.map((d) => (
+                        <tr key={d.id}>
+                          <td className="px-3 py-2 font-medium text-ink">
+                            {d.label}
+                            {d.bloqueiaInicio && (
+                              <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                                Bloqueia homologação
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">{d.baseLegal}</td>
+                          <td className="px-3 py-2 text-slate-500">{d.prazoLegal}</td>
+                          <td className="px-3 py-2 text-slate-500">
+                            {d.tipos.map((t) => t.replace(/^Homologação \((.*)\)$/, '$1')).join(', ')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                  2. Admissão / Contratação (CLT / eSocial / Lei 6.019)
+                </h4>
+                <div className="overflow-x-auto rounded-lg border border-line">
+                  <table className="w-full text-left">
+                    <thead className="border-b border-line-soft bg-slate-50 text-[11px] uppercase text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2 font-semibold">Documento</th>
+                        <th className="px-3 py-2 font-semibold">Base Legal</th>
+                        <th className="px-3 py-2 font-semibold">Prazo</th>
+                        <th className="px-3 py-2 font-semibold">Regimes</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line-soft">
+                      {DOCUMENTOS_ADMISSAO_CHECKLIST.map((d) => (
+                        <tr key={d.id}>
+                          <td className="px-3 py-2 font-medium text-ink">
+                            {d.label}
+                            {d.bloqueiaInicio && (
+                              <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                                Bloqueia início
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">{d.baseLegal}</td>
+                          <td className="px-3 py-2 text-slate-500">{d.prazoLegal}</td>
+                          <td className="px-3 py-2 text-slate-500">{d.tipos.join(', ')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-3.5 text-rose-900">

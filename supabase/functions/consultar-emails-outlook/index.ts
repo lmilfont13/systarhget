@@ -1,11 +1,35 @@
-// Consulta e-mails via IMAP (Hostinger / Outlook Windows)
-// ou analisa texto de e-mail colado, extraindo candidatos, datas de homologação
-// e documentos entregues usando IA (Anthropic).
+// Consulta e-mails via IMAP (Hostinger / Outlook Windows) varrendo INBOX e Sent,
+// agrupa threads por assunto normalizado e extrai candidatos/colaboradores, datas de
+// homologação, status e documentos entregues usando IA (Anthropic).
 import { CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
-import { buscarEmailsImap } from './imap.ts';
+import { buscarEmailsImap, type MensagemImap } from './imap.ts';
 
 const MODELO_IA = 'claude-sonnet-5-5';
-const CODIGOS_DOCS = [
+
+const TIPOS_HOMOLOGACAO = [
+  'Homologação (PD)',
+  'Homologação (DSJC)',
+  'Homologação (APT)',
+  'Homologação (TC)',
+];
+const TIPOS_ADMISSAO = ['CLT', 'Temporário', 'Intermitente', 'Autônomo'];
+const TIPOS_VALIDOS = [...TIPOS_HOMOLOGACAO, ...TIPOS_ADMISSAO];
+const STATUS_VALIDOS = ['pendente', 'apto', 'homologado', 'cancelado'];
+
+const CODIGOS_DOCS_HOMOLOGACAO = [
+  'termo_desligamento',
+  'agendamento_homologacao',
+  'termo_convenio',
+  'aso_dm',
+  'devolucao_ativos',
+  'entrevista_desligamento',
+  'folha_ponto',
+  'espelho_saldo',
+  'trct',
+  'sd',
+];
+
+const CODIGOS_DOCS_ADMISSAO = [
   'rg',
   'cpf',
   'titulo_eleitor',
@@ -21,16 +45,77 @@ const CODIGOS_DOCS = [
   'escolaridade',
 ];
 
-const PROMPT_SISTEMA = `Você lê e-mails de RH, operações e agências sobre contratação de candidatos/promotores, admissão, homologação, desligamento/PD (Pedido de Demissão/Desligamento) e envio de documentos.
-Extraia cada candidato/colaborador citado no e-mail. Responda SOMENTE com JSON válido no formato:
-{"candidatos":[{"candidato_nome":"","cpf":"","telefone":"","empresa_nome":"","cargo":"PROMOTOR","tipo_contratacao":"CLT","data_admissao":"","data_limite_docs":"","data_homologacao":"","documentos_entregues":[],"observacoes":""}]}
+const CODIGOS_DOCS = [...CODIGOS_DOCS_HOMOLOGACAO, ...CODIGOS_DOCS_ADMISSAO];
 
-Regras:
-- Datas sempre no formato YYYY-MM-DD (ou "" se não informada). Se o assunto tiver data tipo "14-12-26 PD ...", considere como data de homologação/PD se aplicável.
-- "tipo_contratacao": use um de "CLT", "Temporário", "Intermitente" ou "Autônomo" (padrão "CLT").
-- "documentos_entregues": inclua APENAS códigos desta lista que o e-mail ou lista de anexos comprove que foram enviados/entregues: ${CODIGOS_DOCS.join(', ')}.
-- Em "observacoes", resuma em 1 frase se é Contratação/Admissão ou Homologação/PD e o projeto (ex: "PD / Homologação - Projeto M. Dias Branco (Blitz)").
-- Se não houver nenhum candidato/colaborador no texto, devolva {"candidatos":[]}.`;
+const PROMPT_SISTEMA = `Você é um analista sênior de RH e Homologação da Tarhget Log Consultoria e Serviços LTDA (Fortaleza/CE).
+Você recebe uma thread cronológica de e-mails (com mensagens [RECEBIDO] da GPS/POP/Seven/Evertrade/DP/BKO e [ENVIADO PELA TARHGET]), incluindo a lista real de nomes de arquivos anexados em cada e-mail, OU um texto de e-mail colado.
+
+Extraia cada colaborador/candidato citado e responda SOMENTE com JSON válido no formato:
+{"candidatos":[{"candidato_nome":"","cpf":"","telefone":"","empresa_nome":"","cargo":"PROMOTOR","tipo_contratacao":"Homologação (PD)","data_admissao":"","data_limite_docs":"","data_homologacao":"","documentos_entregues":[],"status":"pendente","observacoes":""}]}
+
+### 1. CLASSIFICAÇÃO OBRIGATÓRIA DE "tipo_contratacao"
+Use EXATAMENTE um dos valores abaixo:
+- **Homologação / Desligamento** (quando citar PD, Pedido de Demissão, DSJC, Demissão Sem Justa Causa, API, Aviso Prévio Indenizado, APT, Aviso Prévio Trabalhado, TC, Término de Contrato, DM, Demissão, Desligamento, Rescisão, KIT RESCISÓRIO, TRCT):
+  - "Homologação (PD)" — Pedido de Demissão
+  - "Homologação (DSJC)" — Demissão Sem Justa Causa / Aviso Prévio Indenizado
+  - "Homologação (APT)" — Aviso Prévio Trabalhado / encerramento APT
+  - "Homologação (TC)" — Término de Contrato Determinado / Temporário / Ferista
+- **Admissão / Contratação** (quando citar NOVOS ADMITIDOS, contratação, candidato aprovado, admissão):
+  - "CLT", "Temporário", "Intermitente" ou "Autônomo"
+
+### 2. CÓDIGOS VÁLIDOS DE "documentos_entregues"
+Inclua APENAS códigos que estejam COMPROVADOS pelo corpo da thread ou pelos nomes dos anexos.
+
+**Para Homologação / Desligamento** (use apenas estes 10 códigos):
+- "termo_desligamento" — Carta de PD, Aviso Prévio Trabalhado/Indenizado, Comunicado de Término de Contrato (TC) ou anexo como "PD_...", "TEMP TERMOS", "TCDETERMINADO".
+- "agendamento_homologacao" — Protocolo/Agenda de Homologação (ex: "Agenda de Homologação.docx", "Agendamento Homologação.docx", ou listado em "✔️ Documentos anexo").
+- "termo_convenio" — Termo de exclusão Hapvida/SulAmérica assinado/enviado, OU quando o e-mail confirmar explicitamente que o colaborador "não possui convênio" / "não possui convênios".
+- "aso_dm" — Exame Demissional (ASO DM) REALIZADO/anexado ou confirmado em "✔️ Documentos anexo". ATENÇÃO: mero *encaminhamento/guia* para clínica NÃO comprova exame realizado (não marque aso_dm se ainda só foi enviado o encaminhamento e não há confirmação de realização!).
+- "devolucao_ativos" — Termo de Devolução de Ativos (uniformes, EPIs, bota, crachá, celular/IMEI/chip) anexado ou listado em "✔️ Documentos anexo".
+- "entrevista_desligamento" — Entrevista de desligamento realizada/preenchida (link forms.office.com/r/wLHYQHEKjn marcado como "Realizado" ou "preenchido").
+- "folha_ponto" — Folha de ponto extraída/enviada pelo DP Ponto (anexo PDF com nome do colaborador e período) ou listada em "✔️ Documentos anexo".
+- "espelho_saldo" — Planilha/espelho de saldo enviada pelo Financeiro BKO (anexo .xlsx de saldo) OU confirmação explícita de "não há saldo a ser considerado" / "sem saldo", ou listado em "✔️ Documentos anexo".
+- "trct" — TRCT anexado (ex: "*_TRCT.pdf", "Documentos_Rescisorios_*.pdf", "*_trct.pdf") ou listado em "✔️ Documentos anexo".
+- "sd" — Guia de Seguro-Desemprego anexada (ex: "*_Seguro_Desemprego.pdf") ou listada em "✔️ Documentos anexo". (NÃO se aplica a PD nem TC.)
+
+**Para Admissão / Contratação** (use apenas estes 13 códigos):
+${CODIGOS_DOCS_ADMISSAO.join(', ')}
+
+### 3. REGRAS DE LEITURA DE THREADS E "status"
+- Leia a thread em ordem cronológica. O **último e-mail [ENVIADO PELA TARHGET]** que contenha "✔️ Documentos anexo" / "❌ Documentos Pendentes" é a fonte MAIS ATUALIZADA do estado documental (mas mantenha documentos que comprovadamente chegaram em e-mails posteriores da GPS/DP/BKO!).
+- Datas sempre em "YYYY-MM-DD" (ou "" se não informada). Nunca confunda data de admissão com data de homologação ("DT HOM", "agendada para DD/MM/AAAA", "homologação será em...").
+- Em "status", use EXATAMENTE um de:
+  - "cancelado" — se a thread confirmar cancelamento do desligamento/processo.
+  - "homologado" — se a thread confirmar que a homologação foi realizada/concluída (ex: "homologação realizada hoje", ou kit final assinado com pendências = 0).
+  - "apto" — se todos os documentos aplicáveis já constarem como recebidos/conferidos, aguardando apenas data/assinatura final.
+  - "pendente" — caso contrário (padrão).
+- Em e-mails consolidados ("KIT RESCISÓRIO", "KITS RESCISORIOS", "DOCUMENTOS RESCISÓRIOS"), extraia TODOS os colaboradores da tabela/anexos (mesmo que o nome não esteja no assunto), marcando "trct" e/ou "sd" conforme os anexos correspondentes ao CPF/nome de cada um.
+- Em "observacoes", escreva um resumo objetivo em 1–2 frases: cliente/projeto, cidade (se remota via Teams ou presencial na Tarhget), data de desligamento, pendências críticas (ex: falta espelho de saldo, ASO DM só encaminhado, ressalva de KM, falta código de logística reversa).
+- Não inclua nomes de remetentes, assinaturas, supervisores ou analistas de RH como candidatos. Se não houver nenhum candidato/colaborador, devolva {"candidatos":[]}.`;
+
+interface CandidatoExtraido {
+  candidato_nome: string;
+  cpf: string;
+  telefone: string;
+  empresa_nome: string;
+  cargo: string;
+  tipo_contratacao: string;
+  data_admissao: string;
+  data_limite_docs: string;
+  data_homologacao: string;
+  documentos_entregues: string[];
+  status: string;
+  observacoes: string;
+  email_message_id?: string;
+  email_origem?: string;
+}
+
+const RANK_STATUS: Record<string, number> = {
+  pendente: 1,
+  apto: 2,
+  homologado: 3,
+  cancelado: 4,
+};
 
 function limparHtml(html: string): string {
   return html
@@ -42,7 +127,153 @@ function limparHtml(html: string): string {
     .trim();
 }
 
-async function extrairComIA(texto: string, apiKey: string) {
+function normalizarTexto(s: string): string {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function soDigitos(s: string): string {
+  return String(s || '').replace(/\D/g, '');
+}
+
+function ehHomologacaoTipo(tipo: string): boolean {
+  return TIPOS_HOMOLOGACAO.includes(tipo) || /^homologa/i.test(tipo);
+}
+
+function normalizarAssuntoThread(assunto: string): string {
+  let s = String(assunto || '').trim();
+  // Remove prefixos repetidos de resposta/encaminhamento/urgência
+  for (let i = 0; i < 6; i += 1) {
+    s = s.replace(/^\s*(re|res|enc|fw|fwd|urgente)\s*[:!\-]+\s*/i, '');
+  }
+  return normalizarTexto(s).replace(/[:\-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'sem-assunto';
+}
+
+function cortarCitacaoEmail(corpo: string): string {
+  // Corta thread citada após primeiro separador "De:" ou linha de underscores para economizar tokens e evitar duplicidade
+  const partes = corpo.split(/\r?\n_{5,}\r?\n|\r?\nDe:\s|\r?\nEnviad[ao]\s+em:\s/i);
+  return (partes[0] || corpo).trim();
+}
+
+function agruparEmThreads(mensagens: MensagemImap[]): {
+  chave: string;
+  assunto: string;
+  idReferencia: string;
+  remetenteResumo: string;
+  texto: string;
+}[] {
+  const mapa = new Map<string, MensagemImap[]>();
+  for (const m of mensagens) {
+    const chave = normalizarAssuntoThread(m.subject);
+    const lista = mapa.get(chave) || [];
+    lista.push(m);
+    mapa.set(chave, lista);
+  }
+
+  const threads: {
+    chave: string;
+    assunto: string;
+    idReferencia: string;
+    remetenteResumo: string;
+    texto: string;
+    ultimaData: number;
+  }[] = [];
+
+  for (const [chave, msgs] of mapa.entries()) {
+    const ordenadas = [...msgs].sort((a, b) => {
+      const ta = Date.parse(a.date) || 0;
+      const tb = Date.parse(b.date) || 0;
+      return ta - tb;
+    });
+
+    const ultima = ordenadas[ordenadas.length - 1];
+    const blocos = ordenadas.map((m) => {
+      const marcador = m.pasta === 'SENT' ? '[ENVIADO PELA TARHGET]' : '[RECEBIDO]';
+      const corpoLimpo = cortarCitacaoEmail(limparHtml(m.body)).slice(0, 2200);
+      const anexosStr = m.attachments.length > 0 ? `Anexos: [${m.attachments.join(', ')}]` : 'Anexos: []';
+      return [
+        `${marcador} Data: ${m.date}`,
+        `De: ${m.from}${m.to ? ` | Para: ${m.to}` : ''}`,
+        `Assunto: ${m.subject}`,
+        anexosStr,
+        `Corpo:\n${corpoLimpo}`,
+      ].join('\n');
+    });
+
+    const textoConsolidado = `THREAD: ${ultima.subject}\n${'='.repeat(50)}\n${blocos.join('\n\n---\n\n')}`;
+    threads.push({
+      chave,
+      assunto: ultima.subject || 'Sem assunto',
+      idReferencia: `thread-${chave.slice(0, 48)}-${ultima.id}`,
+      remetenteResumo: `${ultima.subject} (${ordenadas.length} msg)`,
+      texto: textoConsolidado.slice(0, 11500),
+      ultimaData: Date.parse(ultima.date) || 0,
+    });
+  }
+
+  return threads.sort((a, b) => b.ultimaData - a.ultimaData);
+}
+
+function consolidarCandidatos(lista: CandidatoExtraido[]): CandidatoExtraido[] {
+  const mapa = new Map<string, CandidatoExtraido>();
+
+  for (const cand of lista) {
+    const cat = ehHomologacaoTipo(cand.tipo_contratacao) ? 'hom' : 'adm';
+    const cpfDig = soDigitos(cand.cpf);
+    const chave = cpfDig.length === 11
+      ? `${cat}-cpf-${cpfDig}`
+      : `${cat}-nome-${normalizarTexto(cand.candidato_nome)}`;
+
+    const existente = mapa.get(chave);
+    if (!existente) {
+      mapa.set(chave, {
+        ...cand,
+        documentos_entregues: [...new Set(cand.documentos_entregues)],
+      });
+      continue;
+    }
+
+    const docsUnidos = [...new Set([...existente.documentos_entregues, ...cand.documentos_entregues])];
+    const statusFinal =
+      (RANK_STATUS[cand.status] || 1) >= (RANK_STATUS[existente.status] || 1)
+        ? cand.status
+        : existente.status;
+
+    const obsPartes = [existente.observacoes, cand.observacoes]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    const obsUnicas = [...new Set(obsPartes)];
+
+    mapa.set(chave, {
+      ...existente,
+      candidato_nome:
+        cand.candidato_nome.length > existente.candidato_nome.length
+          ? cand.candidato_nome
+          : existente.candidato_nome,
+      cpf: soDigitos(existente.cpf).length === 11 ? existente.cpf : (cand.cpf || existente.cpf),
+      telefone: existente.telefone || cand.telefone,
+      empresa_nome: existente.empresa_nome || cand.empresa_nome,
+      cargo: existente.cargo && existente.cargo !== 'PROMOTOR' ? existente.cargo : (cand.cargo || existente.cargo),
+      tipo_contratacao: existente.tipo_contratacao || cand.tipo_contratacao,
+      data_admissao: existente.data_admissao || cand.data_admissao,
+      data_limite_docs: existente.data_limite_docs || cand.data_limite_docs,
+      data_homologacao: cand.data_homologacao || existente.data_homologacao,
+      documentos_entregues: docsUnidos,
+      status: statusFinal,
+      observacoes: obsUnicas.join(' | ').slice(0, 600),
+      email_message_id: existente.email_message_id || cand.email_message_id,
+      email_origem: existente.email_origem || cand.email_origem,
+    });
+  }
+
+  return [...mapa.values()];
+}
+
+async function extrairComIA(texto: string, apiKey: string): Promise<CandidatoExtraido[]> {
   const resp = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -52,7 +283,7 @@ async function extrairComIA(texto: string, apiKey: string) {
     },
     body: JSON.stringify({
       model: MODELO_IA,
-      max_tokens: 1800,
+      max_tokens: 2400,
       system: PROMPT_SISTEMA,
       messages: [{ role: 'user', content: texto.slice(0, 12000) }],
     }),
@@ -71,23 +302,30 @@ async function extrairComIA(texto: string, apiKey: string) {
   const lista = Array.isArray(parsed?.candidatos) ? parsed.candidatos : [];
   return lista
     .filter((c: Record<string, unknown>) => String(c?.candidato_nome || '').trim().length >= 2)
-    .map((c: Record<string, unknown>) => ({
-      candidato_nome: String(c.candidato_nome || '').trim(),
-      cpf: String(c.cpf || '').trim(),
-      telefone: String(c.telefone || '').trim(),
-      empresa_nome: String(c.empresa_nome || '').trim(),
-      cargo: String(c.cargo || 'PROMOTOR').trim() || 'PROMOTOR',
-      tipo_contratacao: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'].includes(String(c.tipo_contratacao))
-        ? String(c.tipo_contratacao)
-        : 'CLT',
-      data_admissao: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_admissao || '')) ? String(c.data_admissao) : '',
-      data_limite_docs: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_limite_docs || '')) ? String(c.data_limite_docs) : '',
-      data_homologacao: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_homologacao || '')) ? String(c.data_homologacao) : '',
-      documentos_entregues: Array.isArray(c.documentos_entregues)
-        ? c.documentos_entregues.filter((d) => CODIGOS_DOCS.includes(String(d)))
-        : [],
-      observacoes: String(c.observacoes || '').trim(),
-    }));
+    .map((c: Record<string, unknown>) => {
+      const tipoBruto = String(c.tipo_contratacao || '').trim();
+      const tipo = TIPOS_VALIDOS.includes(tipoBruto) ? tipoBruto : 'Homologação (PD)';
+      const statusBruto = String(c.status || '').trim().toLowerCase();
+      const status = STATUS_VALIDOS.includes(statusBruto) ? statusBruto : 'pendente';
+      const codigosPermitidos = ehHomologacaoTipo(tipo) ? CODIGOS_DOCS_HOMOLOGACAO : CODIGOS_DOCS_ADMISSAO;
+
+      return {
+        candidato_nome: String(c.candidato_nome || '').trim(),
+        cpf: String(c.cpf || '').trim(),
+        telefone: String(c.telefone || '').trim(),
+        empresa_nome: String(c.empresa_nome || '').trim(),
+        cargo: String(c.cargo || 'PROMOTOR').trim() || 'PROMOTOR',
+        tipo_contratacao: tipo,
+        data_admissao: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_admissao || '')) ? String(c.data_admissao) : '',
+        data_limite_docs: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_limite_docs || '')) ? String(c.data_limite_docs) : '',
+        data_homologacao: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data_homologacao || '')) ? String(c.data_homologacao) : '',
+        documentos_entregues: Array.isArray(c.documentos_entregues)
+          ? [...new Set(c.documentos_entregues.map(String).filter((d) => codigosPermitidos.includes(d) && CODIGOS_DOCS.includes(d)))]
+          : [],
+        status,
+        observacoes: String(c.observacoes || '').trim(),
+      };
+    });
 }
 
 Deno.serve(async (req) => {
@@ -118,7 +356,8 @@ Deno.serve(async (req) => {
       return resposta({ erro: 'Cole o conteúdo do e-mail com pelo menos 10 caracteres.' }, 400);
     }
     try {
-      const candidatos = await extrairComIA(texto, anthropicKey);
+      const extraidos = await extrairComIA(texto, anthropicKey);
+      const candidatos = consolidarCandidatos(extraidos);
       return resposta({ candidatos, total_emails: 1 });
     } catch (e) {
       console.error('consultar-emails-outlook analisar_texto:', e);
@@ -146,7 +385,6 @@ Deno.serve(async (req) => {
   const dataInicial = String(body.data_inicial || '').trim();
   const dataFinal = String(body.data_final || '').trim();
   const usarStream = body.stream === true;
-  const palavrasChave = /(contrata|admiss|homolog|document|promotor|aso|ctps|candidato|\bpd\b|projeto|deslig|rescis|demiss|exame|ficha|blitz)/i;
 
   if (!usarStream) {
     try {
@@ -158,37 +396,35 @@ Deno.serve(async (req) => {
         dataInicial,
         dataFinal,
         dias,
-        limite: 25,
+        limite: 35,
       });
 
-      const relevantes = mensagens.filter((m) => palavrasChave.test(m.subject) || palavrasChave.test(m.body));
+      const threads = agruparEmThreads(mensagens).slice(0, 18);
+      const bruto: CandidatoExtraido[] = [];
 
-      const encontrados: Record<string, unknown>[] = [];
-      for (const m of relevantes.slice(0, 12)) {
-        const textoMsg = [
-          `Assunto: ${m.subject}`,
-          `De: ${m.from}`,
-          `Data: ${m.date}`,
-          `Corpo: ${limparHtml(m.body)}`,
-        ].join('\n');
-
-        const extraidos = await extrairComIA(textoMsg, anthropicKey);
+      for (const th of threads) {
+        const extraidos = await extrairComIA(th.texto, anthropicKey);
         for (const c of extraidos) {
-          encontrados.push({
+          bruto.push({
             ...c,
-            email_message_id: `imap-${m.id}`,
-            email_origem: `${m.subject} (${m.from})`,
+            email_message_id: th.idReferencia,
+            email_origem: th.remetenteResumo,
           });
         }
       }
 
+      const consolidados = consolidarCandidatos(bruto);
       return resposta({
-        candidatos: encontrados,
-        total_emails: relevantes.length,
+        candidatos: consolidados,
+        total_emails: mensagens.length,
+        total_threads: threads.length,
       });
     } catch (e) {
       console.error('consultar-emails-outlook imap:', e);
-      return resposta({ erro: `Não consegui ler os e-mails via IMAP (${imapHost}): ${e instanceof Error ? e.message : 'erro desconhecido'}` }, 502);
+      return resposta(
+        { erro: `Não consegui ler os e-mails via IMAP (${imapHost}): ${e instanceof Error ? e.message : 'erro desconhecido'}` },
+        502,
+      );
     }
   }
 
@@ -206,6 +442,7 @@ Deno.serve(async (req) => {
 
       try {
         let totalPeriodo = 0;
+        let totalRelevantes = 0;
         const mensagens = await buscarEmailsImap({
           host: imapHost,
           port: imapPort,
@@ -214,96 +451,93 @@ Deno.serve(async (req) => {
           dataInicial,
           dataFinal,
           dias,
-          limite: 25,
+          limite: 35,
           onProgress: (info) => {
             if (info.totalPeriodo !== undefined) totalPeriodo = info.totalPeriodo;
+            if (info.relevantes !== undefined) totalRelevantes = info.relevantes;
             if (info.etapa === 'conectando') {
               enviar({
                 etapa: 'conectando',
                 progresso: 10,
                 titulo: 'Conectando ao servidor de e-mail',
-                detalhe: `Autenticando em ${imapUser} via IMAP seguro...`,
+                detalhe: `Autenticando em ${imapUser} (INBOX + Enviados)...`,
               });
             } else if (info.etapa === 'buscando_periodo') {
               enviar({
                 etapa: 'buscando_periodo',
                 progresso: 22,
-                titulo: 'Varrendo caixa de entrada',
-                detalhe: 'Pesquisando e-mails dentro do período selecionado...',
+                titulo: 'Varrendo INBOX e Enviados',
+                detalhe: 'Filtrando cabeçalhos do período (PD, TC, APT, DSJC, Kits Rescisórios e Admissões)...',
               });
             } else if (info.etapa === 'baixando') {
               const frac = info.totalLote ? (info.baixados || 0) / info.totalLote : 1;
               enviar({
                 etapa: 'baixando',
-                progresso: Math.min(48, 25 + Math.round(frac * 23)),
-                titulo: 'Lendo cabeçalhos e mensagens',
-                detalhe: `${info.totalPeriodo || 0} e-mail(s) no período. Carregando ${info.baixados || 0} de ${info.totalLote || 0}...`,
+                progresso: Math.min(50, 25 + Math.round(frac * 25)),
+                titulo: 'Baixando mensagens e lista de anexos',
+                detalhe: `${info.totalPeriodo || 0} no período • ${info.relevantes || 0} relevante(s). Lendo ${info.baixados || 0} de ${info.totalLote || 0}...`,
                 totalPeriodo: info.totalPeriodo || 0,
+                relevantes: info.relevantes || 0,
               });
             }
           },
         });
 
-        const relevantes = mensagens.filter((m) => palavrasChave.test(m.subject) || palavrasChave.test(m.body));
-        const lote = relevantes.slice(0, 12);
+        const threads = agruparEmThreads(mensagens).slice(0, 18);
 
         enviar({
           etapa: 'filtrando',
-          progresso: 52,
-          titulo: 'Filtro de RH e Homologação concluído',
-          detalhe: `${relevantes.length} e-mail(s) relevante(s) encontrado(s) de ${totalPeriodo || mensagens.length} no período.`,
+          progresso: 54,
+          titulo: 'Threads consolidadas (INBOX + Enviados)',
+          detalhe: `${threads.length} conversa(s) agrupada(s) a partir de ${mensagens.length} e-mail(s) com anexos.`,
           totalPeriodo: totalPeriodo || mensagens.length,
-          relevantes: relevantes.length,
-          totalAnalisar: lote.length,
+          relevantes: totalRelevantes || mensagens.length,
+          totalAnalisar: threads.length,
           analisados: 0,
           candidatosEncontrados: 0,
         });
 
-        const encontrados: Record<string, unknown>[] = [];
-        for (let i = 0; i < lote.length; i += 1) {
-          const m = lote[i];
-          const progressoAtual = 55 + Math.round(((i + 0.3) / Math.max(1, lote.length)) * 38);
+        const encontradosBrutos: CandidatoExtraido[] = [];
+        for (let i = 0; i < threads.length; i += 1) {
+          const th = threads[i];
+          const progressoAtual = 56 + Math.round(((i + 0.3) / Math.max(1, threads.length)) * 37);
           enviar({
             etapa: 'analisando_ia',
-            progresso: Math.min(95, progressoAtual),
-            titulo: `Analisando e-mail ${i + 1} de ${lote.length} com IA`,
-            detalhe: m.subject || 'Sem assunto',
+            progresso: Math.min(94, progressoAtual),
+            titulo: `Analisando conversa ${i + 1} de ${threads.length} com IA`,
+            detalhe: th.assunto,
             totalPeriodo: totalPeriodo || mensagens.length,
-            relevantes: relevantes.length,
-            totalAnalisar: lote.length,
+            relevantes: totalRelevantes || mensagens.length,
+            totalAnalisar: threads.length,
             analisados: i,
-            candidatosEncontrados: encontrados.length,
+            candidatosEncontrados: encontradosBrutos.length,
           });
 
-          const textoMsg = [
-            `Assunto: ${m.subject}`,
-            `De: ${m.from}`,
-            `Data: ${m.date}`,
-            `Corpo: ${limparHtml(m.body)}`,
-          ].join('\n');
-
-          const extraidos = await extrairComIA(textoMsg, anthropicKey);
+          const extraidos = await extrairComIA(th.texto, anthropicKey);
           for (const c of extraidos) {
-            encontrados.push({
+            encontradosBrutos.push({
               ...c,
-              email_message_id: `imap-${m.id}`,
-              email_origem: `${m.subject} (${m.from})`,
+              email_message_id: th.idReferencia,
+              email_origem: th.remetenteResumo,
             });
           }
         }
+
+        const consolidados = consolidarCandidatos(encontradosBrutos);
 
         enviar({
           etapa: 'concluido',
           progresso: 100,
           titulo: 'Busca e conferência concluídas',
-          detalhe: `${encontrados.length} candidato(s) extraído(s) de ${lote.length} e-mail(s) analisado(s).`,
+          detalhe: `${consolidados.length} colaborador(es) consolidado(s) a partir de ${threads.length} conversa(s) (INBOX + Enviados).`,
           totalPeriodo: totalPeriodo || mensagens.length,
-          relevantes: relevantes.length,
-          totalAnalisar: lote.length,
-          analisados: lote.length,
-          candidatosEncontrados: encontrados.length,
-          candidatos: encontrados,
-          total_emails: relevantes.length,
+          relevantes: totalRelevantes || mensagens.length,
+          totalAnalisar: threads.length,
+          analisados: threads.length,
+          candidatosEncontrados: consolidados.length,
+          candidatos: consolidados,
+          total_emails: mensagens.length,
+          total_threads: threads.length,
         });
       } catch (e) {
         console.error('consultar-emails-outlook stream:', e);

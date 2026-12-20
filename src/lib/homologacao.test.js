@@ -5,6 +5,7 @@ import {
   cruzarComCadastro,
   documentosFaltantes,
   documentosObrigatorios,
+  ehHomologacao,
   gerarEmailCobrancaDocs,
   gerarMensagemCobrancaDocs,
 } from './homologacao';
@@ -27,13 +28,44 @@ describe('homologacao', () => {
     expect(faltam.map((d) => d.id)).toEqual(['comprovante_residencia', 'dados_bancarios', 'pis']);
   });
 
-  it('cruza candidato com cadastro funcionarios e aproveita RG/CPF/CTPS', () => {
-    const res = cruzarComCadastro({ candidato_nome: 'MARIA JOSE DA SILVA' }, funcionarios);
-    expect(res.funcionario?.id).toBe('f1');
-    expect(res.docsDoCadastro).toEqual(['cpf', 'rg', 'ctps']);
+  it('separa checklist de Homologação (PD sem SD = 9 itens, DSJC/APT com SD = 10 itens)', () => {
+    expect(ehHomologacao('Homologação (PD)')).toBe(true);
+    expect(ehHomologacao('CLT')).toBe(false);
+
+    const pd = documentosObrigatorios('Homologação (PD)');
+    expect(pd).toHaveLength(9);
+    expect(pd.map((d) => d.id)).not.toContain('sd');
+
+    const tc = documentosObrigatorios('Homologação (TC)');
+    expect(tc).toHaveLength(9);
+    expect(tc.map((d) => d.id)).not.toContain('sd');
+
+    const dsjc = documentosObrigatorios('Homologação (DSJC)');
+    expect(dsjc).toHaveLength(10);
+    expect(dsjc.map((d) => d.id)).toContain('sd');
+
+    const apt = documentosObrigatorios('Homologação (APT)');
+    expect(apt).toHaveLength(10);
+    expect(apt.map((d) => d.id)).toContain('sd');
   });
 
-  it('avalia semáforo como vermelho quando faltam docs e prazo <= 2 dias', () => {
+  it('cruza candidato com cadastro funcionarios e aproveita RG/CPF/CTPS apenas em admissão', () => {
+    const resAdm = cruzarComCadastro(
+      { candidato_nome: 'MARIA JOSE DA SILVA', tipo_contratacao: 'CLT' },
+      funcionarios,
+    );
+    expect(resAdm.funcionario?.id).toBe('f1');
+    expect(resAdm.docsDoCadastro).toEqual(['cpf', 'rg', 'ctps']);
+
+    const resHom = cruzarComCadastro(
+      { candidato_nome: 'MARIA JOSE DA SILVA', tipo_contratacao: 'Homologação (PD)' },
+      funcionarios,
+    );
+    expect(resHom.funcionario?.id).toBe('f1');
+    expect(resHom.docsDoCadastro).toEqual([]);
+  });
+
+  it('avalia semáforo como vermelho quando faltam docs e prazo <= 2 dias, e cancelado quando status cancelado', () => {
     const hoje = new Date(2026, 11, 20);
     const av = avaliarSemaforoHomologacao(
       {
@@ -45,9 +77,20 @@ describe('homologacao', () => {
     );
     expect(av.nivel).toBe('vermelho');
     expect(av.diasRestantes).toBe(1);
+
+    const avCancelado = avaliarSemaforoHomologacao(
+      {
+        tipo_contratacao: 'Homologação (TC)',
+        status: 'cancelado',
+        documentos_entregues: [],
+      },
+      hoje,
+    );
+    expect(avCancelado.nivel).toBe('cancelado');
+    expect(avCancelado.label).toBe('Cancelado');
   });
 
-  it('gera mensagem de cobrança listando apenas documentos faltantes', () => {
+  it('gera mensagem de cobrança listando apenas documentos faltantes (admissão)', () => {
     const msg = gerarMensagemCobrancaDocs({
       candidato_nome: 'Carlos',
       empresa_nome: 'WELLA',
@@ -60,26 +103,52 @@ describe('homologacao', () => {
     expect(msg).toContain('22/12/2026');
   });
 
-  it('gera modelo de e-mail completo para cobrança de documentos faltantes', () => {
+  it('gera modelo de e-mail e mensagem no padrão Tarhget para Homologação (✔️ / ❌)', () => {
     const email = gerarEmailCobrancaDocs({
       candidato_nome: 'Mirna Dierle',
       empresa_nome: 'M. Dias Branco',
-      tipo_contratacao: 'Autônomo',
-      documentos_entregues: ['rg', 'cpf'],
-      data_homologacao: '2026-12-22',
+      cpf: '062.390.293-19',
+      tipo_contratacao: 'Homologação (PD)',
+      documentos_entregues: ['termo_desligamento', 'folha_ponto', 'espelho_saldo'],
+      data_homologacao: '2026-12-24',
+      observacoes: 'Homologação remota via Teams.',
     });
+    expect(email.assunto).toContain('Homologação (PD)');
     expect(email.assunto).toContain('Mirna Dierle');
-    expect(email.assunto).toContain('22/12/2026');
-    expect(email.corpo).toContain('Comprovante de Residência');
-    expect(email.corpo).toContain('Tarhget Log');
+    expect(email.assunto).toContain('24/12/2026');
+    expect(email.corpo).toContain('✔️ Documentos já recebidos / conferidos:');
+    expect(email.corpo).toContain('❌ Documentos Pendentes de Entrega / Assinatura na Homologação:');
+    expect(email.corpo).toContain('TRCT (Termo de Rescisão do Contrato de Trabalho)');
+    expect(email.corpo).toContain('Art. 477, § 6º da CLT');
+    expect(email.corpo).toContain('Tarhget Log Consultoria e Serviços LTDA');
+
+    const msg = gerarMensagemCobrancaDocs({
+      candidato_nome: 'Mirna Dierle',
+      empresa_nome: 'M. Dias Branco',
+      tipo_contratacao: 'Homologação (PD)',
+      documentos_entregues: ['termo_desligamento'],
+      data_homologacao: '2026-12-24',
+    });
+    expect(msg).toContain('✔️ Documentos já recebidos / conferidos:');
+    expect(msg).toContain('❌ Documentos Pendentes de Entrega / Assinatura na Homologação:');
   });
 
-  it('confronta documentos recebidos com a exigência legal e destaca bloqueios de início', () => {
-    const conf = confrontarDocumentosLegais(['rg', 'cpf'], 'CLT');
-    expect(conf.totalRecebidos).toBe(2);
-    expect(conf.conforme).toBe(false);
-    expect(conf.bloqueiosAtivos.map((b) => b.id)).toContain('aso');
-    expect(conf.bloqueiosAtivos.map((b) => b.id)).toContain('ctps');
-    expect(conf.itens.find((i) => i.id === 'aso')?.baseLegal).toContain('NR-7');
+  it('confronta documentos recebidos com a exigência legal e destaca bloqueios de início/homologação', () => {
+    const confAdm = confrontarDocumentosLegais(['rg', 'cpf'], 'CLT');
+    expect(confAdm.categoria).toBe('admissao');
+    expect(confAdm.totalRecebidos).toBe(2);
+    expect(confAdm.conforme).toBe(false);
+    expect(confAdm.bloqueiosAtivos.map((b) => b.id)).toContain('aso');
+    expect(confAdm.bloqueiosAtivos.map((b) => b.id)).toContain('ctps');
+    expect(confAdm.itens.find((i) => i.id === 'aso')?.baseLegal).toContain('NR-7');
+
+    const confHom = confrontarDocumentosLegais(
+      ['termo_desligamento', 'folha_ponto'],
+      'Homologação (DSJC)',
+    );
+    expect(confHom.categoria).toBe('homologacao');
+    expect(confHom.totalObrigatorios).toBe(10);
+    expect(confHom.totalRecebidos).toBe(2);
+    expect(confHom.bloqueiosAtivos.map((b) => b.id)).toEqual(['aso_dm', 'trct', 'sd']);
   });
 });
