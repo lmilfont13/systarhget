@@ -273,6 +273,20 @@ describe('homologacao', () => {
 
     const comRemotos = gerarCobrancasPorSetor(base, { incluirRemotos: true });
     expect(comRemotos.find((s) => s.id === 'homologacao_trade')?.totalItens).toBe(2);
+
+    // Formatação vertical organizada + concordância singular (1 item) vs plural (2+ itens)
+    expect(dp?.assunto).toContain('Pendência de Homologação — DP Ponto | Antonio Romario');
+    expect(dp?.corpo).toContain('Para concluirmos a homologação abaixo');
+    expect(dp?.corpo).toContain('solicitamos o envio do documento pendente:');
+    expect(dp?.corpo).toContain('• Cliente: M. DIAS BRANCO');
+    expect(dp?.corpo).toContain('• Pendente:\n  - Folha de Ponto (Tratada, Fechada e Assinada)');
+    expect(dp?.corpo).not.toContain(' | Mat.: ');
+
+    const homPlural = comRemotos.find((s) => s.id === 'homologacao_trade');
+    expect(homPlural?.assunto).toContain('(2 colaboradores)');
+    expect(homPlural?.corpo).toContain('Para concluirmos as homologações abaixo');
+    expect(homPlural?.corpo).toContain('1. Antonio Romario');
+    expect(homPlural?.corpo).toContain('2. Thamires');
   });
 
   it('gera e-mail de entrega padrão Tarhget com tabela, ativos e ressalva', () => {

@@ -727,14 +727,20 @@ export function gerarEmailCobrancaDocs(item) {
   const dataLimite = item?.data_limite_docs ? formatarDataBr(item.data_limite_docs) : '';
 
   if (ehHomologacao(item?.tipo_contratacao)) {
+    const prazoClt = calcularPrazoClt10Dias(item);
+    const separador = '──────────────────────────────────';
     const assunto = `${item.tipo_contratacao} — ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''} | Tarhget Fortaleza`;
     const cabecalho = [
+      separador,
       `Cliente: ${item?.empresa_nome || 'Não informado'}`,
       `Colaborador: ${nome}`,
+      ...(item?.matricula ? [`Matrícula: ${item.matricula}`] : []),
       `CPF: ${item?.cpf || 'Não informado'}`,
       `Modalidade: ${item?.tipo_contratacao}`,
       `Data da Homologação: ${dataHomol || 'A agendar'}`,
+      ...(prazoClt?.dataLimiteClt ? [`Prazo legal CLT (10d): ${formatarDataBr(prazoClt.dataLimiteClt)}`] : []),
       ...(dataLimite ? [`Prazo limite para envio dos documentos: ${dataLimite}`] : []),
+      separador,
     ].join('\n');
 
     const listaRecebidos = recebidos.length
@@ -762,7 +768,8 @@ export function gerarEmailCobrancaDocs(item) {
       'Reforçamos o cumprimento do prazo legal de 10 dias corridos do término do contrato (Art. 477, § 6º da CLT). Agradecemos o retorno com urgência para concluirmos a homologação sem pendências.',
       '',
       'Atenciosamente,',
-      'Tarhget Log Consultoria e Serviços LTDA — Fortaleza/CE',
+      'Tarhget Log Consultoria e Serviços LTDA',
+      'Fortaleza/CE',
     ].join('\n');
 
     return { assunto, corpo, faltantes, recebidos };
@@ -864,6 +871,7 @@ export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false, ema
           empresa: item.empresa_nome || '—',
           matricula: item.matricula || '—',
           dataHomologacao: item.data_homologacao ? formatarDataBr(item.data_homologacao) : 'A agendar',
+          prazoClt: calcularPrazoClt10Dias(item),
           docs: pendDoSetor.map((d) => d.label),
           status: item.status,
         });
@@ -872,21 +880,51 @@ export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false, ema
 
     if (linhas.length === 0) continue;
 
-    const assunto = `Cobrança de Pendências — ${setor.nome} (${linhas.length} colaborador(es)) | Tarhget Fortaleza`;
+    const separador = '──────────────────────────────────';
+    const unico = linhas.length === 1 ? linhas[0] : null;
+    const assunto = unico
+      ? `Pendência de Homologação — ${setor.nome} | ${unico.nome}${
+          unico.empresa && unico.empresa !== '—' ? ` (${unico.empresa})` : ''
+        } | Tarhget Fortaleza`
+      : `Pendências de Homologação — ${setor.nome} (${linhas.length} colaboradores) | Tarhget Fortaleza`;
+
+    const introducao = unico
+      ? `Para concluirmos a homologação abaixo dentro do prazo legal (Art. 477, § 6º da CLT), solicitamos o envio ${
+          unico.docs.length === 1 ? 'do documento pendente' : 'dos documentos pendentes'
+        }:`
+      : 'Para concluirmos as homologações abaixo dentro do prazo legal (Art. 477, § 6º da CLT), solicitamos o envio dos documentos pendentes:';
+
+    const blocos = linhas.map((l, idx) => {
+      const titulo = unico ? l.nome : `${idx + 1}. ${l.nome}`;
+      const campos = [
+        titulo,
+        `• Cliente: ${l.empresa}`,
+        ...(l.matricula && l.matricula !== '—' ? [`• Matrícula: ${l.matricula}`] : []),
+        ...(l.cpf && l.cpf !== '—' ? [`• CPF: ${l.cpf}`] : []),
+        `• Homologação: ${l.dataHomologacao}`,
+        ...(l.prazoClt?.dataLimiteClt
+          ? [`• Prazo legal CLT (10d): ${formatarDataBr(l.prazoClt.dataLimiteClt)}`]
+          : []),
+        '• Pendente:',
+        ...l.docs.map((doc) => `  - ${doc}`),
+      ];
+      return campos.join('\n');
+    });
+
     const corpo = [
       `Prezados(as) do time ${setor.nome},`,
       '',
-      'Para concluirmos as homologações abaixo dentro do prazo legal (Art. 477, § 6º da CLT), solicitamos o envio com urgência das seguintes pendências:',
+      introducao,
       '',
-      ...linhas.map(
-        (l, idx) =>
-          `${idx + 1}. ${l.nome} | ${l.empresa} | Mat.: ${l.matricula} | CPF: ${l.cpf} | Homologação: ${l.dataHomologacao}\n   Pendência(s): ${l.docs.join(', ')}`,
-      ),
+      separador,
+      blocos.join(`\n\n${separador}\n`),
+      separador,
       '',
       'Agradecemos o retorno prioritário.',
       '',
       'Atenciosamente,',
-      'Tarhget Log Consultoria e Serviços LTDA — Fortaleza/CE',
+      'Tarhget Log Consultoria e Serviços LTDA',
+      'Fortaleza/CE',
     ].join('\n');
 
     const emailConfigurado =
