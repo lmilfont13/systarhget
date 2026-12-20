@@ -173,25 +173,45 @@ async function enviarPelaCloudApi(c: ConfigAviso, mensagem: string) {
   }
 }
 
-async function enviarPeloCallMeBot(c: ConfigAviso, mensagem: string) {
+function compactarParaCallMeBot(mensagem: string): string {
+  const compacto = String(mensagem || '')
+    .replace(/─+/g, '---')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (compacto.length <= 700) return compacto;
+  return `${compacto.slice(0, 690).trimEnd()}\n...(resumido)`;
+}
+
+async function enviarPeloCallMeBot(c: ConfigAviso, mensagem: string): Promise<string> {
+  const texto = compactarParaCallMeBot(mensagem);
   const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(c.fone!)}`
-    + `&text=${encodeURIComponent(mensagem)}&apikey=${encodeURIComponent(c.chave!)}`;
+    + `&text=${encodeURIComponent(texto)}&apikey=${encodeURIComponent(c.chave!)}`;
   const r = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-  if (!r.ok) throw new Error(`callmebot ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  const corpo = (await r.text()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!r.ok) {
+    throw new Error(`callmebot ${r.status}: ${corpo.slice(0, 220)}`);
+  }
+  const confirmado = /message\s+queued|queued\s+to\s+be\s+sent|message\s+sent/i.test(corpo);
+  const erroExplicito = /\b(error|invalid|not\s+found|not\s+registered|full|expired|limit|blocked|wait)\b/i.test(corpo);
+  if (!confirmado || (erroExplicito && !/queued/i.test(corpo))) {
+    throw new Error(`callmebot recusou: ${corpo.slice(0, 220) || 'resposta vazia'}`);
+  }
+  return corpo.slice(0, 220);
 }
 
 export async function enviarBoletimWhatsApp(
   mensagem: string,
-): Promise<{ enviado: boolean; canal: 'cloud' | 'callmebot' | 'nenhum'; erro?: string }> {
+): Promise<{ enviado: boolean; canal: 'cloud' | 'callmebot' | 'nenhum'; erro?: string; detalhe?: string }> {
   const c = configDoAmbiente();
   const canal = canalDeAviso(c);
   if (canal === 'nenhum') {
     return { enviado: false, canal, erro: 'Nenhum canal de WhatsApp configurado.' };
   }
   try {
+    let detalhe = 'ok';
     if (canal === 'cloud') await enviarPelaCloudApi(c, mensagem);
-    else await enviarPeloCallMeBot(c, mensagem);
-    return { enviado: true, canal };
+    else detalhe = await enviarPeloCallMeBot(c, mensagem);
+    return { enviado: true, canal, detalhe };
   } catch (e) {
     return {
       enviado: false,
