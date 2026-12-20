@@ -3,6 +3,7 @@
 // Autenticação dupla: header x-cron-secret (pg_cron) OU JWT admin (botão manual).
 import { clienteServico, CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 import { buscarEmailsImap, type MensagemImap } from './imap.ts';
+import { enviarEmailSmtp, parsearEmails } from './smtp.ts';
 import { enviarBoletimWhatsApp, montarBoletimHomologacoes } from './whatsapp.ts';
 
 const MODELO_IA = 'claude-sonnet-5-5';
@@ -465,6 +466,7 @@ Deno.serve(async (req) => {
   let atualizados = 0;
   let totalEmails = 0;
   let whatsappEnviado = false;
+  let emailBoletimEnviado = false;
   let previa = '';
   let canalWhatsapp = 'nenhum';
   let avisoErro = '';
@@ -518,24 +520,69 @@ Deno.serve(async (req) => {
         .order('data_homologacao', { ascending: true });
       if (errReg) throw errReg;
 
+      const { data: cfg } = await db
+        .from('homologacao_config')
+        .select('*')
+        .eq('id', 'padrao')
+        .maybeSingle();
+
       previa = montarBoletimHomologacoes(
         (registros || []) as Record<string, unknown>[] as never[],
         modo === 'apenas_boletim' ? undefined : { novos, atualizados, total_emails: totalEmails },
       );
 
+      const avisos: string[] = [];
       const envioWa = await enviarBoletimWhatsApp(previa);
       whatsappEnviado = envioWa.enviado;
       canalWhatsapp = envioWa.canal;
-      if (envioWa.erro) avisoErro = envioWa.erro;
+      if (envioWa.erro) avisos.push(`WhatsApp: ${envioWa.erro}`);
+
+      const enviarPorEmail = cfg?.boletim_por_email !== false;
+      const destinatariosRaw = String(cfg?.boletim_emails || 'luciano.milfont@tarhgetfortaleza.com.br').trim();
+      if (enviarPorEmail && destinatariosRaw) {
+        const smtpHost = Deno.env.get('SMTP_HOST')?.trim() || 'smtp.hostinger.com';
+        const smtpPort = Number(Deno.env.get('SMTP_PORT') || 465);
+        const smtpUser = Deno.env.get('SMTP_USER')?.trim() || Deno.env.get('IMAP_USER')?.trim() || '';
+        const smtpPass = Deno.env.get('SMTP_PASS')?.trim() || Deno.env.get('IMAP_PASS')?.trim() || '';
+        if (smtpUser && smtpPass) {
+          try {
+            const paraBoletim = parsearEmails(destinatariosRaw);
+            if (paraBoletim.length > 0) {
+              const agoraBrt = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+              const [y, m, d] = agoraBrt.split('-');
+              await enviarEmailSmtp({
+                host: smtpHost,
+                port: smtpPort,
+                user: smtpUser,
+                pass: smtpPass,
+                para: paraBoletim,
+                assunto: `Boletim Diário de Homologações Tarhget — ${d}/${m}/${y}`,
+                corpo: previa,
+              });
+              emailBoletimEnviado = true;
+            }
+          } catch (smtpErr) {
+            const errTxt = smtpErr instanceof Error ? smtpErr.message : 'erro SMTP';
+            console.error('boletim smtp erro:', smtpErr);
+            avisos.push(`E-mail SMTP: ${errTxt}`);
+          }
+        } else {
+          avisos.push('E-mail SMTP: credenciais ausentes.');
+        }
+      }
+
+      if (avisos.length > 0) avisoErro = avisos.join(' | ');
     }
 
     const resumo = modo === 'apenas_boletim'
-      ? (whatsappEnviado
-        ? `Boletim enviado via ${canalWhatsapp}.`
-        : `Boletim gerado (${avisoErro || 'sem canal ativo'}).`)
+      ? `Boletim: ${whatsappEnviado ? `WhatsApp (${canalWhatsapp}) OK` : 'WhatsApp não enviado'} • ${
+          emailBoletimEnviado ? 'E-mail SMTP OK' : 'E-mail não enviado'
+        }.`
       : `${novos} novo(s), ${atualizados} atualizado(s) de ${totalEmails} e-mail(s)${
           modo === 'sync_e_boletim'
-            ? (whatsappEnviado ? ` • WhatsApp (${canalWhatsapp}) OK` : ` • WhatsApp não enviado`)
+            ? ` • ${whatsappEnviado ? `WhatsApp (${canalWhatsapp}) OK` : 'WhatsApp não enviado'} • ${
+                emailBoletimEnviado ? 'E-mail SMTP OK' : 'E-mail não enviado'
+              }`
             : ''
         }.`;
 
@@ -547,6 +594,7 @@ Deno.serve(async (req) => {
         atualizados,
         total_emails: totalEmails,
         whatsapp_enviado: whatsappEnviado,
+        email_boletim_enviado: emailBoletimEnviado,
         resumo,
         erro: avisoErro || null,
       })
@@ -560,6 +608,7 @@ Deno.serve(async (req) => {
       atualizados,
       total_emails: totalEmails,
       whatsapp_enviado: whatsappEnviado,
+      email_boletim_enviado: emailBoletimEnviado,
       canal_whatsapp: canalWhatsapp,
       previa,
       aviso: avisoErro || null,
@@ -575,6 +624,7 @@ Deno.serve(async (req) => {
       atualizados,
       total_emails: totalEmails,
       whatsapp_enviado: whatsappEnviado,
+      email_boletim_enviado: emailBoletimEnviado,
       resumo: `Falha na execução (${modo})`,
       erro: msg.slice(0, 500),
     });

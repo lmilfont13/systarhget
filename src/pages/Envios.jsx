@@ -2,11 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Truck, Download, FileText, RefreshCw, AlertTriangle, CheckCircle2,
-  Building2, Search, Sparkles, ChevronDown, X, Receipt,
+  Building2, Search, Sparkles, ChevronDown, X, Receipt, Trash2, Package,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
 import { listarEmpresas, listarFuncionarios } from '../lib/dados';
+import {
+  excluirSolicitacaoCorreiosBanco,
+  listarSolicitacoesCorreiosBanco,
+} from '../lib/homologacao';
 import { PageHeader, Panel, Button } from '../components/ui';
 import {
   calcularPeriodoAtalho,
@@ -222,6 +226,7 @@ export default function Envios() {
   const [configOrigem, setConfigOrigem] = useState(lerConfigOrigem);
   const [funcionarios, setFuncionarios] = useState([]);
   const [empresas, setEmpresas] = useState([]);
+  const [solicitacoesCorreios, setSolicitacoesCorreios] = useState([]);
   const [itens, setItens] = useState([]);
   const [carregando, setCarregando] = useState(false);
   const [carregandoCadastros, setCarregandoCadastros] = useState(true);
@@ -234,8 +239,12 @@ export default function Envios() {
 
   useEffect(() => {
     let ativo = true;
-    Promise.all([listarFuncionarios(), listarEmpresas()])
-      .then(([funcs, emps]) => {
+    Promise.all([
+      listarFuncionarios(),
+      listarEmpresas(),
+      listarSolicitacoesCorreiosBanco().catch(() => []),
+    ])
+      .then(([funcs, emps, correios]) => {
         if (!ativo) return;
         const funcsOrdenados = [...(funcs || [])].sort((a, b) =>
           String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' }),
@@ -245,6 +254,7 @@ export default function Envios() {
         );
         setFuncionarios(funcsOrdenados);
         setEmpresas(empsOrdenadas);
+        setSolicitacoesCorreios(correios || []);
       })
       .catch((err) => {
         console.error('Erro ao carregar cadastros:', err);
@@ -257,6 +267,17 @@ export default function Envios() {
       ativo = false;
     };
   }, []);
+
+  async function removerSolicitacaoCorreios(id) {
+    try {
+      await excluirSolicitacaoCorreiosBanco(id);
+      setSolicitacoesCorreios((prev) => prev.filter((s) => s.id !== id));
+      toast.success('Solicitação de correios concluída/removida.');
+    } catch (err) {
+      console.error('Erro ao remover solicitação de correios:', err);
+      toast.error('Não consegui remover a solicitação.');
+    }
+  }
 
   const mapaFuncionarios = useMemo(
     () => new Map(funcionarios.map((f) => [f.id, f])),
@@ -896,6 +917,57 @@ export default function Envios() {
                     </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
+
+      {solicitacoesCorreios.length > 0 && (
+        <Panel
+          title={`Solicitações de Logística Reversa / Correios (${solicitacoesCorreios.length})`}
+          icon={Package}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-line-soft bg-slate-50/70 text-[11px] uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-4 py-2.5 font-semibold">Colaborador / CPF</th>
+                  <th className="px-4 py-2.5 font-semibold">Material / Ativos</th>
+                  <th className="px-4 py-2.5 font-semibold">Modalidade</th>
+                  <th className="px-4 py-2.5 font-semibold">Data</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Ação</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line-soft">
+                {solicitacoesCorreios.map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50/50">
+                    <td className="px-4 py-2.5">
+                      <div className="font-medium text-ink">{s.promotor_nome || '—'}</div>
+                      {s.cpf && <div className="text-[11px] text-slate-500">CPF: {s.cpf}</div>}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-700">{s.material || '—'}</td>
+                    <td className="px-4 py-2.5">
+                      <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                        {s.modalidade || 'Correios'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 tabular-nums text-slate-500">
+                      {s.created_at ? formatarDataBr(String(s.created_at).slice(0, 10)) : '—'}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => removerSolicitacaoCorreios(s.id)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700"
+                        title="Concluir e remover solicitação"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Concluir
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

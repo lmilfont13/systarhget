@@ -2,10 +2,16 @@ import { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   FileText, Users, Building2, Search, BarChart3, CalendarDays,
-  FileSignature, ArrowUpRight, AlertTriangle,
+  FileSignature, ArrowUpRight, AlertTriangle, ClipboardCheck, Clock,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { listarFuncionarios, listarEmpresas } from '../lib/dados';
+import {
+  calcularPrazoClt10Dias,
+  filtrarProximasHomologacoes,
+  listarContratacoesBanco,
+} from '../lib/homologacao';
+import { formatarDataBr } from '../lib/mandabem';
 import { teclaMod, abrirBuscaRapida } from '../lib/atalhos';
 import { cn } from '../lib/cn';
 import { useContagem } from '../lib/useContagem';
@@ -67,6 +73,7 @@ function Bar({ label, value, total, muted, ordem = 0 }) {
 
 const ATALHOS = [
   { to: '/documentos', icon: FileText, label: 'Gerar documentos', desc: 'Cartas e notas em PDF, uma a uma ou em lote' },
+  { to: '/contratacoes', icon: ClipboardCheck, label: 'Contratações / Homologações', desc: 'E-mails IMAP, prazos CLT 10d e cobranças' },
   { to: '/funcionarios', icon: Users, label: 'Funcionários', desc: 'Cadastro e vínculo com empresas' },
   { to: '/templates', icon: FileSignature, label: 'Templates', desc: 'Modelos de PDF e posição dos campos' },
   { to: '/empresas', icon: Building2, label: 'Empresas', desc: 'Agências, clientes e carimbos' },
@@ -81,6 +88,7 @@ export default function Dashboard() {
   const [funcionarios, setFuncionarios] = useState([]);
   const [empresas, setEmpresas] = useState([]);
   const [cartasRecentes, setCartasRecentes] = useState([]);
+  const [homologacoes, setHomologacoes] = useState([]);
   const [dashSearch, setDashSearch] = useState('');
   const deferredSearch = useDeferredValue(dashSearch);
 
@@ -90,13 +98,14 @@ export default function Dashboard() {
       try {
         const inicio = new Date();
         inicio.setDate(inicio.getDate() - DIAS_GRAFICO);
-        const [fData, pData, eData, cData, rData] = await Promise.all([
+        const [fData, pData, eData, cData, rData, hData] = await Promise.all([
           // Mesmo cache das outras telas: voltar ao Painel é imediato
           listarFuncionarios().then((data) => ({ data })),
           supabase.from('pdf_templates').select('id', { count: 'exact', head: true }),
           listarEmpresas().then((data) => ({ data })),
           supabase.from('cartas_geradas').select('id', { count: 'exact', head: true }),
           supabase.from('cartas_geradas').select('criado_em').gte('criado_em', inicio.toISOString()),
+          listarContratacoesBanco().catch(() => []),
         ]);
         if (cancelled) return;
         const firstError = [fData, pData, eData, cData, rData].find((r) => r.error)?.error;
@@ -106,6 +115,7 @@ export default function Dashboard() {
         setEmpresas(eData.data || []);
         setTotalDocsGerados(cData.count || 0);
         setCartasRecentes(rData.data || []);
+        setHomologacoes(hData || []);
       } catch (error) {
         console.error('Erro ao carregar dashboard:', error);
         if (!cancelled) setLoadError('Não foi possível carregar os dados. Verifique a conexão e recarregue a página.');
@@ -163,6 +173,18 @@ export default function Dashboard() {
   const totalPeriodo = emissoes.reduce((acc, d) => acc + d.total, 0);
   const maxDia = Math.max(1, ...emissoes.map((d) => d.total));
 
+  const resumoHomolog = useMemo(() => {
+    const ativos = homologacoes.filter((h) => h.status !== 'cancelado');
+    const proximas = filtrarProximasHomologacoes(ativos, new Date(), 7);
+    const pendentes = ativos.filter((h) => h.status === 'pendente' || h.status === 'apto');
+    const ressalvas = ativos.filter((h) => String(h.ressalva_pos_homologacao || '').trim().length > 0);
+    const alertasClt = pendentes
+      .map((h) => ({ item: h, prazo: calcularPrazoClt10Dias(h) }))
+      .filter((x) => x.prazo && (x.prazo.vencido || x.prazo.urgente))
+      .sort((a, b) => a.prazo.diasRestantesClt - b.prazo.diasRestantesClt);
+    return { proximas, pendentes: pendentes.length, ressalvas: ressalvas.length, alertasClt };
+  }, [homologacoes]);
+
   return (
     <div>
       <PageHeader
@@ -200,6 +222,80 @@ export default function Dashboard() {
           className="col-span-2 lg:col-span-1"
         />
       </div>
+
+      {/* Homologações & Prazos CLT */}
+      {!isLoading && (
+        <Panel
+          title="Homologações & Prazos CLT"
+          icon={ClipboardCheck}
+          className="mt-6"
+          actions={
+            <Button as={Link} to="/contratacoes" size="sm" variant="secondary">
+              Abrir módulo
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          }
+          bodyClassName="p-5"
+        >
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Link to="/contratacoes" className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 hover:border-indigo-300">
+              <p className="text-xs font-medium text-indigo-800">Próximas (7d)</p>
+              <p className="mt-1 text-2xl font-semibold text-indigo-950 tabular-nums">{resumoHomolog.proximas.length}</p>
+            </Link>
+            <Link to="/contratacoes" className="rounded-lg border border-rose-200 bg-rose-50/70 p-3 hover:border-rose-300">
+              <p className="text-xs font-medium text-rose-800">CLT 10d urgente/vencido</p>
+              <p className="mt-1 text-2xl font-semibold text-rose-900 tabular-nums">{resumoHomolog.alertasClt.length}</p>
+            </Link>
+            <Link to="/contratacoes" className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 hover:border-amber-300">
+              <p className="text-xs font-medium text-amber-800">Pendências abertas</p>
+              <p className="mt-1 text-2xl font-semibold text-amber-900 tabular-nums">{resumoHomolog.pendentes}</p>
+            </Link>
+            <Link to="/contratacoes" className="rounded-lg border border-slate-200 bg-slate-50 p-3 hover:border-slate-300">
+              <p className="text-xs font-medium text-slate-700">Ressalvas abertas</p>
+              <p className="mt-1 text-2xl font-semibold text-ink tabular-nums">{resumoHomolog.ressalvas}</p>
+            </Link>
+          </div>
+
+          {(resumoHomolog.alertasClt.length > 0 || resumoHomolog.proximas.length > 0) && (
+            <div className="mt-4 divide-y divide-line-soft rounded-lg border border-line-soft">
+              {resumoHomolog.alertasClt.slice(0, 4).map(({ item, prazo }) => (
+                <Link
+                  key={`clt-${item.id}`}
+                  to="/contratacoes"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs hover:bg-slate-50"
+                >
+                  <span className="inline-flex items-center gap-2 font-medium text-ink">
+                    <Clock className="h-3.5 w-3.5 text-rose-600" />
+                    {item.candidato_nome}
+                    {item.empresa_nome && <span className="text-slate-400">({item.empresa_nome})</span>}
+                  </span>
+                  <span className={`rounded px-2 py-0.5 font-semibold ${prazo.vencido ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-900'}`}>
+                    {prazo.vencido
+                      ? `CLT 10d vencido (${formatarDataBr(prazo.dataLimiteClt)})`
+                      : `CLT 10d: ${prazo.diasRestantesClt === 0 ? 'vence hoje' : `${prazo.diasRestantesClt}d`}`}
+                  </span>
+                </Link>
+              ))}
+              {resumoHomolog.proximas.slice(0, 4).map((h) => (
+                <Link
+                  key={`prox-${h.id}`}
+                  to="/contratacoes"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs hover:bg-slate-50"
+                >
+                  <span className="inline-flex items-center gap-2 font-medium text-ink">
+                    <CalendarDays className="h-3.5 w-3.5 text-indigo-600" />
+                    {h.candidato_nome}
+                    {h.empresa_nome && <span className="text-slate-400">({h.empresa_nome})</span>}
+                  </span>
+                  <span className="rounded bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-800">
+                    {h.diasAte === 0 ? 'Hoje' : h.diasAte === 1 ? 'Amanhã' : formatarDataBr(h.data_homologacao)}
+                  </span>
+                </Link>
+              ))}
+            </div>
+          )}
+        </Panel>
+      )}
 
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-5">
         {/* Por empresa */}

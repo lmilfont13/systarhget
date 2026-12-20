@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { invalidar } from './dados';
 import { formatarDataBr, normalizarTexto, soDigitos } from './mandabem';
 
 export const TIPOS_HOMOLOGACAO = [
@@ -461,15 +462,125 @@ export function confrontarDocumentosLegais(entregues = [], tipoContratacao = 'CL
   };
 }
 
+function buscarExtraTolerante(extras, chaves = []) {
+  if (!extras || typeof extras !== 'object') return '';
+  const mapa = new Map();
+  for (const [k, v] of Object.entries(extras)) {
+    mapa.set(normalizarTexto(k), v);
+  }
+  for (const chave of chaves) {
+    const val = mapa.get(normalizarTexto(chave));
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      return val;
+    }
+  }
+  return '';
+}
+
+function normalizarDataFlexivel(valor) {
+  if (valor === null || valor === undefined || valor === '') return '';
+  if (typeof valor === 'number' && Number.isFinite(valor) && valor > 20000 && valor < 80000) {
+    const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(valor) * 86400_000);
+    return dt.toISOString().slice(0, 10);
+  }
+  const s = String(valor).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const br = parseBrParaDate(s);
+  if (br) return dateParaIso(br);
+  if (/^\d{5}$/.test(s)) {
+    const num = Number(s);
+    if (num > 20000 && num < 80000) {
+      const dt = new Date(Date.UTC(1899, 11, 30) + num * 86400_000);
+      return dt.toISOString().slice(0, 10);
+    }
+  }
+  return '';
+}
+
 /**
- * Cruza candidato/colaborador com a tabela funcionarios e aproveita dados já cadastrados
- * apenas para fluxos de admissão.
+ * Lê campos normalizados da raiz de `funcionarios` e de `dados_extras` (JSONB),
+ * suportando datas em ISO, DD/MM/AAAA ou serial numérico do Excel.
+ */
+export function extrairDadosFuncionario(func) {
+  if (!func) {
+    return {
+      cpf: '',
+      rg: '',
+      ctps: '',
+      cidade: '',
+      empresaCdc: '',
+      dataAdmissao: '',
+      cargo: '',
+      telefone: '',
+      empresaId: null,
+      desligado: false,
+      statusTexto: '',
+    };
+  }
+  const extras = func.dados_extras || {};
+  const cpf = String(func.cpf || buscarExtraTolerante(extras, ['CPF']) || '').trim();
+  const rg = String(func.rg || buscarExtraTolerante(extras, ['RG']) || '').trim();
+  const ctps = String(
+    func.ctps ||
+      buscarExtraTolerante(extras, [
+        'CTPS',
+        'Número Carteira Profissional',
+        'Numero Carteira Profissional',
+        'CTPS Digital',
+      ]) ||
+      '',
+  ).trim();
+
+  const cidadeRaw = String(
+    buscarExtraTolerante(extras, ['Cidade do Candidato', 'Cidade']) || '',
+  ).trim();
+  const ufRaw = String(buscarExtraTolerante(extras, ['UF']) || '').trim();
+  const cidade = cidadeRaw
+    ? (ufRaw && !cidadeRaw.toUpperCase().includes(`-${ufRaw.toUpperCase()}`) && !cidadeRaw.toUpperCase().includes(`/${ufRaw.toUpperCase()}`)
+      ? `${cidadeRaw.toUpperCase()}-${ufRaw.toUpperCase()}`
+      : cidadeRaw.toUpperCase())
+    : '';
+
+  const empresaCdc = String(
+    buscarExtraTolerante(extras, ['NC FUNCIONARIO', 'CDC', 'Cdc', 'Cdc Superior', 'Empresa', 'Cliente']) || '',
+  ).trim();
+
+  const dataAdmissao = normalizarDataFlexivel(
+    func.data_admissao ||
+      buscarExtraTolerante(extras, ['Data Início', 'Data Inicio', 'Data de Admissão', 'Data Admissão', 'Data Admissao']),
+  );
+
+  const cargo = String(func.cargo || buscarExtraTolerante(extras, ['Cargo']) || '').trim();
+  const telefone = String(
+    func.telefone || buscarExtraTolerante(extras, ['Telefone', 'Celular', 'WhatsApp']) || '',
+  ).trim();
+  const statusTexto = String(buscarExtraTolerante(extras, ['Status']) || '').trim();
+  const desligado = statusTexto.toLowerCase().includes('desligad');
+
+  return {
+    cpf,
+    rg,
+    ctps,
+    cidade,
+    empresaCdc,
+    dataAdmissao,
+    cargo,
+    telefone,
+    empresaId: func.empresa_id || null,
+    desligado,
+    statusTexto,
+  };
+}
+
+/**
+ * Cruza candidato/colaborador com a tabela funcionarios lendo `dados_extras` (CPF/RG/CTPS)
+ * e aproveita documentos já cadastrados apenas para fluxos de admissão.
  */
 export function cruzarComCadastro(candidato, funcionarios = []) {
   const cpfCand = soDigitos(candidato?.cpf);
   let func = null;
   if (cpfCand.length === 11) {
-    func = funcionarios.find((f) => soDigitos(f.cpf) === cpfCand) || null;
+    func = funcionarios.find((f) => soDigitos(extrairDadosFuncionario(f).cpf) === cpfCand) || null;
   }
   if (!func && candidato?.candidato_nome) {
     const nomeNorm = normalizarTexto(candidato.candidato_nome);
@@ -477,18 +588,44 @@ export function cruzarComCadastro(candidato, funcionarios = []) {
     if (matches.length === 1) func = matches[0];
   }
 
+  const dadosFuncionario = extrairDadosFuncionario(func);
+
   if (ehHomologacao(candidato?.tipo_contratacao)) {
-    return { funcionario: func, docsDoCadastro: [] };
+    return { funcionario: func, dadosFuncionario, docsDoCadastro: [] };
   }
 
   const docsDoCadastro = [];
   if (func) {
-    if (soDigitos(func.cpf).length === 11) docsDoCadastro.push('cpf');
-    if (String(func.rg || '').trim().length >= 4) docsDoCadastro.push('rg');
-    if (String(func.ctps || '').trim().length >= 3) docsDoCadastro.push('ctps');
+    if (soDigitos(dadosFuncionario.cpf).length === 11) docsDoCadastro.push('cpf');
+    if (dadosFuncionario.rg.length >= 4) docsDoCadastro.push('rg');
+    if (dadosFuncionario.ctps.length >= 3) docsDoCadastro.push('ctps');
   }
 
-  return { funcionario: func, docsDoCadastro };
+  return { funcionario: func, dadosFuncionario, docsDoCadastro };
+}
+
+/**
+ * Preenche apenas campos vazios do candidato/homologação com os dados já cadastrados em `funcionarios`.
+ */
+export function enriquecerComCadastro(candidato, funcionario, empresas = []) {
+  if (!candidato || !funcionario) return candidato;
+  const dados = extrairDadosFuncionario(funcionario);
+  const emp = empresas.find((e) => e.id === dados.empresaId) || null;
+
+  return {
+    ...candidato,
+    funcionario_id: candidato.funcionario_id || funcionario.id || null,
+    cpf: soDigitos(candidato.cpf).length === 11 ? candidato.cpf : (dados.cpf || candidato.cpf || ''),
+    cidade: candidato.cidade || dados.cidade || '',
+    data_admissao: candidato.data_admissao || dados.dataAdmissao || null,
+    cargo:
+      candidato.cargo && candidato.cargo !== 'PROMOTOR'
+        ? candidato.cargo
+        : (dados.cargo || candidato.cargo || 'PROMOTOR'),
+    telefone: candidato.telefone || dados.telefone || '',
+    empresa_id: candidato.empresa_id || dados.empresaId || null,
+    empresa_nome: candidato.empresa_nome || emp?.nome || dados.empresaCdc || '',
+  };
 }
 
 /**
@@ -701,7 +838,7 @@ export const SETORES_COBRANCA = [
  * Agrupa documentos faltantes de processos de Homologação por setor responsável
  * para cobrança em lote.
  */
-export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false } = {}) {
+export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false, emailsSetores = {} } = {}) {
   const elegiveis = (Array.isArray(lista) ? lista : []).filter((item) => {
     if (!ehHomologacao(item?.tipo_contratacao)) return false;
     if (item?.status === 'homologado' || item?.status === 'cancelado') return false;
@@ -752,10 +889,15 @@ export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false } = 
       'Tarhget Log Consultoria e Serviços LTDA — Fortaleza/CE',
     ].join('\n');
 
+    const emailConfigurado =
+      emailsSetores && Object.prototype.hasOwnProperty.call(emailsSetores, setor.id)
+        ? String(emailsSetores[setor.id] || '').trim()
+        : setor.email;
+
     saida.push({
       id: setor.id,
       nome: setor.nome,
-      email: setor.email,
+      email: emailConfigurado,
       totalItens: linhas.length,
       itens: linhas,
       assunto,
@@ -763,6 +905,124 @@ export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false } = 
     });
   }
   return saida;
+}
+
+const REGEX_EMAIL_SIMPLES = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+function ehEmailReal(email) {
+  const limpo = String(email || '').trim().toLowerCase();
+  if (!limpo || !REGEX_EMAIL_SIMPLES.test(limpo)) return false;
+  if (/@docflow\.local$/i.test(limpo)) return false;
+  return true;
+}
+
+/**
+ * Sugere destinatários válidos a partir de e-mail origem, Tomadores, Empresas e Setores configurados.
+ */
+export function sugerirDestinatariosEmail(
+  item,
+  { empresas = [], tomadores = [], emailsSetores = {} } = {},
+) {
+  const vistos = new Set();
+  const sugestoes = [];
+  const adicionar = (label, email, origem) => {
+    const limpo = String(email || '').trim().toLowerCase();
+    if (!ehEmailReal(limpo) || vistos.has(limpo)) return;
+    vistos.add(limpo);
+    sugestoes.push({ label, email: limpo, origem });
+  };
+
+  if (ehEmailReal(item?.email_origem)) {
+    adicionar('Origem da thread', item.email_origem, 'thread');
+  }
+
+  const empNorm = normalizarTexto(item?.empresa_nome || '');
+  if (empNorm) {
+    for (const t of Array.isArray(tomadores) ? tomadores : []) {
+      const cliNorm = normalizarTexto(t?.cliente || '');
+      const lblNorm = normalizarTexto(t?.label || '');
+      const match =
+        (cliNorm && (empNorm.includes(cliNorm) || cliNorm.includes(empNorm))) ||
+        (lblNorm && lblNorm.includes(empNorm));
+      if (match && ehEmailReal(t?.email)) {
+        adicionar(t.cliente || t.label || 'Tomador', t.email, 'tomador');
+      }
+    }
+  }
+
+  for (const e of Array.isArray(empresas) ? empresas : []) {
+    const mesmoId = item?.empresa_id && e?.id === item.empresa_id;
+    const eNorm = normalizarTexto(e?.nome || '');
+    const mesmoNome = empNorm && eNorm && (empNorm.includes(eNorm) || eNorm.includes(empNorm));
+    if ((mesmoId || mesmoNome) && ehEmailReal(e?.email_responsavel)) {
+      adicionar(e.nome || 'Empresa', e.email_responsavel, 'empresa');
+    }
+  }
+
+  for (const setor of SETORES_COBRANCA) {
+    const emailSetor =
+      emailsSetores && Object.prototype.hasOwnProperty.call(emailsSetores, setor.id)
+        ? emailsSetores[setor.id]
+        : setor.email;
+    if (ehEmailReal(emailSetor)) {
+      adicionar(setor.nome, emailSetor, 'setor');
+    }
+  }
+
+  return sugestoes;
+}
+
+/**
+ * Converte texto livre de ativos devolvidos (ex.: "3 polos G, 1 bota 42, Galaxy A13 IMEI 123456789012345")
+ * em itens estruturados compatíveis com `public.estoque`.
+ */
+export function parsearAtivosParaEstoque(ativosTexto, item = {}) {
+  const bruto = String(ativosTexto || '').trim();
+  if (!bruto) return [];
+  const partes = bruto
+    .split(/[,;\n]+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 2);
+
+  return partes.map((parte) => {
+    const norm = normalizarTexto(parte);
+    const qtdMatch = /^(\d{1,2})\s*(?:x\s*)?(.*)$/i.exec(parte);
+    const quantidade = qtdMatch ? Math.max(1, Math.min(50, Number(qtdMatch[1]) || 1)) : 1;
+    const descBase = (qtdMatch && qtdMatch[2].trim() ? qtdMatch[2].trim() : parte).trim();
+
+    const imeiMatch = /imei\s*[:#-]?\s*(\d{10,17})/i.exec(parte);
+    const imei = imeiMatch ? imeiMatch[1] : '';
+
+    let tipo = 'Outro';
+    if (/(celular|smartphone|galaxy|motorola|iphone|redmi|xiaomi|aparelho|\bimei\b)/.test(norm)) {
+      tipo = 'Celular';
+    } else if (/(\bchip\b|\bsim\b|vivo|claro|tim\b)/.test(norm)) {
+      tipo = 'Chip';
+    } else if (/(bota|epi|luva|capacete|oculos|protetor|colete)/.test(norm)) {
+      tipo = 'EPI';
+    } else if (/(polo|camisa|camiseta|uniforme|calca|jaqueta|avental|cracha)/.test(norm)) {
+      tipo = 'Uniforme';
+    }
+
+    let tamanho = '';
+    if (tipo === 'Uniforme' || tipo === 'EPI') {
+      const tamMatch = /\b(PP|P|M|G|GG|XG|XXG|\d{2})\b/.exec(descBase.toUpperCase());
+      if (tamMatch) tamanho = tamMatch[1];
+    }
+
+    const modelo = tipo === 'Celular' ? descBase.replace(/imei\s*[:#-]?\s*\d{10,17}/i, '').trim() : '';
+
+    return {
+      nomeNovo: descBase.toUpperCase(),
+      tipo,
+      tamanho,
+      modelo,
+      empresa: item?.empresa_nome || '',
+      imei,
+      detalhes: `Devolvido na homologação de ${item?.candidato_nome || 'colaborador'}`,
+      quantidade,
+    };
+  });
 }
 
 /**
@@ -1054,4 +1314,198 @@ export function avaliarStatusCobranca(item, cobrancas = [], referencia = new Dat
     recente24h,
     precisaFollowUp,
   };
+}
+
+export const CONFIG_HOMOLOGACAO_PADRAO = {
+  id: 'padrao',
+  setores_emails: {
+    dp_ponto: 'dpponto.trade@gpssa.com.br',
+    financeiro_bko: 'financeiro.bko@gtrademark.com.br',
+    homologacao_trade: 'homologacaotrade@gpssa.com.br',
+    rh_atende: '',
+  },
+  cc_padrao: CC_PADRAO_HOMOLOGACAO,
+  boletim_emails: CC_PADRAO_HOMOLOGACAO,
+  boletim_por_email: true,
+};
+
+export async function carregarConfigHomologacao() {
+  const { data, error } = await supabase
+    .from('homologacao_config')
+    .select('*')
+    .eq('id', 'padrao')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return CONFIG_HOMOLOGACAO_PADRAO;
+  return {
+    ...CONFIG_HOMOLOGACAO_PADRAO,
+    ...data,
+    setores_emails: {
+      ...CONFIG_HOMOLOGACAO_PADRAO.setores_emails,
+      ...(data.setores_emails || {}),
+    },
+  };
+}
+
+export async function salvarConfigHomologacao(cfg) {
+  const payload = {
+    id: 'padrao',
+    setores_emails: {
+      ...CONFIG_HOMOLOGACAO_PADRAO.setores_emails,
+      ...(cfg?.setores_emails || {}),
+    },
+    cc_padrao: String(cfg?.cc_padrao || '').trim(),
+    boletim_emails: String(cfg?.boletim_emails || '').trim(),
+    boletim_por_email: cfg?.boletim_por_email !== false,
+    atualizado_em: new Date().toISOString(),
+  };
+  const { data, error } = await supabase
+    .from('homologacao_config')
+    .upsert(payload)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function listarTomadoresReembolsoBanco() {
+  const { data, error } = await supabase
+    .from('tomadores_reembolso')
+    .select('id, label, cliente, email, contato')
+    .order('label', { ascending: true });
+  if (error) throw error;
+  return data || [];
+}
+
+export async function cadastrarFuncionarioDeContratacao(item) {
+  const [cidadeParte, ufParte] = String(item?.cidade || '').split(/[-/]/).map((s) => s.trim());
+  const dadosExtras = {
+    ...(item?.cpf ? { CPF: item.cpf } : {}),
+    ...(cidadeParte ? { 'Cidade do Candidato': cidadeParte } : {}),
+    ...(ufParte ? { UF: ufParte } : {}),
+    ...(item?.empresa_nome ? { Empresa: item.empresa_nome } : {}),
+    ...(item?.matricula ? { Matrícula: item.matricula } : {}),
+    ...(item?.telefone ? { Telefone: item.telefone } : {}),
+  };
+
+  const { data: funcionario, error: errFunc } = await supabase
+    .from('funcionarios')
+    .insert({
+      nome: String(item?.candidato_nome || '').trim(),
+      empresa_id: item?.empresa_id || null,
+      cargo: String(item?.cargo || 'PROMOTOR').trim(),
+      data_admissao: item?.data_admissao || null,
+      dados_extras: dadosExtras,
+    })
+    .select()
+    .single();
+  if (errFunc) throw errFunc;
+
+  invalidar('funcionarios');
+
+  let contratacao = item;
+  if (item?.id && funcionario?.id) {
+    contratacao = await salvarContratacaoBanco({
+      ...item,
+      funcionario_id: funcionario.id,
+    });
+  }
+  return { funcionario, contratacao };
+}
+
+export async function marcarFuncionarioDesligado(funcionario, item) {
+  if (!funcionario?.id) throw new Error('Funcionário não vinculado.');
+  const dtDesl = item?.data_desligamento || item?.data_homologacao || dateParaIso(new Date());
+  const novosExtras = {
+    ...(funcionario.dados_extras || {}),
+    Status: 'Desligado',
+    'Data Desligamento': formatarDataBr(dtDesl),
+    ...(item?.tipo_contratacao ? { 'Modalidade Desligamento': item.tipo_contratacao } : {}),
+  };
+  const { data, error } = await supabase
+    .from('funcionarios')
+    .update({ dados_extras: novosExtras })
+    .eq('id', funcionario.id)
+    .select()
+    .single();
+  if (error) throw error;
+  invalidar('funcionarios');
+  return data;
+}
+
+export async function devolverAtivosAoEstoque(item, itensParsed = [], usuarioEmail = '') {
+  const validos = (Array.isArray(itensParsed) ? itensParsed : []).filter((it) =>
+    String(it?.nomeNovo || '').trim(),
+  );
+  if (validos.length === 0) throw new Error('Nenhum item válido para devolver ao estoque.');
+
+  const linhasEstoque = [];
+  for (const it of validos) {
+    const qtd = Math.max(1, Number(it.quantidade) || 1);
+    for (let i = 0; i < qtd; i += 1) {
+      linhasEstoque.push({
+        nomeNovo: String(it.nomeNovo).toUpperCase().trim(),
+        tipo: String(it.tipo || 'Outro').trim(),
+        tamanho: it.tamanho ? String(it.tamanho).toUpperCase().trim() : null,
+        modelo: it.modelo ? String(it.modelo).trim() : null,
+        empresa: it.empresa ? String(it.empresa).trim() : (item?.empresa_nome || null),
+        imei: it.imei ? String(it.imei).trim() : null,
+        detalhes:
+          String(it.detalhes || '').trim() ||
+          `Devolvido na homologação de ${item?.candidato_nome || 'colaborador'}`,
+        tipoAssociacao: 'ESTOQUE',
+        nomeAssociacao: 'DEVOLUÇÃO HOMOLOGAÇÃO',
+      });
+    }
+  }
+
+  const { error: errEst } = await supabase.from('estoque').insert(linhasEstoque);
+  if (errEst) throw errEst;
+
+  const { error: errMov } = await supabase.from('movimentacoes').insert({
+    usuario_nome: usuarioEmail || 'Systarhget',
+    acao: 'DEVOLUCAO_HOMOLOGACAO',
+    item_nome: validos.map((i) => `${i.quantidade || 1}x ${i.nomeNovo}`).join(', ').slice(0, 200),
+    quantidade: linhasEstoque.length,
+    coligada_destino: 'ESTOQUE',
+    cliente_destino: item?.empresa_nome || null,
+    detalhes_auditoria: `Devolução de ${item?.candidato_nome || 'colaborador'} (CPF: ${item?.cpf || '—'})`,
+  });
+  if (errMov) console.error('movimentacoes log erro:', errMov);
+
+  return { totalUnidades: linhasEstoque.length };
+}
+
+export async function criarSolicitacaoLogisticaReversa(item, usuarioId = null) {
+  // ATENÇÃO: solicitacoes_correios.promotor_id é bigint — sempre enviar null para UUID de funcionarios.
+  const payload = {
+    user_id: usuarioId || null,
+    promotor_id: null,
+    promotor_nome: String(item?.candidato_nome || '').trim(),
+    cpf: String(item?.cpf || '').trim() || null,
+    material: String(item?.ativos_info || 'Ativos / Uniformes').trim(),
+    modalidade: 'Logística Reversa',
+  };
+  const { data, error } = await supabase
+    .from('solicitacoes_correios')
+    .insert(payload)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function listarSolicitacoesCorreiosBanco() {
+  const { data, error } = await supabase
+    .from('solicitacoes_correios')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(50);
+  if (error) throw error;
+  return data || [];
+}
+
+export async function excluirSolicitacaoCorreiosBanco(id) {
+  const { error } = await supabase.from('solicitacoes_correios').delete().eq('id', id);
+  if (error) throw error;
 }

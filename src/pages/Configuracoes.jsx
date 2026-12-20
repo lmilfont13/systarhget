@@ -1,6 +1,12 @@
-import { useState } from 'react';
-import { Save } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Save, MailCheck } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  carregarConfigHomologacao,
+  CONFIG_HOMOLOGACAO_PADRAO,
+  salvarConfigHomologacao,
+  SETORES_COBRANCA,
+} from '../lib/homologacao';
 
 const DEFAULTS = {
   razaoSocial: '',
@@ -20,6 +26,44 @@ export default function Configuracoes() {
     }
     return DEFAULTS;
   });
+  const [homologCfg, setHomologCfg] = useState(CONFIG_HOMOLOGACAO_PADRAO);
+  const [carregandoHomolog, setCarregandoHomolog] = useState(true);
+  const [salvandoHomolog, setSalvandoHomolog] = useState(false);
+
+  useEffect(() => {
+    let ativo = true;
+    carregarConfigHomologacao()
+      .then((cfg) => {
+        if (ativo) setHomologCfg(cfg);
+      })
+      .catch((err) => console.error('Erro ao carregar config de homologações:', err))
+      .finally(() => {
+        if (ativo) setCarregandoHomolog(false);
+      });
+    return () => { ativo = false; };
+  }, []);
+
+  const handleSaveHomolog = async (e) => {
+    e.preventDefault();
+    setSalvandoHomolog(true);
+    try {
+      const salvo = await salvarConfigHomologacao(homologCfg);
+      setHomologCfg({
+        ...CONFIG_HOMOLOGACAO_PADRAO,
+        ...salvo,
+        setores_emails: {
+          ...CONFIG_HOMOLOGACAO_PADRAO.setores_emails,
+          ...(salvo.setores_emails || {}),
+        },
+      });
+      toast.success('Configurações de homologação e boletim salvas!');
+    } catch (err) {
+      console.error('Erro ao salvar config de homologações:', err);
+      toast.error('Não consegui salvar as configurações de homologação.');
+    } finally {
+      setSalvandoHomolog(false);
+    }
+  };
   const handleChange = (e) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
@@ -138,6 +182,109 @@ export default function Configuracoes() {
               Salvar Configurações
             </button>
           </div>
+        </form>
+      </div>
+
+      {/* Painel de Homologações — E-mails de Setores e Boletim Diário */}
+      <div className="bg-white rounded-xl border border-line overflow-hidden">
+        <div className="border-b border-line-soft px-6 py-4 flex items-center gap-2.5">
+          <MailCheck className="w-5 h-5 text-brand-600" />
+          <div>
+            <h2 className="text-base font-semibold text-ink">
+              Homologações — E-mails de Setores e Boletim Diário
+            </h2>
+            <p className="text-xs text-slate-500">
+              Usados na cobrança em lote, como sugestão de destinatário e no disparo automático das 08h00 (Seg–Sáb).
+            </p>
+          </div>
+        </div>
+        <form onSubmit={handleSaveHomolog} className="p-6 space-y-5">
+          {carregandoHomolog ? (
+            <p className="text-sm text-slate-500">Carregando configurações...</p>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {SETORES_COBRANCA.map((setor) => (
+                  <div key={setor.id}>
+                    <label
+                      htmlFor={`setor-${setor.id}`}
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Setor: {setor.nome}
+                    </label>
+                    <input
+                      id={`setor-${setor.id}`}
+                      type="text"
+                      value={homologCfg.setores_emails?.[setor.id] ?? ''}
+                      onChange={(e) =>
+                        setHomologCfg((prev) => ({
+                          ...prev,
+                          setores_emails: {
+                            ...(prev.setores_emails || {}),
+                            [setor.id]: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder={setor.email || 'email@empresa.com.br'}
+                      className="block w-full rounded-md border border-line py-2 px-3 text-sm text-ink"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-2 border-t border-line-soft">
+                <div>
+                  <label htmlFor="ccPadrao" className="block text-xs font-medium text-slate-700 mb-1">
+                    CC padrão nas cobranças
+                  </label>
+                  <input
+                    id="ccPadrao"
+                    type="text"
+                    value={homologCfg.cc_padrao || ''}
+                    onChange={(e) => setHomologCfg((prev) => ({ ...prev, cc_padrao: e.target.value }))}
+                    placeholder="luciano.milfont@tarhgetfortaleza.com.br"
+                    className="block w-full rounded-md border border-line py-2 px-3 text-sm text-ink"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="boletimEmails" className="block text-xs font-medium text-slate-700 mb-1">
+                    E-mail(s) do Boletim Diário (separe por vírgula)
+                  </label>
+                  <input
+                    id="boletimEmails"
+                    type="text"
+                    value={homologCfg.boletim_emails || ''}
+                    onChange={(e) => setHomologCfg((prev) => ({ ...prev, boletim_emails: e.target.value }))}
+                    placeholder="luciano.milfont@tarhgetfortaleza.com.br"
+                    className="block w-full rounded-md border border-line py-2 px-3 text-sm text-ink"
+                  />
+                </div>
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={homologCfg.boletim_por_email !== false}
+                  onChange={(e) =>
+                    setHomologCfg((prev) => ({ ...prev, boletim_por_email: e.target.checked }))
+                  }
+                  className="rounded border-line"
+                />
+                Enviar boletim diário por e-mail via Hostinger SMTP (além do WhatsApp)
+              </label>
+
+              <div className="pt-3 border-t border-gray-100 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={salvandoHomolog}
+                  className="inline-flex items-center gap-2 rounded-md bg-brand-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-brand-700 disabled:opacity-60 transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {salvandoHomolog ? 'Salvando...' : 'Salvar Config. de Homologações'}
+                </button>
+              </div>
+            </>
+          )}
         </form>
       </div>
     </div>

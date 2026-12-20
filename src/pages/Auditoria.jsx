@@ -14,6 +14,13 @@ const TABELAS = {
   cartas_geradas: { singular: 'documento', label: 'Documentos emitidos' },
   estoque: { singular: 'item de estoque', label: 'Estoque' },
   produtos: { singular: 'produto', label: 'Catálogo de produtos' },
+  movimentacoes: { singular: 'movimentação de estoque', label: 'Movimentações' },
+  contratacoes_homologacao: { singular: 'homologação/contratação', label: 'Homologações e Contratações' },
+  homologacao_cobrancas: { singular: 'cobrança por e-mail', label: 'Cobranças de Homologação' },
+  homologacao_config: { singular: 'configuração de homologação', label: 'Config. Homologações' },
+  solicitacoes_correios: { singular: 'solicitação de correios', label: 'Logística Reversa / Correios' },
+  reembolsos_emitidos: { singular: 'reembolso', label: 'Reembolsos Emitidos' },
+  tomadores_reembolso: { singular: 'tomador', label: 'Tomadores de Reembolso' },
 };
 
 const OPERACOES = {
@@ -29,7 +36,19 @@ const dataHora = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyl
 
 function nomeDoRegistro(evento) {
   const r = evento.depois || evento.antes || {};
-  return r.nome || r.nome_funcionario || r.name || r.nome_arquivo || r.nomeNovo || (evento.registro_id ? `#${String(evento.registro_id).slice(0, 8)}` : '');
+  return (
+    r.nome ||
+    r.candidato_nome ||
+    r.promotor_nome ||
+    r.nome_funcionario ||
+    r.item_nome ||
+    r.para ||
+    r.label ||
+    r.name ||
+    r.nome_arquivo ||
+    r.nomeNovo ||
+    (evento.registro_id ? `#${String(evento.registro_id).slice(0, 8)}` : '')
+  );
 }
 
 function formatValor(v) {

@@ -8,12 +8,16 @@ import {
   documentosFaltantes,
   documentosObrigatorios,
   ehHomologacao,
+  enriquecerComCadastro,
+  extrairDadosFuncionario,
   filtrarProximasHomologacoes,
   gerarCobrancasPorSetor,
   gerarCsvHomologacoes,
   gerarEmailCobrancaDocs,
   gerarEmailEntregaTarhget,
   gerarMensagemCobrancaDocs,
+  parsearAtivosParaEstoque,
+  sugerirDestinatariosEmail,
 } from './homologacao';
 
 const funcionarios = [
@@ -341,5 +345,98 @@ describe('homologacao', () => {
 
     const rem = avaliarStatusCobranca({ id: 'h4', status: 'remoto' }, cobrancas, agora);
     expect(rem.precisaFollowUp).toBe(false);
+  });
+
+  it('extrai dados_extras de funcionarios (incluindo serial Excel) e cruza por CPF', () => {
+    const funcDb = {
+      id: 'u1',
+      nome: 'PHELIPE GUIMARAES PINHEIRO',
+      empresa_id: 'emp1',
+      cargo: 'AGENTE',
+      data_admissao: null,
+      dados_extras: {
+        CPF: '026.469.953-00',
+        RG: '2000002024560',
+        'Número Carteira Profissional': '0970759',
+        'Cidade do Candidato': 'FORTALEZA',
+        UF: 'CE',
+        'Data Início': 42377,
+        Status: 'Desligado',
+      },
+    };
+    const dados = extrairDadosFuncionario(funcDb);
+    expect(dados.cpf).toBe('026.469.953-00');
+    expect(dados.ctps).toBe('0970759');
+    expect(dados.cidade).toBe('FORTALEZA-CE');
+    expect(dados.dataAdmissao).toBe('2016-01-08');
+    expect(dados.desligado).toBe(true);
+
+    const cruz = cruzarComCadastro(
+      { candidato_nome: 'Nome Diferente', cpf: '02646995300', tipo_contratacao: 'CLT' },
+      [funcDb],
+    );
+    expect(cruz.funcionario?.id).toBe('u1');
+    expect(cruz.docsDoCadastro).toEqual(['cpf', 'rg', 'ctps']);
+
+    const enr = enriquecerComCadastro(
+      { candidato_nome: 'PHELIPE GUIMARAES PINHEIRO', cpf: '', cidade: '', data_admissao: null, empresa_nome: '' },
+      funcDb,
+      [{ id: 'emp1', nome: 'SPAR' }],
+    );
+    expect(enr.funcionario_id).toBe('u1');
+    expect(enr.cpf).toBe('026.469.953-00');
+    expect(enr.cidade).toBe('FORTALEZA-CE');
+    expect(enr.data_admissao).toBe('2016-01-08');
+    expect(enr.empresa_nome).toBe('SPAR');
+  });
+
+  it('sugere destinatários ignorando @docflow.local e usa e-mails customizados de setores', () => {
+    const sug = sugerirDestinatariosEmail(
+      {
+        empresa_id: 'e1',
+        empresa_nome: 'WELLA',
+        email_origem: 'RES: Homologação (3 msg)',
+      },
+      {
+        empresas: [
+          { id: 'e1', nome: 'POP TRADE', email_responsavel: 'sem-email-123@docflow.local' },
+          { id: 'e2', nome: 'WELLA', email_responsavel: 'rh@wella.com.br' },
+        ],
+        tomadores: [
+          { id: 't1', cliente: 'WELLA', label: 'WELLA — Monique', email: 'msalves@evertrade.com.br' },
+        ],
+        emailsSetores: { dp_ponto: 'novo.ponto@gpssa.com.br' },
+      },
+    );
+    const emails = sug.map((s) => s.email);
+    expect(emails).not.toContain('sem-email-123@docflow.local');
+    expect(emails).toContain('msalves@evertrade.com.br');
+    expect(emails).toContain('rh@wella.com.br');
+    expect(emails).toContain('novo.ponto@gpssa.com.br');
+
+    const lote = gerarCobrancasPorSetor(
+      [
+        {
+          id: '1',
+          candidato_nome: 'Teste',
+          tipo_contratacao: 'Homologação (PD)',
+          status: 'pendente',
+          documentos_entregues: [],
+        },
+      ],
+      { emailsSetores: { dp_ponto: 'novo.ponto@gpssa.com.br' } },
+    );
+    expect(lote.find((s) => s.id === 'dp_ponto')?.email).toBe('novo.ponto@gpssa.com.br');
+  });
+
+  it('faz parse de ativos devolvidos em itens estruturados para o estoque', () => {
+    const itens = parsearAtivosParaEstoque(
+      '3 polos G, 1 bota 42, Galaxy A13 IMEI 356789012345678',
+      { candidato_nome: 'GEANE', empresa_nome: 'SANOFI' },
+    );
+    expect(itens).toHaveLength(3);
+    expect(itens[0]).toMatchObject({ tipo: 'Uniforme', quantidade: 3, tamanho: 'G', empresa: 'SANOFI' });
+    expect(itens[1]).toMatchObject({ tipo: 'EPI', quantidade: 1, tamanho: '42' });
+    expect(itens[2]).toMatchObject({ tipo: 'Celular', imei: '356789012345678' });
   });
 });

@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Mail, Plus, Trash2, CheckCircle2, AlertTriangle, Copy, ClipboardPaste,
   UserCheck, Search, Sparkles, X, Save, Calendar, ChevronDown, ChevronUp, ExternalLink, Send,
   Scale, ShieldAlert, ShieldCheck, Loader2, Laptop, FileDown, FileSpreadsheet, Users, Clock, Package,
-  History, MessageCircle, RefreshCw,
+  History, MessageCircle, RefreshCw, UserPlus, UserX, FileText, Truck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -19,15 +20,21 @@ import {
 import {
   avaliarSemaforoHomologacao,
   avaliarStatusCobranca,
+  cadastrarFuncionarioDeContratacao,
   calcularPrazoClt10Dias,
+  carregarConfigHomologacao,
   categoriaProcesso,
   CC_PADRAO_HOMOLOGACAO,
+  CONFIG_HOMOLOGACAO_PADRAO,
   confrontarDocumentosLegais,
+  criarSolicitacaoLogisticaReversa,
   cruzarComCadastro,
+  devolverAtivosAoEstoque,
   DOCUMENTOS_ADMISSAO_CHECKLIST,
   DOCUMENTOS_HOMOLOGACAO_CHECKLIST,
   documentosObrigatorios,
   ehHomologacao,
+  enriquecerComCadastro,
   enviarEmailHomologacaoDireto,
   excluirContratacaoBanco,
   executarAutomacaoHomologacao,
@@ -40,8 +47,12 @@ import {
   listarCobrancasBanco,
   listarContratacoesBanco,
   listarSyncLogsBanco,
+  listarTomadoresReembolsoBanco,
+  marcarFuncionarioDesligado,
+  parsearAtivosParaEstoque,
   PROIBICOES_LEGAIS_ADMISSAO,
   salvarContratacaoBanco,
+  sugerirDestinatariosEmail,
   TIPOS_ADMISSAO,
   TIPOS_HOMOLOGACAO,
 } from '../lib/homologacao';
@@ -243,12 +254,17 @@ export default function Contratacoes() {
   const [lista, setLista] = useState([]);
   const [funcionarios, setFuncionarios] = useState([]);
   const [empresas, setEmpresas] = useState([]);
+  const [tomadores, setTomadores] = useState([]);
+  const [configHomolog, setConfigHomolog] = useState(CONFIG_HOMOLOGACAO_PADRAO);
   const [cobrancas, setCobrancas] = useState([]);
   const [syncLogs, setSyncLogs] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [enviandoEmail, setEnviandoEmail] = useState(false);
   const [enviandoSetor, setEnviandoSetor] = useState(false);
   const [enviandoBoletim, setEnviandoBoletim] = useState(false);
+  const [modalEstoque, setModalEstoque] = useState(null);
+  const [salvandoEstoque, setSalvandoEstoque] = useState(false);
+  const [acaoIntegracaoId, setAcaoIntegracaoId] = useState(null);
 
   const periodoInicial = useMemo(() => calcularPeriodoAtalho('15d'), []);
   const [startDateBr, setStartDateBr] = useState(periodoInicial.inicio);
@@ -298,13 +314,17 @@ export default function Contratacoes() {
       listarEmpresas(),
       listarCobrancasBanco().catch(() => []),
       listarSyncLogsBanco().catch(() => []),
+      listarTomadoresReembolsoBanco().catch(() => []),
+      carregarConfigHomologacao().catch(() => CONFIG_HOMOLOGACAO_PADRAO),
     ])
-      .then(([conts, funcs, emps, cobs, logs]) => {
+      .then(([conts, funcs, emps, cobs, logs, toms, cfg]) => {
         setLista(conts);
         setFuncionarios(funcs || []);
         setEmpresas(emps || []);
         setCobrancas(cobs || []);
         setSyncLogs(logs || []);
+        setTomadores(toms || []);
+        if (cfg) setConfigHomolog(cfg);
       })
       .catch((err) => {
         console.error('Erro ao carregar contratações:', err);
@@ -342,33 +362,34 @@ export default function Contratacoes() {
 
       const { funcionario, docsDoCadastro } = cruzarComCadastro(c, funcionarios);
       const emp = empresas.find((e) => normalizarTexto(e.nome) === normalizarTexto(c.empresa_nome));
+      const cEnr = funcionario ? enriquecerComCadastro(c, funcionario, empresas) : c;
 
       if (idxExistente >= 0) {
         const atual = listaAtual[idxExistente];
         const tipoFinal =
-          atual.tipo_contratacao === 'CLT' && ehHomologacao(c.tipo_contratacao)
-            ? c.tipo_contratacao
-            : (atual.tipo_contratacao || c.tipo_contratacao);
+          atual.tipo_contratacao === 'CLT' && ehHomologacao(cEnr.tipo_contratacao)
+            ? cEnr.tipo_contratacao
+            : (atual.tipo_contratacao || cEnr.tipo_contratacao);
         const permitidosTipoFinal = new Set(documentosObrigatorios(tipoFinal).map((d) => d.id));
         const docsUnidos = [
           ...new Set([
             ...(Array.isArray(atual.documentos_entregues) ? atual.documentos_entregues : []),
-            ...(Array.isArray(c.documentos_entregues) ? c.documentos_entregues : []),
+            ...(Array.isArray(cEnr.documentos_entregues) ? cEnr.documentos_entregues : []),
             ...docsDoCadastro,
           ]),
         ].filter((id) => permitidosTipoFinal.has(id));
 
-        const statusEntrada = c.status || 'pendente';
+        const statusEntrada = cEnr.status || 'pendente';
         const statusMerged =
           (RANK_STATUS[statusEntrada] || 1) >= (RANK_STATUS[atual.status] || 1)
             ? statusEntrada
             : atual.status;
-        const obsPartes = [atual.observacoes, c.observacoes]
+        const obsPartes = [atual.observacoes, cEnr.observacoes]
           .map((s) => String(s || '').trim())
           .filter(Boolean);
         const obsUnicas = [...new Set(obsPartes)].join(' | ').slice(0, 600);
 
-        const ressalvaPartes = [atual.ressalva_pos_homologacao, c.ressalva_pos_homologacao]
+        const ressalvaPartes = [atual.ressalva_pos_homologacao, cEnr.ressalva_pos_homologacao]
           .map((s) => String(s || '').trim())
           .filter(Boolean);
         const ressalvaFinal = [...new Set(ressalvaPartes)].join(' | ').slice(0, 400);
@@ -376,29 +397,29 @@ export default function Contratacoes() {
         const salvo = await salvarContratacaoBanco({
           ...atual,
           tipo_contratacao: tipoFinal,
-          cpf: soDigitos(atual.cpf).length === 11 ? atual.cpf : (c.cpf || atual.cpf),
-          telefone: atual.telefone || c.telefone || '',
-          matricula: atual.matricula || c.matricula || '',
-          cidade: atual.cidade || c.cidade || '',
-          local_homologacao: c.local_homologacao || atual.local_homologacao || '',
-          email_origem: c.email_origem || atual.email_origem || '',
-          email_message_id: c.email_message_id || atual.email_message_id || '',
+          cpf: soDigitos(atual.cpf).length === 11 ? atual.cpf : (cEnr.cpf || atual.cpf),
+          telefone: atual.telefone || cEnr.telefone || '',
+          matricula: atual.matricula || cEnr.matricula || '',
+          cidade: atual.cidade || cEnr.cidade || '',
+          local_homologacao: cEnr.local_homologacao || atual.local_homologacao || '',
+          email_origem: cEnr.email_origem || atual.email_origem || '',
+          email_message_id: cEnr.email_message_id || atual.email_message_id || '',
           funcionario_id: atual.funcionario_id || funcionario?.id || null,
-          empresa_id: atual.empresa_id || emp?.id || funcionario?.empresa_id || null,
+          empresa_id: atual.empresa_id || emp?.id || cEnr.empresa_id || funcionario?.empresa_id || null,
           empresa_nome:
-            (ehHomologacao(tipoFinal) && /tarhget/i.test(atual.empresa_nome || '') && c.empresa_nome)
-              ? c.empresa_nome
-              : (atual.empresa_nome || c.empresa_nome || emp?.nome || ''),
-          cargo: atual.cargo && atual.cargo !== 'PROMOTOR' ? atual.cargo : (c.cargo || atual.cargo),
-          data_admissao: atual.data_admissao || c.data_admissao || null,
-          data_desligamento: atual.data_desligamento || c.data_desligamento || null,
-          data_limite_docs: atual.data_limite_docs || c.data_limite_docs || null,
-          data_homologacao: c.data_homologacao || atual.data_homologacao || null,
+            (ehHomologacao(tipoFinal) && /tarhget/i.test(atual.empresa_nome || '') && cEnr.empresa_nome)
+              ? cEnr.empresa_nome
+              : (atual.empresa_nome || cEnr.empresa_nome || emp?.nome || ''),
+          cargo: atual.cargo && atual.cargo !== 'PROMOTOR' ? atual.cargo : (cEnr.cargo || atual.cargo),
+          data_admissao: atual.data_admissao || cEnr.data_admissao || null,
+          data_desligamento: atual.data_desligamento || cEnr.data_desligamento || null,
+          data_limite_docs: atual.data_limite_docs || cEnr.data_limite_docs || null,
+          data_homologacao: cEnr.data_homologacao || atual.data_homologacao || null,
           documentos_entregues: docsUnidos,
           ativos_info:
-            (c.ativos_info && c.ativos_info.length > (atual.ativos_info || '').length)
-              ? c.ativos_info
-              : (atual.ativos_info || c.ativos_info || ''),
+            (cEnr.ativos_info && cEnr.ativos_info.length > (atual.ativos_info || '').length)
+              ? cEnr.ativos_info
+              : (atual.ativos_info || cEnr.ativos_info || ''),
           ressalva_pos_homologacao: ressalvaFinal,
           observacoes: obsUnicas,
           status: statusMerged,
@@ -410,14 +431,14 @@ export default function Contratacoes() {
         continue;
       }
 
-      const docsUnidos = [...new Set([...(c.documentos_entregues || []), ...docsDoCadastro])];
+      const docsUnidos = [...new Set([...(cEnr.documentos_entregues || []), ...docsDoCadastro])];
       const salvo = await salvarContratacaoBanco({
-        ...c,
+        ...cEnr,
         funcionario_id: funcionario?.id || null,
-        empresa_id: emp?.id || funcionario?.empresa_id || null,
-        empresa_nome: c.empresa_nome || emp?.nome || '',
+        empresa_id: emp?.id || cEnr.empresa_id || funcionario?.empresa_id || null,
+        empresa_nome: cEnr.empresa_nome || emp?.nome || '',
         documentos_entregues: docsUnidos,
-        status: c.status || 'pendente',
+        status: cEnr.status || 'pendente',
       });
       listaAtual.unshift(salvo);
       setLista((prev) => [salvo, ...prev]);
@@ -593,9 +614,10 @@ export default function Contratacoes() {
     }
     try {
       const { funcionario, docsDoCadastro } = cruzarComCadastro(novoForm, funcionarios);
-      const docsUnidos = [...new Set([...(novoForm.documentos_entregues || []), ...docsDoCadastro])];
+      const baseEnr = funcionario ? enriquecerComCadastro(novoForm, funcionario, empresas) : novoForm;
+      const docsUnidos = [...new Set([...(baseEnr.documentos_entregues || []), ...docsDoCadastro])];
       const salvo = await salvarContratacaoBanco({
-        ...novoForm,
+        ...baseEnr,
         funcionario_id: funcionario?.id || null,
         documentos_entregues: docsUnidos,
       });
@@ -657,17 +679,111 @@ export default function Contratacoes() {
     const cobranca = gerarEmailCobrancaDocs(item);
     const entrega = gerarEmailEntregaTarhget(item);
     const selecionado = abaInicial === 'entrega' ? entrega : cobranca;
+    const sugestoes = sugerirDestinatariosEmail(item, {
+      empresas,
+      tomadores,
+      emailsSetores: configHomolog.setores_emails,
+    });
+    const paraInicial =
+      item.email_origem && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(item.email_origem.trim())
+        ? item.email_origem.trim()
+        : (sugestoes[0]?.email || '');
     setModalEmail({
       item,
       aba: abaInicial,
       candidato: item.candidato_nome,
-      para: item.email_origem && item.email_origem.includes('@') ? item.email_origem : '',
-      cc: CC_PADRAO_HOMOLOGACAO,
+      para: paraInicial,
+      cc: configHomolog.cc_padrao || CC_PADRAO_HOMOLOGACAO,
+      sugestoes,
       assunto: selecionado.assunto,
       corpo: selecionado.corpo,
       cobranca,
       entrega,
     });
+  }
+
+  async function vincularOuCadastrarFuncionario(item) {
+    setAcaoIntegracaoId(`cad-${item.id}`);
+    try {
+      const { funcionario } = await cadastrarFuncionarioDeContratacao(item);
+      setFuncionarios((prev) => [funcionario, ...prev]);
+      setLista((prev) => prev.map((x) => (x.id === item.id ? { ...x, funcionario_id: funcionario.id } : x)));
+      toast.success(`${funcionario.nome} cadastrado em Funcionários e vinculado!`);
+    } catch (err) {
+      console.error('Erro ao cadastrar funcionário:', err);
+      toast.error(err.message || 'Não consegui cadastrar em Funcionários.');
+    } finally {
+      setAcaoIntegracaoId(null);
+    }
+  }
+
+  async function sincronizarDadosDoCadastro(item, func) {
+    setAcaoIntegracaoId(`sync-${item.id}`);
+    try {
+      const enriquecido = enriquecerComCadastro(item, func, empresas);
+      const salvo = await salvarContratacaoBanco(enriquecido);
+      setLista((prev) => prev.map((x) => (x.id === item.id ? salvo : x)));
+      toast.success('Dados puxados do cadastro de Funcionários!');
+    } catch (err) {
+      console.error('Erro ao sincronizar com cadastro:', err);
+      toast.error('Não consegui atualizar os dados pelo cadastro.');
+    } finally {
+      setAcaoIntegracaoId(null);
+    }
+  }
+
+  async function desligarNoCadastro(item, func) {
+    if (!window.confirm(`Marcar ${func.nome} como "Desligado" no cadastro de Funcionários?`)) return;
+    setAcaoIntegracaoId(`desl-${item.id}`);
+    try {
+      const atualizado = await marcarFuncionarioDesligado(func, item);
+      setFuncionarios((prev) => prev.map((f) => (f.id === atualizado.id ? atualizado : f)));
+      toast.success(`${func.nome} marcado como desligado no cadastro.`);
+    } catch (err) {
+      console.error('Erro ao marcar desligado:', err);
+      toast.error(err.message || 'Não consegui atualizar o status no cadastro.');
+    } finally {
+      setAcaoIntegracaoId(null);
+    }
+  }
+
+  function abrirModalDevolucaoEstoque(item) {
+    const parsed = parsearAtivosParaEstoque(item.ativos_info, item);
+    setModalEstoque({ item, itens: parsed.length > 0 ? parsed : [{ nomeNovo: item.ativos_info || '', tipo: 'Outro', tamanho: '', modelo: '', empresa: item.empresa_nome || '', imei: '', detalhes: `Devolvido na homologação de ${item.candidato_nome}`, quantidade: 1 }] });
+  }
+
+  async function confirmarDevolucaoEstoque() {
+    if (!modalEstoque) return;
+    setSalvandoEstoque(true);
+    try {
+      const { data: userData } = await supabase.auth.getUser();
+      const res = await devolverAtivosAoEstoque(
+        modalEstoque.item,
+        modalEstoque.itens,
+        userData?.user?.email || '',
+      );
+      toast.success(`${res.totalUnidades} unidade(s) registrada(s) no Estoque e em Movimentações!`);
+      setModalEstoque(null);
+    } catch (err) {
+      console.error('Erro ao devolver ativos ao estoque:', err);
+      toast.error(err.message || 'Falha ao registrar devolução no Estoque.');
+    } finally {
+      setSalvandoEstoque(false);
+    }
+  }
+
+  async function gerarLogisticaReversa(item) {
+    setAcaoIntegracaoId(`rev-${item.id}`);
+    try {
+      const { data: userData } = await supabase.auth.getUser();
+      await criarSolicitacaoLogisticaReversa(item, userData?.user?.id || null);
+      toast.success('Solicitação de Logística Reversa enviada para a tela de Envios (Correios)!');
+    } catch (err) {
+      console.error('Erro ao criar logística reversa:', err);
+      toast.error(err.message || 'Falha ao gerar solicitação de Correios.');
+    } finally {
+      setAcaoIntegracaoId(null);
+    }
   }
 
   async function enviarEmailIndividualDireto() {
@@ -731,14 +847,18 @@ export default function Contratacoes() {
       const res = await executarAutomacaoHomologacao('apenas_boletim');
       const logs = await listarSyncLogsBanco().catch(() => syncLogs);
       setSyncLogs(logs);
-      if (res?.whatsapp_enviado) {
-        toast.success(`Boletim enviado no WhatsApp (${res.canal_whatsapp})!`);
+      const partes = [
+        res?.whatsapp_enviado ? `WhatsApp (${res.canal_whatsapp}) OK` : 'WhatsApp não enviado',
+        res?.email_boletim_enviado ? 'E-mail SMTP OK' : 'E-mail não enviado',
+      ];
+      if (res?.whatsapp_enviado || res?.email_boletim_enviado) {
+        toast.success(`Boletim disparado — ${partes.join(' • ')}`);
       } else {
-        toast.warning(res?.aviso || 'Boletim gerado, mas nenhum canal WhatsApp respondeu.');
+        toast.warning(res?.aviso || 'Boletim gerado, mas nenhum canal respondeu.');
       }
     } catch (err) {
-      console.error('Erro ao enviar boletim WhatsApp:', err);
-      toast.error(err.message || 'Falha ao enviar boletim no WhatsApp.');
+      console.error('Erro ao enviar boletim:', err);
+      toast.error(err.message || 'Falha ao enviar boletim.');
     } finally {
       setEnviandoBoletim(false);
     }
@@ -782,8 +902,12 @@ export default function Contratacoes() {
   }
 
   const cobrancasPorSetor = useMemo(
-    () => gerarCobrancasPorSetor(lista, { incluirRemotos: incluirRemotosLote }),
-    [lista, incluirRemotosLote],
+    () =>
+      gerarCobrancasPorSetor(lista, {
+        incluirRemotos: incluirRemotosLote,
+        emailsSetores: configHomolog.setores_emails,
+      }),
+    [lista, incluirRemotosLote, configHomolog.setores_emails],
   );
 
   const proximasHomologacoes = useMemo(
@@ -910,7 +1034,7 @@ export default function Contratacoes() {
           ) : (
             <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
           )}
-          {enviandoBoletim ? 'Enviando...' : 'Enviar Boletim WhatsApp'}
+          {enviandoBoletim ? 'Enviando...' : 'Enviar Boletim (WhatsApp + E-mail)'}
         </Button>
       </div>
 
@@ -1794,6 +1918,97 @@ export default function Contratacoes() {
                               </p>
                             )}
                             <PainelDetalhesHomologacao key={item.id} item={item} onSalvar={atualizarItem} />
+                            {(() => {
+                              const { funcionario: funcCad, dadosFuncionario: dFunc } = cruzarComCadastro(item, funcionarios);
+                              const temAtivos = Boolean(String(item.ativos_info || '').trim());
+                              return (
+                                <div className="mt-3 rounded-xl border border-line bg-white p-3.5">
+                                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-xs font-semibold text-ink">
+                                      Integrações com Cadastros &amp; Operação
+                                    </span>
+                                    {funcCad && dFunc.desligado && (
+                                      <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                        <UserX className="h-3 w-3" />
+                                        Desligado no cadastro
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {!item.funcionario_id && !funcCad ? (
+                                      <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        disabled={acaoIntegracaoId === `cad-${item.id}`}
+                                        onClick={() => vincularOuCadastrarFuncionario(item)}
+                                      >
+                                        <UserPlus className="h-3.5 w-3.5" />
+                                        Cadastrar em Funcionários
+                                      </Button>
+                                    ) : funcCad ? (
+                                      <>
+                                        <Button
+                                          size="sm"
+                                          variant="secondary"
+                                          disabled={acaoIntegracaoId === `sync-${item.id}`}
+                                          onClick={() => sincronizarDadosDoCadastro(item, funcCad)}
+                                        >
+                                          <RefreshCw className="h-3.5 w-3.5" />
+                                          Puxar dados do cadastro
+                                        </Button>
+                                        {(feita || remoto) && !dFunc.desligado && (
+                                          <Button
+                                            size="sm"
+                                            variant="secondary"
+                                            disabled={acaoIntegracaoId === `desl-${item.id}`}
+                                            onClick={() => desligarNoCadastro(item, funcCad)}
+                                          >
+                                            <UserX className="h-3.5 w-3.5 text-rose-600" />
+                                            Marcar Desligado no Cadastro
+                                          </Button>
+                                        )}
+                                      </>
+                                    ) : null}
+
+                                    {(item.funcionario_id || funcCad?.id) && (
+                                      <Link
+                                        to={`/documentos?func=${item.funcionario_id || funcCad.id}${
+                                          item.empresa_id || funcCad?.empresa_id
+                                            ? `&emp=${item.empresa_id || funcCad.empresa_id}`
+                                            : ''
+                                        }`}
+                                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                      >
+                                        <FileText className="h-3.5 w-3.5 text-brand-600" />
+                                        Gerar Documento / Termo
+                                      </Link>
+                                    )}
+
+                                    {temAtivos && (
+                                      <>
+                                        <Button
+                                          size="sm"
+                                          variant="secondary"
+                                          onClick={() => abrirModalDevolucaoEstoque(item)}
+                                        >
+                                          <Package className="h-3.5 w-3.5 text-emerald-600" />
+                                          Devolver ao Estoque
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="secondary"
+                                          disabled={acaoIntegracaoId === `rev-${item.id}`}
+                                          onClick={() => gerarLogisticaReversa(item)}
+                                        >
+                                          <Truck className="h-3.5 w-3.5 text-indigo-600" />
+                                          Logística Reversa (Correios)
+                                        </Button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                             {statusCob.historico.length > 0 && (
                               <div className="mt-3 rounded-xl border border-line bg-white p-3.5">
                                 <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-ink">
@@ -2077,6 +2292,22 @@ export default function Contratacoes() {
                   />
                 </div>
               </div>
+              {Array.isArray(modalEmail.sugestoes) && modalEmail.sugestoes.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500">Sugestões:</span>
+                  {modalEmail.sugestoes.map((s) => (
+                    <button
+                      key={`${s.origem}-${s.email}`}
+                      type="button"
+                      onClick={() => setModalEmail((prev) => ({ ...prev, para: s.email }))}
+                      className="rounded-full border border-line bg-slate-50 px-2.5 py-0.5 text-[11px] text-slate-700 hover:border-brand-400 hover:bg-brand-50"
+                      title={s.email}
+                    >
+                      {s.label}: <span className="text-slate-500">{s.email}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">Assunto</label>
                 <input
@@ -2184,7 +2415,7 @@ export default function Contratacoes() {
                   {(() => {
                     const edit = rascunhosSetor[setorSelecionado.id] || {
                       para: setorSelecionado.email,
-                      cc: CC_PADRAO_HOMOLOGACAO,
+                      cc: configHomolog.cc_padrao || CC_PADRAO_HOMOLOGACAO,
                       assunto: setorSelecionado.assunto,
                       corpo: setorSelecionado.corpo,
                     };
@@ -2281,6 +2512,120 @@ export default function Contratacoes() {
                   })()}
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Devolução de Ativos ao Estoque */}
+      {modalEstoque && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-line bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
+              <div className="flex items-center gap-2">
+                <Package className="h-5 w-5 text-emerald-600" />
+                <h3 className="text-base font-semibold text-ink">
+                  Devolver Ativos ao Estoque — {modalEstoque.item.candidato_nome}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalEstoque(null)}
+                className="text-slate-400 hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-3 p-5">
+              <p className="text-xs text-slate-600">
+                Revise os itens extraídos de <strong>&quot;{modalEstoque.item.ativos_info}&quot;</strong> antes de lançar a entrada no Estoque e em Movimentações.
+              </p>
+              {modalEstoque.itens.map((it, idx) => (
+                <div key={idx} className="grid grid-cols-1 gap-2 rounded-lg border border-line-soft bg-slate-50 p-3 sm:grid-cols-12">
+                  <div className="sm:col-span-5">
+                    <label className="mb-0.5 block text-[10px] font-medium text-slate-500">Item</label>
+                    <input
+                      type="text"
+                      value={it.nomeNovo}
+                      onChange={(e) =>
+                        setModalEstoque((prev) => ({
+                          ...prev,
+                          itens: prev.itens.map((row, i) => (i === idx ? { ...row, nomeNovo: e.target.value } : row)),
+                        }))
+                      }
+                      className="h-8 w-full rounded border border-line bg-white px-2 text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="mb-0.5 block text-[10px] font-medium text-slate-500">Tipo</label>
+                    <select
+                      value={it.tipo}
+                      onChange={(e) =>
+                        setModalEstoque((prev) => ({
+                          ...prev,
+                          itens: prev.itens.map((row, i) => (i === idx ? { ...row, tipo: e.target.value } : row)),
+                        }))
+                      }
+                      className="h-8 w-full rounded border border-line bg-white px-2 text-xs"
+                    >
+                      {['Uniforme', 'Celular', 'EPI', 'Chip', 'Ferramenta', 'Outro'].map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-0.5 block text-[10px] font-medium text-slate-500">Tam. / Qtd</label>
+                    <div className="flex gap-1">
+                      <input
+                        type="text"
+                        value={it.tamanho}
+                        placeholder="Tam."
+                        onChange={(e) =>
+                          setModalEstoque((prev) => ({
+                            ...prev,
+                            itens: prev.itens.map((row, i) => (i === idx ? { ...row, tamanho: e.target.value } : row)),
+                          }))
+                        }
+                        className="h-8 w-12 rounded border border-line bg-white px-1.5 text-xs"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        value={it.quantidade}
+                        onChange={(e) =>
+                          setModalEstoque((prev) => ({
+                            ...prev,
+                            itens: prev.itens.map((row, i) => (i === idx ? { ...row, quantidade: Number(e.target.value) || 1 } : row)),
+                          }))
+                        }
+                        className="h-8 w-12 rounded border border-line bg-white px-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-0.5 block text-[10px] font-medium text-slate-500">IMEI</label>
+                    <input
+                      type="text"
+                      value={it.imei}
+                      placeholder="Opcional"
+                      onChange={(e) =>
+                        setModalEstoque((prev) => ({
+                          ...prev,
+                          itens: prev.itens.map((row, i) => (i === idx ? { ...row, imei: e.target.value } : row)),
+                        }))
+                      }
+                      className="h-8 w-full rounded border border-line bg-white px-2 text-xs"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 border-t border-line-soft px-5 py-4">
+              <Button variant="secondary" onClick={() => setModalEstoque(null)}>Cancelar</Button>
+              <Button disabled={salvandoEstoque} onClick={confirmarDevolucaoEstoque}>
+                {salvandoEstoque ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                {salvandoEstoque ? 'Lançando...' : 'Confirmar Devolução'}
+              </Button>
             </div>
           </div>
         </div>
