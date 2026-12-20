@@ -100,6 +100,48 @@ export function gerarMensagemCobrancaDocs(item) {
   );
 }
 
+/**
+ * Gera assunto e corpo de e-mail modelado para cobrança de documentos faltantes.
+ */
+export function gerarEmailCobrancaDocs(item) {
+  const faltantes = documentosFaltantes(item?.documentos_entregues, item?.tipo_contratacao);
+  const nome = item?.candidato_nome || 'Candidato';
+  const empresa = item?.empresa_nome ? ` - ${item.empresa_nome}` : '';
+  const dataHomol = item?.data_homologacao ? formatarDataBr(item.data_homologacao) : '';
+  const dataLimite = item?.data_limite_docs ? formatarDataBr(item.data_limite_docs) : '';
+
+  const assunto = `Pendência de Documentos para Homologação: ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''}`;
+
+  const listaDocs =
+    faltantes.length > 0
+      ? faltantes.map((d) => `  • ${d.label}`).join('\n')
+      : '  • Nenhum documento pendente.';
+
+  const blocoPrazos = [
+    dataHomol ? `Data da homologação: ${dataHomol}` : null,
+    dataLimite ? `Prazo limite para envio dos documentos: ${dataLimite}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const corpo = [
+    'Prezados(as),',
+    '',
+    `Solicitamos o envio dos documentos pendentes abaixo referentes ao(à) colaborador(a) ${nome}${empresa}, necessários para a conclusão do processo de contratação/homologação:`,
+    '',
+    listaDocs,
+    ...(blocoPrazos ? ['', blocoPrazos] : []),
+    '',
+    'Agradecemos o retorno com urgência para evitarmos atrasos na homologação.',
+    '',
+    'Atenciosamente,',
+    'Tarhget Log Consultoria e Serviços LTDA',
+    'Fortaleza/CE',
+  ].join('\n');
+
+  return { assunto, corpo, faltantes };
+}
+
 export async function listarContratacoesBanco() {
   const { data, error } = await supabase
     .from('contratacoes_homologacao')

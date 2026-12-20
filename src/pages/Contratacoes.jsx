@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Mail, Plus, Trash2, CheckCircle2, AlertTriangle, Copy, ClipboardPaste,
-  UserCheck, Search, Sparkles, X, Save, Calendar,
+  UserCheck, Search, Sparkles, X, Save, Calendar, ChevronDown, ChevronUp, ExternalLink, Send,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -17,8 +17,10 @@ import {
   avaliarSemaforoHomologacao,
   cruzarComCadastro,
   DOCUMENTOS_CHECKLIST,
+  documentosFaltantes,
   documentosObrigatorios,
   excluirContratacaoBanco,
+  gerarEmailCobrancaDocs,
   gerarMensagemCobrancaDocs,
   listarContratacoesBanco,
   salvarContratacaoBanco,
@@ -75,6 +77,12 @@ export default function Contratacoes() {
   // Modal novo candidato manual
   const [modalNovo, setModalNovo] = useState(false);
   const [novoForm, setNovoForm] = useState(candidatoEmBranco);
+
+  // Linha expandida para editar checklist de documentos
+  const [expandidoId, setExpandidoId] = useState(null);
+
+  // Modal e-mail modelado de cobrança
+  const [modalEmail, setModalEmail] = useState(null);
 
   useEffect(() => {
     Promise.all([listarContratacoesBanco(), listarFuncionarios(), listarEmpresas()])
@@ -266,6 +274,16 @@ export default function Contratacoes() {
       () => toast.success('Mensagem com documentos faltantes copiada!'),
       () => toast.error('Não consegui copiar.'),
     );
+  }
+
+  function abrirModalEmail(item) {
+    const modelo = gerarEmailCobrancaDocs(item);
+    setModalEmail({
+      candidato: item.candidato_nome,
+      para: item.email_origem || '',
+      assunto: modelo.assunto,
+      corpo: modelo.corpo,
+    });
   }
 
   const filtrados = useMemo(() => {
@@ -466,116 +484,193 @@ export default function Contratacoes() {
             Nenhum candidato nesta visualização. Use <strong>Consultar E-mails</strong>, <strong>Colar E-mail</strong> ou <strong>Novo Candidato</strong>.
           </p>
         ) : (
-          <div className="divide-y divide-line-soft">
-            {filtrados.map((item) => {
-              const av = avaliarSemaforoHomologacao(item);
-              const obrigatorios = documentosObrigatorios(item.tipo_contratacao);
-              const entreguesSet = new Set(item.documentos_entregues || []);
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-line-soft bg-slate-50/70 text-xs uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Candidato / Empresa</th>
+                  <th className="px-4 py-3 font-semibold">Data Homologação</th>
+                  <th className="px-4 py-3 font-semibold">Homologação feita?</th>
+                  <th className="px-4 py-3 font-semibold">Falta algo?</th>
+                  <th className="px-4 py-3 text-right font-semibold">Cobrar / Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line-soft">
+                {filtrados.map((item) => {
+                  const av = avaliarSemaforoHomologacao(item);
+                  const obrigatorios = documentosObrigatorios(item.tipo_contratacao);
+                  const faltantes = documentosFaltantes(item.tipo_contratacao, item.documentos_entregues || []);
+                  const entreguesSet = new Set(item.documentos_entregues || []);
+                  const feita = item.status === 'homologado';
+                  const aberto = expandidoId === item.id;
 
-              return (
-                <div key={item.id} className="space-y-3 p-5">
-                  <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-semibold text-ink">{item.candidato_nome}</h3>
-                        <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${SEMAFORO_ESTILO[av.nivel]}`}>
-                          {av.label}
-                        </span>
-                        <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                          {item.tipo_contratacao}
-                        </span>
-                        {item.funcionario_id && (
-                          <span className="rounded bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700">
-                            No cadastro
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-500">
-                        {[
-                          item.cpf ? `CPF: ${item.cpf}` : null,
-                          item.empresa_nome || null,
-                          item.cargo || null,
-                          item.email_origem ? `E-mail: ${item.email_origem}` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' • ')}
-                      </p>
-                    </div>
+                  return (
+                    <>
+                      <tr key={item.id} className="hover:bg-slate-50/60">
+                        <td className="px-4 py-3 align-top">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-ink">{item.candidato_nome}</span>
+                            <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${SEMAFORO_ESTILO[av.nivel]}`}>
+                              {av.label}
+                            </span>
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
+                              {item.tipo_contratacao}
+                            </span>
+                            {item.funcionario_id && (
+                              <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700">
+                                No cadastro
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-slate-500">
+                            {[
+                              item.empresa_nome || null,
+                              item.cargo || null,
+                              item.cpf ? `CPF: ${item.cpf}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' • ') || 'Sem empresa vinculada'}
+                          </p>
+                        </td>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="flex items-center gap-1.5 text-xs">
-                        <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                        <span className="text-slate-500">Homologação:</span>
-                        <input
-                          type="date"
-                          value={item.data_homologacao || ''}
-                          onChange={(e) => atualizarItem(item, { data_homologacao: e.target.value || null })}
-                          className="h-7 rounded border border-line bg-white px-2 text-xs text-ink"
-                        />
-                      </div>
-                      <div className="flex items-center gap-1.5 text-xs">
-                        <span className="text-slate-500">Limite docs:</span>
-                        <input
-                          type="date"
-                          value={item.data_limite_docs || ''}
-                          onChange={(e) => atualizarItem(item, { data_limite_docs: e.target.value || null })}
-                          className="h-7 rounded border border-line bg-white px-2 text-xs text-ink"
-                        />
-                      </div>
-                      <Button size="sm" variant="secondary" onClick={() => copiarCobranca(item)}>
-                        <Copy className="h-3.5 w-3.5" />
-                        Copiar cobrança
-                      </Button>
-                      {item.status !== 'homologado' && (
-                        <Button
-                          size="sm"
-                          onClick={() => atualizarItem(item, { status: 'homologado' })}
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Marcar Homologado
-                        </Button>
+                        <td className="px-4 py-3 align-top">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                              <input
+                                type="date"
+                                value={item.data_homologacao || ''}
+                                onChange={(e) => atualizarItem(item, { data_homologacao: e.target.value || null })}
+                                className="h-7 rounded border border-line bg-white px-2 text-xs text-ink"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                              <span>Limite docs:</span>
+                              <input
+                                type="date"
+                                value={item.data_limite_docs || ''}
+                                onChange={(e) => atualizarItem(item, { data_limite_docs: e.target.value || null })}
+                                className="h-6 rounded border border-line bg-white px-1.5 text-[11px] text-ink"
+                              />
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3 align-top">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              atualizarItem(item, {
+                                status: feita ? (faltantes.length === 0 ? 'pronto' : 'pendente') : 'homologado',
+                              })
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                              feita
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                            }`}
+                            title="Clique para alternar se a homologação já foi feita"
+                          >
+                            {feita ? (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Sim — Feita
+                              </>
+                            ) : (
+                              <>
+                                <AlertTriangle className="h-3.5 w-3.5" />
+                                Não — Pendente
+                              </>
+                            )}
+                          </button>
+                        </td>
+
+                        <td className="px-4 py-3 align-top max-w-xs">
+                          {faltantes.length === 0 ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Nada falta
+                            </span>
+                          ) : (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">
+                                Faltam {faltantes.length}:
+                              </span>
+                              <p className="text-xs leading-relaxed text-rose-700">
+                                {faltantes.map((d) => d.label).join(', ')}
+                              </p>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setExpandidoId(aberto ? null : item.id)}
+                            className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-ink"
+                          >
+                            {aberto ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                            {aberto ? 'Ocultar checklist' : `Marcar docs (${entreguesSet.size}/${obrigatorios.length})`}
+                          </button>
+                        </td>
+
+                        <td className="px-4 py-3 text-right align-top">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <Button size="sm" onClick={() => abrirModalEmail(item)}>
+                              <Send className="h-3.5 w-3.5" />
+                              Cobrar E-mail
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={() => copiarCobranca(item)} title="Copiar mensagem rápida para WhatsApp">
+                              <Copy className="h-3.5 w-3.5" />
+                              WhatsApp
+                            </Button>
+                            <button
+                              type="button"
+                              onClick={() => remover(item.id)}
+                              className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              title="Remover"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {aberto && (
+                        <tr key={`${item.id}-docs`} className="bg-slate-50/70">
+                          <td colSpan={5} className="px-4 py-3">
+                            <div className="flex flex-wrap gap-1.5">
+                              {obrigatorios.map((doc) => {
+                                const ok = entreguesSet.has(doc.id);
+                                return (
+                                  <button
+                                    key={doc.id}
+                                    type="button"
+                                    onClick={() => toggleDocumento(item, doc.id)}
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                                      ok
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                        : 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100/70'
+                                    }`}
+                                  >
+                                    <span>{ok ? '✓' : '✕'}</span>
+                                    <span>{doc.label}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {(item.data_admissao || item.observacoes || item.email_origem) && (
+                              <p className="mt-2 text-xs text-slate-500">
+                                {item.data_admissao ? `Admissão prevista: ${formatarDataBr(item.data_admissao)}. ` : ''}
+                                {item.email_origem ? `E-mail origem: ${item.email_origem}. ` : ''}
+                                {item.observacoes}
+                              </p>
+                            )}
+                          </td>
+                        </tr>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => remover(item.id)}
-                        className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                        title="Remover"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Checklist interativo de documentos */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {obrigatorios.map((doc) => {
-                      const ok = entreguesSet.has(doc.id);
-                      return (
-                        <button
-                          key={doc.id}
-                          type="button"
-                          onClick={() => toggleDocumento(item, doc.id)}
-                          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            ok
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                              : 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100/70'
-                          }`}
-                        >
-                          <span>{ok ? '✓' : '✕'}</span>
-                          <span>{doc.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {(item.data_admissao || item.observacoes) && (
-                    <p className="text-xs text-slate-500">
-                      {item.data_admissao ? `Admissão prevista: ${formatarDataBr(item.data_admissao)}. ` : ''}
-                      {item.observacoes}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
+                    </>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </Panel>
@@ -724,6 +819,79 @@ export default function Contratacoes() {
                 <Save className="h-4 w-4" />
                 Salvar Candidato
               </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal E-mail Modelado de Cobrança */}
+      {modalEmail && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-2xl rounded-2xl border border-line bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
+              <h3 className="text-base font-semibold text-ink">
+                E-mail de Cobrança — {modalEmail.candidato}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModalEmail(null)}
+                className="text-slate-400 hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-3 p-5">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Para (e-mail)</label>
+                <input
+                  type="email"
+                  value={modalEmail.para}
+                  onChange={(e) => setModalEmail({ ...modalEmail, para: e.target.value })}
+                  placeholder="email@empresa.com.br"
+                  className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Assunto</label>
+                <input
+                  type="text"
+                  value={modalEmail.assunto}
+                  onChange={(e) => setModalEmail({ ...modalEmail, assunto: e.target.value })}
+                  className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Corpo do E-mail</label>
+                <textarea
+                  rows={12}
+                  value={modalEmail.corpo}
+                  onChange={(e) => setModalEmail({ ...modalEmail, corpo: e.target.value })}
+                  className="w-full rounded-lg border border-line p-3 text-sm focus:border-brand focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft px-5 py-4">
+              <Button variant="secondary" onClick={() => setModalEmail(null)}>Fechar</Button>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  const texto = `Assunto: ${modalEmail.assunto}\n\n${modalEmail.corpo}`;
+                  navigator.clipboard.writeText(texto).then(
+                    () => toast.success('Assunto e corpo do e-mail copiados!'),
+                    () => toast.error('Não consegui copiar.'),
+                  );
+                }}
+              >
+                <Copy className="h-4 w-4" />
+                Copiar Assunto e Corpo
+              </Button>
+              <a
+                href={`mailto:${encodeURIComponent(modalEmail.para || '')}?subject=${encodeURIComponent(modalEmail.assunto)}&body=${encodeURIComponent(modalEmail.corpo)}`}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-4 text-sm font-medium text-white hover:opacity-90"
+              >
+                <ExternalLink className="h-4 w-4" />
+                Abrir no E-mail
+              </a>
             </div>
           </div>
         </div>

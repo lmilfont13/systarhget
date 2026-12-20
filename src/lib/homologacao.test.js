@@ -4,6 +4,7 @@ import {
   cruzarComCadastro,
   documentosFaltantes,
   documentosObrigatorios,
+  gerarEmailCobrancaDocs,
   gerarMensagemCobrancaDocs,
 } from './homologacao';
 
@@ -56,5 +57,19 @@ describe('homologacao', () => {
     expect(msg).toContain('Dados Bancários');
     expect(msg).toContain('PIS / PASEP / NIT');
     expect(msg).toContain('22/12/2026');
+  });
+
+  it('gera modelo de e-mail completo para cobrança de documentos faltantes', () => {
+    const email = gerarEmailCobrancaDocs({
+      candidato_nome: 'Mirna Dierle',
+      empresa_nome: 'M. Dias Branco',
+      tipo_contratacao: 'Autônomo',
+      documentos_entregues: ['rg', 'cpf'],
+      data_homologacao: '2026-12-22',
+    });
+    expect(email.assunto).toContain('Mirna Dierle');
+    expect(email.assunto).toContain('22/12/2026');
+    expect(email.corpo).toContain('Comprovante de Residência');
+    expect(email.corpo).toContain('Tarhget Log');
   });
 });
