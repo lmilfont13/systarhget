@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   FileText, Plus, Trash2, Download, Building2, Receipt, Files, Sparkles,
-  Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check,
+  Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check, Search,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { listarEmpresas } from '../lib/dados';
@@ -107,6 +107,7 @@ export default function Reembolsos() {
   const [clienteAtivoId, setClienteAtivoId] = useState(() => (stInicial ? '' : tomadores[0]?.id || ''));
   const [mostrarCabecalho, setMostrarCabecalho] = useState(false);
   const [mostrarAnexos, setMostrarAnexos] = useState(false);
+  const [buscaCliente, setBuscaCliente] = useState('');
 
   const [numeroRecibo, setNumeroRecibo] = useState(proximoNumeroRecibo);
   const [dataEmissao, setDataEmissao] = useState(hojeBr);
@@ -182,6 +183,21 @@ export default function Reembolsos() {
       toast.success('Dados dos envios carregados para emissão do recibo e formulário SPAR.');
     }
   }, [stInicial]);
+
+  const tomadoresFiltrados = useMemo(() => {
+    const q = normalizarTexto(buscaCliente);
+    const ordenados = [...tomadores].sort((a, b) =>
+      String(a.cliente || a.razaoSocial || '').localeCompare(
+        String(b.cliente || b.razaoSocial || ''),
+        'pt-BR',
+        { sensitivity: 'base' },
+      ),
+    );
+    if (!q) return ordenados;
+    return ordenados.filter((t) =>
+      normalizarTexto([t.cliente, t.razaoSocial, t.contato, t.cnpj, t.label].join(' ')).includes(q),
+    );
+  }, [tomadores, buscaCliente]);
 
   const totalGeral = useMemo(
     () => itens.reduce((acc, i) => acc + (Number(i.qtd) || 0) * (Number(i.valorUnit) || 0), 0),
@@ -527,9 +543,22 @@ export default function Reembolsos() {
         }
       >
         <div className="space-y-4 p-5">
+          {tomadores.length > 4 && (
+            <div className="relative max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={buscaCliente}
+                onChange={(e) => setBuscaCliente(e.target.value)}
+                placeholder="Buscar cliente, razão social, contato ou CNPJ..."
+                className="h-8 w-full rounded-lg border border-line bg-white pl-8 pr-3 text-xs text-ink"
+              />
+            </div>
+          )}
+
           {/* Cards dos clientes cadastrados */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {tomadores.map((t) => {
+            {tomadoresFiltrados.map((t) => {
               const ativo = clienteAtivoId === t.id;
               return (
                 <div
