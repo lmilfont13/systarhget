@@ -25,6 +25,7 @@ import { PageHeader, Panel, Button } from '../components/ui';
 import ModelosAnexadosPanel from '../components/ModelosAnexadosPanel';
 import {
   gerarPdfFormularioSpar,
+  gerarPdfNotaDebito,
   gerarPdfReciboTarhget,
   TIPOS_DESPESA_SPAR,
 } from '../pdf/reembolsosPdf';
@@ -452,13 +453,21 @@ export default function Reembolsos() {
         const bytesSpar = await gerarPdfFormularioSpar(dados);
         baixarPdf(bytesSpar, `formulario-spar-${slug}.pdf`);
       }
+      if (qual === 'nd') {
+        const bytesNd = await gerarPdfNotaDebito(dados);
+        baixarPdf(bytesNd, `nota-debito-${numeroRecibo}-${slug}.pdf`);
+        registrarNumeroRecibo(numeroRecibo);
+        setNumeroRecibo(proximoNumeroRecibo());
+      }
 
       toast.success(
         qual === 'ambos'
           ? 'Os 2 modelos (Recibo Tarhget + Formulário SPAR) foram gerados!'
           : qual === 'recibo'
             ? 'Modelo 1 (Recibo Tarhget) gerado!'
-            : 'Modelo 2 (Formulário SPAR) gerado!',
+            : qual === 'nd'
+              ? 'Modelo 3 (Nota de Débito) gerado!'
+              : 'Modelo 2 (Formulário SPAR) gerado!',
       );
     } catch (err) {
       console.error('Erro ao gerar PDF de reembolso:', err);
@@ -932,9 +941,9 @@ export default function Reembolsos() {
         </div>
       </Panel>
 
-      {/* PASSO 3: Escolher um dos 2 Modelos Base e Emitir */}
+      {/* PASSO 3: Escolher Modelo de Recibo e Emitir */}
       <Panel title="3. Escolha o Modelo de Recibo e Emita" icon={Files}>
-        <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-2 lg:grid-cols-4">
           <div className="flex flex-col justify-between rounded-xl border border-line bg-white p-4">
             <div>
               <span className="inline-block rounded bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
@@ -942,12 +951,12 @@ export default function Reembolsos() {
               </span>
               <h3 className="mt-2 text-sm font-semibold text-ink">Recibo de Reembolso (Tarhget)</h3>
               <p className="mt-1 text-xs text-slate-500">
-                Recibo oficial Tarhget com Nº {numeroRecibo}, dados bancários Nubank, dados do tomador e carimbo.
+                Recibo oficial Tarhget com Nº {numeroRecibo}, dados bancários Nubank, tomador e carimbo.
               </p>
             </div>
             <Button className="mt-4 w-full" variant="secondary" disabled={gerando} onClick={() => emitir('recibo')}>
               <Receipt className="h-4 w-4" />
-              Baixar Modelo 1 (PDF)
+              Baixar Recibo
             </Button>
           </div>
 
@@ -958,24 +967,39 @@ export default function Reembolsos() {
               </span>
               <h3 className="mt-2 text-sm font-semibold text-ink">Formulário SPAR Brasil (Planilha)</h3>
               <p className="mt-1 text-xs text-slate-500">
-                Formulário de Reembolso e Prestação de Contas SPAR com grade, resumo por categoria e carimbo.
+                Formulário de Reembolso SPAR com grade, resumo por categoria e carimbo.
               </p>
             </div>
             <Button className="mt-4 w-full" variant="secondary" disabled={gerando} onClick={() => emitir('spar')}>
               <FileText className="h-4 w-4" />
-              Baixar Modelo 2 (PDF)
+              Baixar SPAR
+            </Button>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-xl border border-line bg-white p-4">
+            <div>
+              <span className="inline-block rounded bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                Modelo 3
+              </span>
+              <h3 className="mt-2 text-sm font-semibold text-ink">Nota de Débito (POP / Geral)</h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Layout Nota de Débito Nº {numeroRecibo} com tabela de datas/envios, Nubank e carimbo.
+              </p>
+            </div>
+            <Button className="mt-4 w-full" variant="secondary" disabled={gerando} onClick={() => emitir('nd')}>
+              <FileText className="h-4 w-4" />
+              Baixar Nota de Débito
             </Button>
           </div>
 
           <div className="flex flex-col justify-between rounded-xl border border-brand-200 bg-brand-50/40 p-4">
             <div>
               <span className="inline-block rounded bg-brand-600 px-2 py-0.5 text-[11px] font-semibold text-white">
-                Completo
+                Combo SPAR
               </span>
-              <h3 className="mt-2 text-sm font-semibold text-ink">Emitir os 2 Modelos Juntos</h3>
+              <h3 className="mt-2 text-sm font-semibold text-ink">Recibo + Formulário SPAR</h3>
               <p className="mt-1 text-xs text-slate-600">
-                Gera e baixa o <strong>Recibo Tarhget</strong> e o <strong>Formulário SPAR</strong> de uma vez para{' '}
-                <strong>{cliente || 'o cliente'}</strong> ({formatarMoeda(totalGeral)}).
+                Baixa os 2 PDFs juntos para <strong>{cliente || 'o cliente'}</strong> ({formatarMoeda(totalGeral)}).
               </p>
             </div>
             <Button className="mt-4 w-full" disabled={gerando} onClick={() => emitir('ambos')}>

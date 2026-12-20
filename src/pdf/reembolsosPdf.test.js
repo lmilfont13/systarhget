@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gerarPdfFormularioSpar, gerarPdfReciboTarhget } from './reembolsosPdf';
+import { gerarPdfFormularioSpar, gerarPdfNotaDebito, gerarPdfReciboTarhget } from './reembolsosPdf';
 
 const exemplo = {
   numeroRecibo: '0005393',
@@ -36,6 +36,12 @@ describe('reembolsosPdf', () => {
 
   it('gera PDF do Formulário de Reembolso SPAR Brasil', async () => {
     const bytes = await gerarPdfFormularioSpar(exemplo);
+    expect(bytes).toBeInstanceOf(Uint8Array);
+    expect(bytes.length).toBeGreaterThan(1000);
+  });
+
+  it('gera PDF da Nota de Débito (POP / Geral)', async () => {
+    const bytes = await gerarPdfNotaDebito(exemplo);
     expect(bytes).toBeInstanceOf(Uint8Array);
     expect(bytes.length).toBeGreaterThan(1000);
   });

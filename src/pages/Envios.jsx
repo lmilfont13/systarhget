@@ -463,28 +463,32 @@ export default function Envios() {
 
   function abrirReembolsoEmpresa(grupo) {
     const emp = mapaEmpresas.get(grupo.empresaId);
-    const rastreios = grupo.itens
-      .map((i) => i.envio?.rastreio)
-      .filter(Boolean)
-      .slice(0, 8)
-      .join(', ');
-    const sufixo = grupo.itens.length > 8 ? '...' : '';
+    const itensIndividuais = grupo.itens.map((i) => {
+      const e = i.envio || {};
+      const func = mapaFuncionarios.get(i.promotorId);
+      const dataBr = formatarDataBr(e.data) || endDateBr;
+      const servico = e.servico || 'Correios';
+      const rastreio = e.rastreio ? `rastreio: ${e.rastreio}` : '';
+      const destino = [e.cidade, e.estado].filter(Boolean).join('/');
+      const nomePromotor = func?.nome || e.destinatario || '';
+      const desc = `${servico} ${dataBr} ${rastreio} ref. ao envio para o colaborador${destino ? ` de ${destino}` : ''}${nomePromotor ? ` : ${nomePromotor}` : ''}`.replace(/\s+/g, ' ').trim();
+      return {
+        data: dataBr,
+        job: 'ENVIOS CORREIOS',
+        descricao: desc,
+        tipoDespesa: 'Outras despesas',
+        qtd: 1,
+        valorUnit: Number((Number(i.valorCobrado) || 0).toFixed(2)),
+      };
+    });
+
     navigate('/reembolsos', {
       state: {
         origemEnvios: true,
         cliente: grupo.empresaNome,
         tomadorRazaoSocial: emp?.nome || grupo.empresaNome,
         tomadorCnpj: emp?.cnpj || grupo.empresaCnpj || '',
-        itens: [
-          {
-            data: endDateBr,
-            job: 'ENVIOS MANDA BEM',
-            descricao: `Envios de materiais / cartas (${grupo.quantidade} postagens de ${startDateBr} a ${endDateBr})${rastreios ? `: ${rastreios}${sufixo}` : ''}`,
-            tipoDespesa: 'Outras despesas',
-            qtd: 1,
-            valorUnit: Number(grupo.totalCobrado.toFixed(2)),
-          },
-        ],
+        itens: itensIndividuais,
       },
     });
   }

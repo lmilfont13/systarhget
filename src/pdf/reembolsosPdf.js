@@ -41,6 +41,20 @@ export const TOMADORES_PADRAO = [
     email: 'trozario@evertrade.com.br',
     sparEmpresa: 'temporarios',
   },
+  {
+    id: 'pop-trade',
+    label: 'POP TRADE — Barbara Carvalho',
+    cliente: 'POP TRADE',
+    cidade: 'SAO PAULO',
+    gestor: '',
+    razaoSocial: 'POP TRADE MARKETING E CONSULTORIA LTDA',
+    cnpj: '07.272.350/0001-56',
+    endereco: 'Rua Luis Correa de Melo, 92 - Andar 26 Vila Cruzeiro - São Paulo/SP CEP: 04726-220',
+    contato: 'Barbara Carvalho | RH Atende',
+    telefone: '21 97482-6253',
+    email: '',
+    sparEmpresa: 'temporarios',
+  },
 ];
 
 function txt(v, max = 200) {
@@ -506,6 +520,138 @@ export async function gerarPdfFormularioSpar(dados) {
   desenharCaixa(dx, fy - 140, colDirW, 62);
   page.drawText('SPAR', { x: dx + 38, y: fy - 114, size: 34, font: fontObliqueBold, color: azulLogo });
   page.drawText('BRASIL', { x: dx + 40, y: fy - 128, size: 11, font: fontObliqueBold, color: azulLogo });
+
+  return pdf.save();
+}
+
+/**
+ * Gera o PDF no modelo "NOTA DE DÉBITO" (padrão POP / Geral).
+ */
+export async function gerarPdfNotaDebito(dados) {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const carimboImg = await embutirCarimbo(pdf);
+
+  const W = 595.28;
+  const H = 841.89;
+  const M = 42;
+  const larguraUtil = W - M * 2;
+  const page = pdf.addPage([W, H]);
+
+  const preto = rgb(0.08, 0.09, 0.11);
+  const branco = rgb(1, 1, 1);
+  const amarelo = rgb(0.98, 0.78, 0.12);
+  const texto = rgb(0.12, 0.14, 0.18);
+
+  const caixa = (x, yBottom, w, h, fill, esp = 0.75) => {
+    if (fill) page.drawRectangle({ x, y: yBottom, width: w, height: h, color: fill });
+    page.drawLine({ start: { x, y: yBottom }, end: { x: x + w, y: yBottom }, thickness: esp, color: preto });
+    page.drawLine({ start: { x, y: yBottom + h }, end: { x: x + w, y: yBottom + h }, thickness: esp, color: preto });
+    page.drawLine({ start: { x, y: yBottom }, end: { x, y: yBottom + h }, thickness: esp, color: preto });
+    page.drawLine({ start: { x: x + w, y: yBottom }, end: { x: x + w, y: yBottom + h }, thickness: esp, color: preto });
+  };
+
+  // Moldura externa
+  caixa(M - 10, 145, larguraUtil + 20, H - 185, null, 1.4);
+
+  // Cabeçalho: Carimbo à esquerda + NOTA DE DÉBITO à direita
+  let y = H - 55;
+  if (carimboImg) {
+    page.drawImage(carimboImg, { x: M + 18, y: y - 72, width: 150, height: 75 });
+  }
+
+  page.drawText('NOTA DE DEBITO', { x: W - M - 160, y: y - 16, size: 11, font: fontBold, color: preto });
+  page.drawText('NUMERO', { x: W - M - 185, y: y - 46, size: 8.5, font, color: texto });
+  caixa(W - M - 100, y - 50, 96, 15);
+  page.drawText(txt(dados.numeroRecibo || '001', 16), { x: W - M - 64, y: y - 46, size: 8.5, font: fontBold, color: texto });
+
+  page.drawText('DATA DE EMISSAO', { x: W - M - 185, y: y - 66, size: 8.5, font, color: texto });
+  caixa(W - M - 100, y - 70, 96, 15);
+  page.drawText(txt(dados.dataEmissao || '', 14), { x: W - M - 78, y: y - 66, size: 8.5, font, color: texto });
+
+  // Dados do Tomador
+  y -= 92;
+  const linhaSub = (rot, val, x, yy, wCampo) => {
+    page.drawText(rot, { x, y: yy, size: 8, font: fontBold, color: texto });
+    const startX = x + 68;
+    page.drawLine({ start: { x: startX, y: yy - 2 }, end: { x: x + wCampo, y: yy - 2 }, thickness: 0.6, color: preto });
+    page.drawText(txt(val, 52), { x: startX + 3, y: yy, size: 8, font, color: texto });
+  };
+
+  linhaSub('Razao Social:', dados.tomadorRazaoSocial, M, y, larguraUtil);
+  y -= 16;
+  linhaSub('Endereco:', dados.tomadorEndereco, M, y, 290);
+  linhaSub('Cidade:', dados.cidade, M + 305, y, larguraUtil - 305);
+  y -= 16;
+  linhaSub('CNPJ:', dados.tomadorCnpj, M, y, 290);
+  linhaSub('Inscricao Est:', 'ISENTA', M + 305, y, larguraUtil - 305);
+
+  // Tabela preta + amarela: DATA | DESCRICAO DA DESPESA | VALOR
+  y -= 26;
+  const colDataW = 68;
+  const colValW = 86;
+  const colDescW = larguraUtil - colDataW - colValW;
+
+  caixa(M, y - 16, colDataW, 16, preto);
+  caixa(M + colDataW, y - 16, colDescW, 16, preto);
+  caixa(M + colDataW + colDescW, y - 16, colValW, 16, preto);
+  page.drawText('DATA', { x: M + 18, y: y - 11, size: 8, font: fontBold, color: branco });
+  page.drawText('DESCRICAO DA DESPESA', { x: M + colDataW + 115, y: y - 11, size: 8, font: fontBold, color: branco });
+  page.drawText('VALOR', { x: M + colDataW + colDescW + 26, y: y - 11, size: 8, font: fontBold, color: branco });
+  y -= 16;
+
+  const itens = Array.isArray(dados.itens) ? dados.itens : [];
+  const totalLinhas = Math.max(14, itens.length);
+  let totalGeral = 0;
+
+  for (let i = 0; i < totalLinhas; i += 1) {
+    const item = itens[i];
+    const descLinhas = item ? quebrarLinhas(item.descricao || '', 62) : [''];
+    const altLinha = item ? Math.max(16, descLinhas.length * 10 + 6) : 16;
+    if (y - altLinha < 305) break;
+
+    caixa(M, y - altLinha, colDataW, altLinha);
+    caixa(M + colDataW, y - altLinha, colDescW, altLinha);
+    caixa(M + colDataW + colDescW, y - altLinha, colValW, altLinha);
+
+    if (item) {
+      const sub = (Number(item.qtd) || 1) * (Number(item.valorUnit) || 0);
+      totalGeral += sub;
+      page.drawText(txt(item.data || dados.dataEmissao || '', 12), { x: M + 8, y: y - 11, size: 7.8, font, color: texto });
+      for (let li = 0; li < descLinhas.length; li += 1) {
+        page.drawText(descLinhas[li], { x: M + colDataW + 6, y: y - 11 - li * 10, size: 7.8, font: fontBold, color: texto });
+      }
+      page.drawText(formatarMoeda(sub), { x: M + colDataW + colDescW + 10, y: y - 11, size: 8, font: fontBold, color: texto });
+    }
+    y -= altLinha;
+  }
+
+  // Linha TOTAL amarela
+  caixa(M, y - 16, colDataW + colDescW, 16, amarelo);
+  caixa(M + colDataW + colDescW, y - 16, colValW, 16, amarelo);
+  page.drawText('TOTAL', { x: M + colDataW + 145, y: y - 11, size: 8.5, font: fontBold, color: preto });
+  page.drawText(formatarMoeda(totalGeral), { x: M + colDataW + colDescW + 10, y: y - 11, size: 8.5, font: fontBold, color: preto });
+
+  // Observações + Dados Bancários + Carimbo
+  const obsY = 278;
+  page.drawText('OBSERVACOES', { x: M + 8, y: obsY, size: 7.5, font: fontBold, color: preto });
+  caixa(M, obsY - 56, larguraUtil, 52, null, 1.4);
+  page.drawText('DADOS BANCARIOS PARA DEPOSITO / PIX:', { x: M + 6, y: obsY - 16, size: 7.5, font: fontBold, color: preto });
+  page.drawText('BANCO: NUBANK  |  AGENCIA: 0001  |  CONTA CORRENTE: 854654457-5', { x: M + 6, y: obsY - 29, size: 7.5, font: fontBold, color: texto });
+  page.drawText('TARHGET LOG CONSULTORIA E SERVICOS LTDA  |  CNPJ: 28.037.608/0001-00', { x: M + 6, y: obsY - 42, size: 7.2, font, color: texto });
+
+  page.drawText('Recebi (emos) do Fornecedor informado, os comprovantes constantes na NOTA DE DEBITO', {
+    x: M,
+    y: obsY - 70,
+    size: 7.5,
+    font: fontBold,
+    color: preto,
+  });
+  if (carimboImg) {
+    page.drawImage(carimboImg, { x: M + 6, y: 152, width: 132, height: 66 });
+  }
+  page.drawText('ASSINATURA E CARIMBO DA AFILIADA', { x: M - 8, y: 134, size: 7.2, font: fontBold, color: preto });
 
   return pdf.save();
 }
