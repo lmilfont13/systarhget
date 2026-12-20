@@ -162,6 +162,9 @@ function mapearTomadorDoBanco(row) {
   return {
     id: row.id,
     label: row.label,
+    cliente: row.cliente || '',
+    cidade: row.cidade || 'FORTALEZA',
+    gestor: row.gestor || '',
     razaoSocial: row.razao_social || '',
     cnpj: row.cnpj || '',
     endereco: row.endereco || '',
@@ -215,6 +218,9 @@ export async function salvarTomadorBanco(tomador) {
   const payload = {
     id: tomador.id,
     label: tomador.label,
+    cliente: tomador.cliente || '',
+    cidade: tomador.cidade || 'FORTALEZA',
+    gestor: tomador.gestor || '',
     razao_social: tomador.razaoSocial || '',
     cnpj: tomador.cnpj || '',
     endereco: tomador.endereco || '',
@@ -230,4 +236,12 @@ export async function salvarTomadorBanco(tomador) {
     .single();
   if (error) throw error;
   return mapearTomadorDoBanco(data);
+}
+
+export async function excluirTomadorBanco(id) {
+  const { error } = await supabase
+    .from('tomadores_reembolso')
+    .delete()
+    .eq('id', id);
+  if (error) throw error;
 }

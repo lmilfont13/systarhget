@@ -15,7 +15,10 @@ export const TIPOS_DESPESA_SPAR = [
 export const TOMADORES_PADRAO = [
   {
     id: 'sb-monique',
-    label: 'SB Serviços Temp. LTDA — Monique Alves (Wella)',
+    label: 'WELLA — Monique Alves (SB Serviços Temp.)',
+    cliente: 'WELLA',
+    cidade: 'FORTALEZA',
+    gestor: '',
     razaoSocial: 'SB SERVICOS TEMP. LTDA',
     cnpj: '02.859.937/0001-42',
     endereco: 'Av. Brig. Faria Lima, 2369 Conj 1102 Sala 02 - Jardim Paulistano - São Paulo/SP CEP: 01452-922',
@@ -26,7 +29,10 @@ export const TOMADORES_PADRAO = [
   },
   {
     id: 'sb-thiago',
-    label: 'SB Serviços Temp. LTDA — Thiago Favacho (Ever Promo)',
+    label: 'TIROLEZ — Thiago Favacho (SB Serviços Temp.)',
+    cliente: 'TIROLEZ',
+    cidade: 'FORTALEZA',
+    gestor: '',
     razaoSocial: 'SB SERVICOS TEMP. LTDA',
     cnpj: '02.859.937/0001-42',
     endereco: 'Ever Promo Sb Serviços Temp. LTDA - Av. Brig. Faria Lima, 2369 Conj 1102 Sala 02 - Jardim Paulistano - São Paulo/SP CEP: 01452-922',

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   FileText, Plus, Trash2, Download, Building2, Receipt, Files, Sparkles,
-  Settings2, Edit2, X, Save, BookmarkPlus, Zap,
+  Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { listarEmpresas } from '../lib/dados';
@@ -12,6 +12,7 @@ import {
   carregarTomadoresSalvos,
   competenciaPorOffset,
   excluirModeloBanco,
+  excluirTomadorBanco,
   listarModelosBanco,
   listarTomadoresBanco,
   resolverVariaveisModelo,
@@ -102,12 +103,15 @@ export default function Reembolsos() {
   const [empresas, setEmpresas] = useState([]);
   const [tomadores, setTomadores] = useState(carregarTomadoresSalvos);
   const [modelos, setModelos] = useState(carregarModelosDespesa);
+  const [clienteAtivoId, setClienteAtivoId] = useState(() => (stInicial ? '' : tomadores[0]?.id || ''));
+  const [mostrarCabecalho, setMostrarCabecalho] = useState(false);
+  const [mostrarAnexos, setMostrarAnexos] = useState(false);
 
   const [numeroRecibo, setNumeroRecibo] = useState(proximoNumeroRecibo);
   const [dataEmissao, setDataEmissao] = useState(hojeBr);
   const [vencimento, setVencimento] = useState('');
-  const [cliente, setCliente] = useState(() => stInicial?.cliente || 'WELLA');
-  const [cidade, setCidade] = useState('FORTALEZA');
+  const [cliente, setCliente] = useState(() => stInicial?.cliente || tomadores[0]?.cliente || 'WELLA');
+  const [cidade, setCidade] = useState(() => tomadores[0]?.cidade || 'FORTALEZA');
   const [competencia, setCompetencia] = useState(() => stInicial?.competencia || competenciaPorOffset(0));
 
   const [tomadorRazaoSocial, setTomadorRazaoSocial] = useState(
@@ -121,8 +125,8 @@ export default function Reembolsos() {
   const [tomadorTelefone, setTomadorTelefone] = useState(tomadores[0]?.telefone || '');
   const [tomadorEmail, setTomadorEmail] = useState(tomadores[0]?.email || '');
 
-  const [sparEmpresa, setSparEmpresa] = useState('temporarios');
-  const [gestor, setGestor] = useState('');
+  const [sparEmpresa, setSparEmpresa] = useState(() => tomadores[0]?.sparEmpresa || 'temporarios');
+  const [gestor, setGestor] = useState(() => tomadores[0]?.gestor || '');
   const [importanciaAdiantada, setImportanciaAdiantada] = useState(0);
   const [tiposCusto, setTiposCusto] = useState({
     administrativo: true,
@@ -138,7 +142,7 @@ export default function Reembolsos() {
   );
   const [gerando, setGerando] = useState(false);
 
-  // Modal de gerenciamento de modelos
+  // Modal de gerenciamento de modelos de despesa
   const [modalModelos, setModalModelos] = useState(false);
   const [editModelo, setEditModelo] = useState(modeloEmBranco);
   const nomeModeloRef = useRef(null);
@@ -183,20 +187,52 @@ export default function Reembolsos() {
     [itens],
   );
 
-  function selecionarTomadorPorId(id) {
-    const padrao = tomadores.find((t) => t.id === id);
-    if (padrao) {
-      setTomadorRazaoSocial(padrao.razaoSocial || '');
-      setTomadorCnpj(padrao.cnpj || '');
-      setTomadorEndereco(padrao.endereco || '');
-      setTomadorContato(padrao.contato || '');
-      setTomadorTelefone(padrao.telefone || '');
-      setTomadorEmail(padrao.email || '');
-      if (padrao.sparEmpresa) setSparEmpresa(padrao.sparEmpresa);
+  function selecionarClienteCabecalho(id, { atualizarDespesa = true } = {}) {
+    const t = tomadores.find((x) => x.id === id);
+    if (t) {
+      const novoCliente = t.cliente || cliente;
+      const novaCidade = t.cidade || 'FORTALEZA';
+      setClienteAtivoId(t.id);
+      setCliente(novoCliente);
+      setCidade(novaCidade);
+      setGestor(t.gestor || '');
+      setTomadorRazaoSocial(t.razaoSocial || '');
+      setTomadorCnpj(t.cnpj || '');
+      setTomadorEndereco(t.endereco || '');
+      setTomadorContato(t.contato || '');
+      setTomadorTelefone(t.telefone || '');
+      setTomadorEmail(t.email || '');
+      if (t.sparEmpresa) setSparEmpresa(t.sparEmpresa);
+
+      // Se não há despesas preenchidas ainda e existe um modelo vinculado a este cliente, aplica automático
+      if (atualizarDespesa) {
+        const modeloVinculado = modelos.find((m) => m.tomadorId === t.id);
+        const vazio = itens.length === 1 && !itens[0].descricao && !itens[0].valorUnit;
+        if (modeloVinculado && vazio) {
+          setItens([
+            {
+              ...itens[0],
+              job: modeloVinculado.job || 'REEMBOLSO',
+              descricao: resolverVariaveisModelo(modeloVinculado.descricao, {
+                competencia,
+                data: dataEmissao,
+                cliente: novoCliente,
+                cidade: novaCidade,
+              }),
+              templateDescricao: modeloVinculado.descricao,
+              tipoDespesa: modeloVinculado.tipoDespesa || 'Outras despesas',
+              qtd: Number(modeloVinculado.qtd) || 1,
+              valorUnit: Number(modeloVinculado.valorUnit) || 0,
+            },
+          ]);
+        }
+      }
       return true;
     }
+
     const emp = empresas.find((e) => e.id === id);
     if (emp) {
+      setClienteAtivoId('');
       setTomadorRazaoSocial(emp.nome || '');
       setTomadorCnpj(emp.cnpj || '');
       setTomadorEndereco(emp.endereco || '');
@@ -206,15 +242,20 @@ export default function Reembolsos() {
     return false;
   }
 
-  async function salvarTomadorAtual() {
-    if (!tomadorRazaoSocial.trim()) {
-      toast.error('Preencha a Razão Social para salvar nos tomadores rápidos.');
+  async function salvarClienteAtual(comoNovo = false) {
+    if (!tomadorRazaoSocial.trim() && !cliente.trim()) {
+      toast.error('Preencha pelo menos o Cliente ou a Razão Social.');
       return;
     }
-    const label = [tomadorRazaoSocial.trim(), tomadorContato.trim()].filter(Boolean).join(' — ');
+    const label = [cliente.trim() || tomadorRazaoSocial.trim(), tomadorContato.split('|')[0]?.trim()]
+      .filter(Boolean)
+      .join(' — ');
     const novo = {
-      id: `custom-${Date.now()}`,
+      id: !comoNovo && clienteAtivoId ? clienteAtivoId : `cli-${Date.now()}`,
       label,
+      cliente: cliente.trim(),
+      cidade: cidade.trim() || 'FORTALEZA',
+      gestor: gestor.trim(),
       razaoSocial: tomadorRazaoSocial.trim(),
       cnpj: tomadorCnpj.trim(),
       endereco: tomadorEndereco.trim(),
@@ -225,19 +266,42 @@ export default function Reembolsos() {
     };
     try {
       const salvo = await salvarTomadorBanco(novo);
-      setTomadores((prev) => [...prev.filter((t) => t.id !== salvo.id), salvo]);
-      toast.success('Tomador salvo no banco para todos os computadores!');
+      setTomadores((prev) => {
+        const existe = prev.some((t) => t.id === salvo.id);
+        return existe ? prev.map((t) => (t.id === salvo.id ? salvo : t)) : [...prev, salvo];
+      });
+      setClienteAtivoId(salvo.id);
+      toast.success(comoNovo ? 'Novo cliente salvo no banco!' : 'Dados do cliente atualizados no banco!');
     } catch (err) {
-      console.error('Erro ao salvar tomador no banco:', err);
+      console.error('Erro ao salvar cliente no banco:', err);
       const atualizados = salvarTomadorPersonalizado(novo);
       setTomadores(atualizados);
-      toast.success('Tomador salvo localmente.');
+      setClienteAtivoId(novo.id);
+      toast.success('Cliente salvo localmente.');
+    }
+  }
+
+  async function removerCliente(id) {
+    if (tomadores.length <= 1) {
+      toast.error('Mantenha pelo menos um cliente cadastrado.');
+      return;
+    }
+    try {
+      await excluirTomadorBanco(id);
+      const restantes = tomadores.filter((t) => t.id !== id);
+      setTomadores(restantes);
+      if (clienteAtivoId === id && restantes[0]) {
+        selecionarClienteCabecalho(restantes[0].id, { atualizarDespesa: false });
+      }
+      toast.success('Cliente removido.');
+    } catch (err) {
+      console.error('Erro ao remover cliente:', err);
+      toast.error('Não consegui remover o cliente.');
     }
   }
 
   function alterarCompetencia(novaComp) {
     setCompetencia(novaComp);
-    // Atualiza automaticamente a descrição de itens que vieram de modelos com variáveis
     setItens((prev) =>
       prev.map((item) => {
         if (!item.templateDescricao) return item;
@@ -257,9 +321,11 @@ export default function Reembolsos() {
   function aplicarModelo(modelo) {
     const cli = modelo.cliente || cliente;
     const cid = modelo.cidade || cidade;
+    if (modelo.tomadorId) {
+      selecionarClienteCabecalho(modelo.tomadorId, { atualizarDespesa: false });
+    }
     if (modelo.cliente) setCliente(modelo.cliente);
     if (modelo.cidade) setCidade(modelo.cidade);
-    if (modelo.tomadorId) selecionarTomadorPorId(modelo.tomadorId);
 
     const descResolvida = resolverVariaveisModelo(modelo.descricao, {
       competencia,
@@ -283,14 +349,13 @@ export default function Reembolsos() {
       }
       return [...prev, { ...criarItemVazio(), ...novoItem }];
     });
-    toast.success(`Modelo "${modelo.nome}" aplicado!`);
+    toast.success(`Despesa "${modelo.nome}" adicionada!`);
   }
 
   function atualizarItem(uid, patch) {
     setItens((prev) =>
       prev.map((i) => {
         if (i.uid !== uid) return i;
-        // Se o usuário editou a descrição manualmente, desvincula do template automático
         const limpaTemplate = 'descricao' in patch && !('templateDescricao' in patch) ? { templateDescricao: '' } : {};
         return { ...i, ...patch, ...limpaTemplate };
       }),
@@ -390,10 +455,10 @@ export default function Reembolsos() {
 
       toast.success(
         qual === 'ambos'
-          ? 'Recibo Tarhget e Formulário SPAR gerados!'
+          ? 'Os 2 modelos (Recibo Tarhget + Formulário SPAR) foram gerados!'
           : qual === 'recibo'
-            ? 'Recibo Tarhget gerado!'
-            : 'Formulário SPAR gerado!',
+            ? 'Modelo 1 (Recibo Tarhget) gerado!'
+            : 'Modelo 2 (Formulário SPAR) gerado!',
       );
     } catch (err) {
       console.error('Erro ao gerar PDF de reembolso:', err);
@@ -407,39 +472,320 @@ export default function Reembolsos() {
     <div className="space-y-6">
       <PageHeader
         title="Reembolsos e Recibos"
-        description="Use os modelos rápidos para preencher cliente, tomador e competência em 1 clique e gere os dois PDFs."
+        description="1. Escolha o cliente para trocar o cabeçalho • 2. Confira a competência e despesa • 3. Emita no Modelo 1, Modelo 2 ou ambos."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" disabled={gerando} onClick={() => emitir('recibo')}>
-              <Receipt className="h-4 w-4" />
-              Baixar Recibo Tarhget
-            </Button>
-            <Button variant="secondary" disabled={gerando} onClick={() => emitir('spar')}>
-              <FileText className="h-4 w-4" />
-              Baixar Formulário SPAR
-            </Button>
-            <Button disabled={gerando} onClick={() => emitir('ambos')}>
-              <Files className="h-4 w-4" />
-              Baixar os 2 PDFs
-            </Button>
-          </div>
+          <Button disabled={gerando} onClick={() => emitir('ambos')}>
+            <Files className="h-4 w-4" />
+            Emitir os 2 Modelos
+          </Button>
         }
       />
 
-      {/* Emissão Rápida (1 clique) */}
+      {/* PASSO 1: Escolher Cliente (troca apenas os dados do cabeçalho) */}
       <Panel
-        title="Emissão Rápida (1 clique)"
-        icon={Zap}
+        title="1. Escolha o Cliente (preenche o cabeçalho)"
+        icon={Building2}
         actions={
-          <Button size="sm" variant="secondary" onClick={() => setModalModelos(true)}>
-            <Settings2 className="h-3.5 w-3.5" />
-            Gerenciar modelos ({modelos.length})
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setMostrarCabecalho((v) => !v)}
+            >
+              {mostrarCabecalho ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {mostrarCabecalho ? 'Ocultar cabeçalho' : 'Ver / editar cabeçalho'}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setClienteAtivoId('');
+                setCliente('');
+                setTomadorRazaoSocial('');
+                setTomadorCnpj('');
+                setTomadorEndereco('');
+                setTomadorContato('');
+                setTomadorTelefone('');
+                setTomadorEmail('');
+                setGestor('');
+                setMostrarCabecalho(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Novo cliente
+            </Button>
+          </div>
         }
       >
-        <div className="space-y-3 p-5">
+        <div className="space-y-4 p-5">
+          {/* Cards dos clientes cadastrados */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {tomadores.map((t) => {
+              const ativo = clienteAtivoId === t.id;
+              return (
+                <div
+                  key={t.id}
+                  onClick={() => selecionarClienteCabecalho(t.id)}
+                  className={`group relative cursor-pointer rounded-xl border p-3.5 transition-all ${
+                    ativo
+                      ? 'border-brand-600 bg-brand-50/50 ring-1 ring-brand-600'
+                      : 'border-line bg-white hover:border-brand-300 hover:bg-slate-50/60'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        {ativo && <Check className="h-3.5 w-3.5 shrink-0 text-brand-700" />}
+                        <span className="truncate text-sm font-semibold text-ink">
+                          {t.cliente || t.razaoSocial}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-slate-600">{t.razaoSocial}</p>
+                      <p className="truncate text-[11px] text-slate-400">
+                        {[t.contato, t.cnpj].filter(Boolean).join(' • ')}
+                      </p>
+                    </div>
+                    {tomadores.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          removerCliente(t.id);
+                        }}
+                        className="rounded p-1 text-slate-300 opacity-0 transition-opacity hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100"
+                        title="Remover cliente"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Resumo compacto do cabeçalho ativo */}
+          {!mostrarCabecalho && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-soft bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600">
+              <span>
+                <strong>Cabeçalho ativo:</strong> {cliente || '-'} ({cidade}) •{' '}
+                {tomadorRazaoSocial || 'Sem razão social'} {tomadorCnpj ? `• CNPJ ${tomadorCnpj}` : ''} •{' '}
+                {tomadorContato || 'Sem contato'} • Recibo Nº <strong>{numeroRecibo}</strong> ({dataEmissao})
+              </span>
+              <button
+                type="button"
+                onClick={() => setMostrarCabecalho(true)}
+                className="font-medium text-brand-700 hover:underline"
+              >
+                Editar dados
+              </button>
+            </div>
+          )}
+
+          {/* Campos detalhados do cabeçalho (expandível) */}
+          {mostrarCabecalho && (
+            <div className="space-y-4 rounded-xl border border-line bg-slate-50/50 p-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Nº do Recibo</label>
+                  <input
+                    type="text"
+                    value={numeroRecibo}
+                    onChange={(e) => setNumeroRecibo(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs font-medium text-ink tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Data Emissão</label>
+                  <input
+                    type="text"
+                    maxLength={10}
+                    value={dataEmissao}
+                    onChange={(e) => setDataEmissao(mascaraDataBr(e.target.value))}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Vencimento</label>
+                  <input
+                    type="text"
+                    maxLength={10}
+                    placeholder="DD/MM/AAAA"
+                    value={vencimento}
+                    onChange={(e) => setVencimento(mascaraDataBr(e.target.value))}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Cliente / Marca</label>
+                  <input
+                    type="text"
+                    value={cliente}
+                    onChange={(e) => setCliente(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Cidade</label>
+                  <input
+                    type="text"
+                    value={cidade}
+                    onChange={(e) => setCidade(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Gestor (SPAR)</label>
+                  <input
+                    type="text"
+                    value={gestor}
+                    onChange={(e) => setGestor(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Razão Social (Tomador)</label>
+                  <input
+                    type="text"
+                    value={tomadorRazaoSocial}
+                    onChange={(e) => setTomadorRazaoSocial(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">CNPJ</label>
+                  <input
+                    type="text"
+                    value={tomadorCnpj}
+                    onChange={(e) => setTomadorCnpj(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Endereço / Bairro / Estado</label>
+                  <input
+                    type="text"
+                    value={tomadorEndereco}
+                    onChange={(e) => setTomadorEndereco(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Contato / Responsável</label>
+                  <input
+                    type="text"
+                    value={tomadorContato}
+                    onChange={(e) => setTomadorContato(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Telefone</label>
+                  <input
+                    type="text"
+                    value={tomadorTelefone}
+                    onChange={(e) => setTomadorTelefone(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">E-mail</label>
+                  <input
+                    type="text"
+                    value={tomadorEmail}
+                    onChange={(e) => setTomadorEmail(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Empresa SPAR</label>
+                  <select
+                    value={sparEmpresa}
+                    onChange={(e) => setSparEmpresa(e.target.value)}
+                    className="h-8 w-full rounded-md border border-line bg-white px-2 text-xs text-ink"
+                  >
+                    <option value="temporarios">Spar Brasil Serviços Temporários</option>
+                    <option value="ltda">Spar Brasil Serviços Ltda</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft pt-3">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <span className="font-medium text-slate-500">Tipo de Custo (SPAR):</span>
+                  {[
+                    ['administrativo', 'Administrativo'],
+                    ['faturadoOrcamento', 'Faturado em orçamento'],
+                    ['clienteFaturavel', 'Cliente Faturável'],
+                    ['clienteNaoFaturavel', 'Não-Faturável'],
+                  ].map(([chave, rotulo]) => (
+                    <label key={chave} className="flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(tiposCusto[chave])}
+                        onChange={(e) => setTiposCusto((p) => ({ ...p, [chave]: e.target.checked }))}
+                      />
+                      {rotulo}
+                    </label>
+                  ))}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-500">Adiant.:</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={importanciaAdiantada}
+                      onChange={(e) => setImportanciaAdiantada(Number(e.target.value) || 0)}
+                      className="h-7 w-20 rounded border border-line bg-white px-2 text-xs text-ink tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {clienteAtivoId && (
+                    <Button size="sm" variant="secondary" onClick={() => salvarClienteAtual(false)}>
+                      <Save className="h-3.5 w-3.5" />
+                      Atualizar cliente
+                    </Button>
+                  )}
+                  <Button size="sm" onClick={() => salvarClienteAtual(true)}>
+                    <BookmarkPlus className="h-3.5 w-3.5" />
+                    Salvar como novo cliente
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      {/* PASSO 2: Competência e Despesas */}
+      <Panel
+        title="2. Competência e Despesas"
+        icon={Sparkles}
+        meta={`Total: ${formatarMoeda(totalGeral)}`}
+        actions={
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-slate-500">Competência rápida:</span>
+            <Button size="sm" variant="secondary" onClick={() => setModalModelos(true)}>
+              <Settings2 className="h-3.5 w-3.5" />
+              Gerenciar despesas padrão ({modelos.length})
+            </Button>
+            <Button size="sm" onClick={() => setItens((p) => [...p, criarItemVazio()])}>
+              <Plus className="h-3.5 w-3.5" />
+              Adicionar linha
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 border-b border-line-soft bg-slate-50/40 px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500">Competência:</span>
             {[
               [-1, 'Mês anterior'],
               [0, 'Mês atual'],
@@ -462,287 +808,34 @@ export default function Reembolsos() {
                 </button>
               );
             })}
+            <input
+              type="text"
+              value={competencia}
+              onChange={(e) => alterarCompetencia(e.target.value)}
+              className="h-7 w-32 rounded-md border border-line bg-white px-2 text-xs text-ink"
+              title="Editar competência manualmente"
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-slate-500">Modelos salvos:</span>
+            <span className="text-xs font-medium text-slate-500">Despesas rápidas:</span>
             {modelos.map((m) => (
               <button
                 key={m.id}
                 type="button"
                 onClick={() => aplicarModelo(m)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink shadow-xs hover:border-brand-300 hover:bg-brand-50/40"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1 text-xs font-medium text-ink shadow-xs hover:border-brand-300 hover:bg-brand-50/40"
               >
-                <Sparkles className="h-3.5 w-3.5 text-brand-600" />
+                <Sparkles className="h-3 w-3 text-brand-600" />
                 <span>{m.nome}</span>
                 {m.valorUnit > 0 && (
                   <span className="text-slate-400">({formatarMoeda(m.qtd * m.valorUnit)})</span>
                 )}
               </button>
             ))}
-            <button
-              type="button"
-              onClick={() => {
-                setEditModelo(modeloEmBranco());
-                setModalModelos(true);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-500 hover:border-brand-400 hover:text-brand-700"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Novo modelo
-            </button>
           </div>
         </div>
-      </Panel>
 
-      {/* Dados do Job e Tomador */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Panel title="Identificação do Recibo e Job" icon={Receipt}>
-          <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Nº do Recibo</label>
-              <input
-                type="text"
-                value={numeroRecibo}
-                onChange={(e) => setNumeroRecibo(e.target.value)}
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm font-medium text-ink tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Data da Emissão (DD/MM/AAAA)</label>
-              <input
-                type="text"
-                maxLength={10}
-                value={dataEmissao}
-                onChange={(e) => setDataEmissao(mascaraDataBr(e.target.value))}
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Cliente / Job (ex: WELLA, TIROLEZ)</label>
-              <input
-                type="text"
-                value={cliente}
-                onChange={(e) => setCliente(e.target.value)}
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Cidade</label>
-              <input
-                type="text"
-                value={cidade}
-                onChange={(e) => setCidade(e.target.value)}
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Competência (ex: DEZEMBRO-26)</label>
-              <input
-                type="text"
-                value={competencia}
-                onChange={(e) => alterarCompetencia(e.target.value)}
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Vencimento (opcional)</label>
-              <input
-                type="text"
-                maxLength={10}
-                placeholder="DD/MM/AAAA"
-                value={vencimento}
-                onChange={(e) => setVencimento(mascaraDataBr(e.target.value))}
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
-              />
-            </div>
-          </div>
-        </Panel>
-
-        <Panel
-          title="Tomador / Empresa Destinatária"
-          icon={Building2}
-          actions={
-            <Button size="sm" variant="ghost" onClick={salvarTomadorAtual} title="Salvar dados atuais na lista rápida">
-              <BookmarkPlus className="h-3.5 w-3.5" />
-              Salvar tomador
-            </Button>
-          }
-        >
-          <div className="space-y-3 p-5">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Preencher rápido de um cadastro</label>
-              <select
-                defaultValue=""
-                onChange={(e) => selecionarTomadorPorId(e.target.value)}
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-              >
-                <option value="">-- Escolher tomador ou empresa --</option>
-                <optgroup label="Tomadores rápidos">
-                  {tomadores.map((t) => (
-                    <option key={t.id} value={t.id}>{t.label}</option>
-                  ))}
-                </optgroup>
-                {empresas.length > 0 && (
-                  <optgroup label="Empresas do sistema">
-                    {empresas.map((emp) => (
-                      <option key={emp.id} value={emp.id}>{emp.nome}</option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Razão Social</label>
-                <input
-                  type="text"
-                  value={tomadorRazaoSocial}
-                  onChange={(e) => setTomadorRazaoSocial(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">CNPJ</label>
-                <input
-                  type="text"
-                  value={tomadorCnpj}
-                  onChange={(e) => setTomadorCnpj(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Endereço / Bairro / Estado</label>
-              <input
-                type="text"
-                value={tomadorEndereco}
-                onChange={(e) => setTomadorEndereco(e.target.value)}
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Contato / Responsável</label>
-                <input
-                  type="text"
-                  value={tomadorContato}
-                  onChange={(e) => setTomadorContato(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Telefone</label>
-                <input
-                  type="text"
-                  value={tomadorTelefone}
-                  onChange={(e) => setTomadorTelefone(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">E-mail</label>
-                <input
-                  type="text"
-                  value={tomadorEmail}
-                  onChange={(e) => setTomadorEmail(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-                />
-              </div>
-            </div>
-          </div>
-        </Panel>
-      </div>
-
-      {/* Opções do Formulário SPAR */}
-      <Panel title="Opções do Formulário SPAR Brasil" icon={FileText}>
-        <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-3">
-          <div>
-            <p className="mb-2 text-xs font-medium text-slate-600">Empresa SPAR</p>
-            <div className="flex flex-col gap-1.5 text-sm">
-              <label className="flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="sparEmpresa"
-                  checked={sparEmpresa === 'ltda'}
-                  onChange={() => setSparEmpresa('ltda')}
-                />
-                Spar Brasil Serviços Ltda
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="sparEmpresa"
-                  checked={sparEmpresa === 'temporarios'}
-                  onChange={() => setSparEmpresa('temporarios')}
-                />
-                Spar Brasil Serviços Temporários
-              </label>
-            </div>
-          </div>
-
-          <div>
-            <p className="mb-2 text-xs font-medium text-slate-600">Tipo de Custo</p>
-            <div className="grid grid-cols-2 gap-1.5 text-xs">
-              {[
-                ['administrativo', 'Administrativo'],
-                ['faturadoOrcamento', 'Faturado em orçamento'],
-                ['clienteFaturavel', 'Cliente Faturável'],
-                ['clienteNaoFaturavel', 'Cliente Não-Faturável'],
-              ].map(([chave, rotulo]) => (
-                <label key={chave} className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(tiposCusto[chave])}
-                    onChange={(e) => setTiposCusto((p) => ({ ...p, [chave]: e.target.checked }))}
-                  />
-                  {rotulo}
-                </label>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Gestor (SPAR)</label>
-              <input
-                type="text"
-                value={gestor}
-                onChange={(e) => setGestor(e.target.value)}
-                placeholder="Opcional"
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Adiantamento (R$)</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={importanciaAdiantada}
-                onChange={(e) => setImportanciaAdiantada(Number(e.target.value) || 0)}
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
-              />
-            </div>
-          </div>
-        </div>
-      </Panel>
-
-      {/* Itens / Despesas */}
-      <Panel
-        title="Despesas para Reembolso"
-        icon={Sparkles}
-        meta={`Total: ${formatarMoeda(totalGeral)}`}
-        actions={
-          <Button size="sm" onClick={() => setItens((p) => [...p, criarItemVazio()])}>
-            <Plus className="h-3.5 w-3.5" />
-            Adicionar linha
-          </Button>
-        }
-      >
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-line-soft bg-slate-50/70 text-xs font-medium text-slate-500">
@@ -784,7 +877,7 @@ export default function Reembolsos() {
                         rows={2}
                         value={item.descricao}
                         onChange={(e) => atualizarItem(item.uid, { descricao: e.target.value })}
-                        placeholder="Descreva a despesa ou clique em um modelo acima..."
+                        placeholder="Descreva a despesa ou clique em uma despesa rápida acima..."
                         className="w-full rounded-md border border-line bg-white p-2 text-xs text-ink"
                       />
                     </td>
@@ -837,45 +930,97 @@ export default function Reembolsos() {
             </tbody>
           </table>
         </div>
+      </Panel>
 
-        <div className="flex items-center justify-between border-t border-line-soft bg-slate-50/60 px-5 py-3">
-          <span className="text-xs text-slate-500">
-            Dados fixos da Tarhget (CNPJ, endereço, Nubank e carimbo) já são incluídos automaticamente nos PDFs.
-          </span>
-          <div className="flex items-center gap-3">
-            <span className="text-sm font-semibold text-ink">
-              Total: <span className="text-brand-700">{formatarMoeda(totalGeral)}</span>
-            </span>
-            <Button size="sm" disabled={gerando} onClick={() => emitir('ambos')}>
-              <Download className="h-3.5 w-3.5" />
-              Emitir os 2 PDFs
+      {/* PASSO 3: Escolher um dos 2 Modelos Base e Emitir */}
+      <Panel title="3. Escolha o Modelo de Recibo e Emita" icon={Files}>
+        <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-3">
+          <div className="flex flex-col justify-between rounded-xl border border-line bg-white p-4">
+            <div>
+              <span className="inline-block rounded bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+                Modelo 1
+              </span>
+              <h3 className="mt-2 text-sm font-semibold text-ink">Recibo de Reembolso (Tarhget)</h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Recibo oficial Tarhget com Nº {numeroRecibo}, dados bancários Nubank, dados do tomador e carimbo.
+              </p>
+            </div>
+            <Button className="mt-4 w-full" variant="secondary" disabled={gerando} onClick={() => emitir('recibo')}>
+              <Receipt className="h-4 w-4" />
+              Baixar Modelo 1 (PDF)
+            </Button>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-xl border border-line bg-white p-4">
+            <div>
+              <span className="inline-block rounded bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+                Modelo 2
+              </span>
+              <h3 className="mt-2 text-sm font-semibold text-ink">Formulário SPAR Brasil (Planilha)</h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Formulário de Reembolso e Prestação de Contas SPAR com grade, resumo por categoria e carimbo.
+              </p>
+            </div>
+            <Button className="mt-4 w-full" variant="secondary" disabled={gerando} onClick={() => emitir('spar')}>
+              <FileText className="h-4 w-4" />
+              Baixar Modelo 2 (PDF)
+            </Button>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-xl border border-brand-200 bg-brand-50/40 p-4">
+            <div>
+              <span className="inline-block rounded bg-brand-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+                Completo
+              </span>
+              <h3 className="mt-2 text-sm font-semibold text-ink">Emitir os 2 Modelos Juntos</h3>
+              <p className="mt-1 text-xs text-slate-600">
+                Gera e baixa o <strong>Recibo Tarhget</strong> e o <strong>Formulário SPAR</strong> de uma vez para{' '}
+                <strong>{cliente || 'o cliente'}</strong> ({formatarMoeda(totalGeral)}).
+              </p>
+            </div>
+            <Button className="mt-4 w-full" disabled={gerando} onClick={() => emitir('ambos')}>
+              <Download className="h-4 w-4" />
+              Baixar os 2 PDFs
             </Button>
           </div>
         </div>
       </Panel>
 
-      {/* Modelos Anexados (PDF / Excel) */}
-      <ModelosAnexadosPanel
-        contextoAtual={{
-          dataEmissao,
-          competencia,
-          cliente,
-          cidade,
-          totalGeral,
-          descricaoResumo: itens.map((i) => i.descricao).filter(Boolean).join(' | '),
-          numeroRecibo,
-          tomadorRazaoSocial,
-          tomadorCnpj,
-          tomadorContato,
-        }}
-      />
+      {/* Seção secundária recolhível para arquivos externos PDF / Excel */}
+      <div className="space-y-3">
+        <button
+          type="button"
+          onClick={() => setMostrarAnexos((v) => !v)}
+          className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 hover:text-ink"
+        >
+          {mostrarAnexos ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          {mostrarAnexos ? 'Ocultar arquivos modelo anexados (PDF / Excel)' : 'Abrir arquivos modelo anexados (PDF / Excel)'}
+        </button>
+
+        {mostrarAnexos && (
+          <ModelosAnexadosPanel
+            contextoAtual={{
+              dataEmissao,
+              competencia,
+              cliente,
+              cidade,
+              totalGeral,
+              descricaoResumo: itens.map((i) => i.descricao).filter(Boolean).join(' | '),
+              numeroRecibo,
+              tomadorRazaoSocial,
+              tomadorCnpj,
+              tomadorContato,
+            }}
+          />
+        )}
+      </div>
 
       {/* Modal de Gerenciar Modelos de Despesa */}
       {modalModelos && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
-              <h2 className="text-base font-semibold text-ink">Gerenciar Modelos de Despesas</h2>
+              <h2 className="text-base font-semibold text-ink">Gerenciar Despesas Padrão</h2>
               <button
                 type="button"
                 onClick={() => setModalModelos(false)}
@@ -886,7 +1031,6 @@ export default function Reembolsos() {
             </div>
 
             <div className="grid grid-cols-1 gap-5 p-5 md:grid-cols-2">
-              {/* Lista de modelos */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Modelos salvos</p>
@@ -940,18 +1084,18 @@ export default function Reembolsos() {
                 </div>
               </div>
 
-              {/* Formulário do modelo */}
               <div className="space-y-3 rounded-lg border border-line bg-slate-50/60 p-4">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                   {editModelo.id ? 'Editar modelo' : 'Novo modelo'}
                 </p>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">Nome do botão (ex: Colgate — Armazenamento)</label>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Nome do botão</label>
                   <input
                     ref={nomeModeloRef}
                     type="text"
                     value={editModelo.nome}
                     onChange={(e) => setEditModelo((p) => ({ ...p, nome: e.target.value }))}
+                    placeholder="Ex: Wella — Armazenamento MPDV"
                     className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
                   />
                 </div>
@@ -977,22 +1121,20 @@ export default function Reembolsos() {
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">Tomador padrão (opcional)</label>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Cliente/Cabeçalho vinculado</label>
                   <select
                     value={editModelo.tomadorId}
                     onChange={(e) => setEditModelo((p) => ({ ...p, tomadorId: e.target.value }))}
                     className="h-8 w-full rounded-md border border-line bg-white px-2 text-xs text-ink"
                   >
-                    <option value="">-- Manter tomador atual --</option>
+                    <option value="">-- Manter cabeçalho atual --</option>
                     {tomadores.map((t) => (
                       <option key={t.id} value={t.id}>{t.label}</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <label className="text-xs font-medium text-slate-600">Descrição (aceita variáveis automáticas)</label>
-                  </div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Descrição (com variáveis automáticas)</label>
                   <div className="mb-1.5 flex flex-wrap gap-1">
                     {VARIAVEIS_DICA.map((v) => (
                       <button
