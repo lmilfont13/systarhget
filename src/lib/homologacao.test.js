@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   avaliarSemaforoHomologacao,
+  confrontarDocumentosLegais,
   cruzarComCadastro,
   documentosFaltantes,
   documentosObrigatorios,
@@ -71,5 +72,14 @@ describe('homologacao', () => {
     expect(email.assunto).toContain('22/12/2026');
     expect(email.corpo).toContain('Comprovante de Residência');
     expect(email.corpo).toContain('Tarhget Log');
+  });
+
+  it('confronta documentos recebidos com a exigência legal e destaca bloqueios de início', () => {
+    const conf = confrontarDocumentosLegais(['rg', 'cpf'], 'CLT');
+    expect(conf.totalRecebidos).toBe(2);
+    expect(conf.conforme).toBe(false);
+    expect(conf.bloqueiosAtivos.map((b) => b.id)).toContain('aso');
+    expect(conf.bloqueiosAtivos.map((b) => b.id)).toContain('ctps');
+    expect(conf.itens.find((i) => i.id === 'aso')?.baseLegal).toContain('NR-7');
   });
 });

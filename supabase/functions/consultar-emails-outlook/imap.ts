@@ -97,6 +97,7 @@ export async function buscarEmailsImap({
   dataFinal,
   dias = 15,
   limite = 25,
+  onProgress,
 }: {
   host: string;
   port: number;
@@ -106,7 +107,9 @@ export async function buscarEmailsImap({
   dataFinal?: string;
   dias?: number;
   limite?: number;
+  onProgress?: (info: { etapa: string; totalPeriodo?: number; baixados?: number; totalLote?: number }) => void;
 }) {
+  onProgress?.({ etapa: 'conectando' });
   const conn = await Deno.connectTls({ hostname: host, port });
   const imap = new LeitorImap(conn);
 
@@ -114,6 +117,7 @@ export async function buscarEmailsImap({
     await imap.lerGreeting();
     await imap.comando(`LOGIN ${escaparImap(user)} ${escaparImap(pass)}`);
     await imap.comando('EXAMINE INBOX');
+    onProgress?.({ etapa: 'buscando_periodo' });
 
     let criterioBusca = '';
     if (dataInicial && /^\d{4}-\d{2}-\d{2}$/.test(dataInicial)) {
@@ -144,8 +148,11 @@ export async function buscarEmailsImap({
 
     const recentes = ids.slice(-limite).reverse();
     const mensagens: { id: string; subject: string; from: string; date: string; body: string }[] = [];
+    onProgress?.({ etapa: 'baixando', totalPeriodo: ids.length, baixados: 0, totalLote: recentes.length });
 
+    let idx = 0;
     for (const seq of recentes) {
+      idx += 1;
       try {
         const raw = await imap.comando(
           `FETCH ${seq} (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)] BODY.PEEK[TEXT]<0.8000>)`,
@@ -164,6 +171,9 @@ export async function buscarEmailsImap({
         });
       } catch {
         // ignora falha pontual em uma mensagem
+      }
+      if (idx % 3 === 0 || idx === recentes.length) {
+        onProgress?.({ etapa: 'baixando', totalPeriodo: ids.length, baixados: idx, totalLote: recentes.length });
       }
     }
 

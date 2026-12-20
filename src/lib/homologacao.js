@@ -4,18 +4,130 @@ import { formatarDataBr, normalizarTexto, soDigitos } from './mandabem';
 export const TIPOS_CONTRATACAO = ['CLT', 'Temporário', 'Intermitente', 'Autônomo'];
 
 export const DOCUMENTOS_CHECKLIST = [
-  { id: 'rg', label: 'RG (Identidade)', tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'] },
-  { id: 'cpf', label: 'CPF', tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'] },
-  { id: 'comprovante_residencia', label: 'Comprovante de Residência', tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'] },
-  { id: 'dados_bancarios', label: 'Dados Bancários', tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'] },
-  { id: 'pis', label: 'PIS / PASEP / NIT', tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'] },
-  { id: 'ctps', label: 'CTPS Digital', tipos: ['CLT', 'Temporário', 'Intermitente'] },
-  { id: 'titulo_eleitor', label: 'Título de Eleitor', tipos: ['CLT', 'Temporário', 'Intermitente'] },
-  { id: 'certidao', label: 'Certidão (Nasc./Casam.)', tipos: ['CLT', 'Temporário', 'Intermitente'] },
-  { id: 'aso', label: 'ASO Admissional', tipos: ['CLT', 'Temporário', 'Intermitente'] },
-  { id: 'foto_3x4', label: 'Foto 3x4', tipos: ['CLT', 'Temporário', 'Intermitente'] },
-  { id: 'escolaridade', label: 'Comprov. Escolaridade', tipos: ['CLT', 'Temporário'] },
-  { id: 'reservista', label: 'Reservista (se masc.)', tipos: ['CLT'] },
+  {
+    id: 'rg',
+    label: 'RG / CIN / CNH (Foto)',
+    tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'],
+    categoria: 'Identificação & eSocial',
+    baseLegal: 'Art. 41 da CLT / eSocial S-2200',
+    prazoLegal: 'Antes do início (eSocial)',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'cpf',
+    label: 'CPF',
+    tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'],
+    categoria: 'Identificação & eSocial',
+    baseLegal: 'Art. 41 da CLT / eSocial S-2190 e S-2200',
+    prazoLegal: 'Até 1 dia antes do início',
+    bloqueiaInicio: true,
+  },
+  {
+    id: 'comprovante_residencia',
+    label: 'Comprovante de Residência',
+    tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'],
+    categoria: 'Identificação & eSocial',
+    baseLegal: 'Art. 41 da CLT / Lei 7.418/1985 (VT)',
+    prazoLegal: 'Na admissão',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'dados_bancarios',
+    label: 'Dados Bancários',
+    tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'],
+    categoria: 'Contratual & Benefícios',
+    baseLegal: 'Arts. 464 e 465 da CLT',
+    prazoLegal: 'Antes da 1ª folha',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'pis',
+    label: 'PIS / PASEP / NIT',
+    tipos: ['CLT', 'Temporário', 'Intermitente', 'Autônomo'],
+    categoria: 'Identificação & eSocial',
+    baseLegal: 'Lei 7.998/1990 / eSocial S-2200',
+    prazoLegal: 'Até 1 dia antes do início',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'ctps',
+    label: 'CTPS Digital',
+    tipos: ['CLT', 'Temporário', 'Intermitente'],
+    categoria: 'Identificação & eSocial',
+    baseLegal: 'Art. 29 da CLT / Lei 13.874/2019 / Portaria MTP 671/2021',
+    prazoLegal: 'Registro eSocial antes; anotação 5 dias úteis',
+    bloqueiaInicio: true,
+  },
+  {
+    id: 'titulo_eleitor',
+    label: 'Título de Eleitor',
+    tipos: ['CLT', 'Temporário', 'Intermitente'],
+    categoria: 'Identificação & eSocial',
+    baseLegal: 'Lei 4.737/1965 (Código Eleitoral)',
+    prazoLegal: 'Na admissão',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'certidao',
+    label: 'Certidão (Nasc./Casam.)',
+    tipos: ['CLT', 'Temporário', 'Intermitente'],
+    categoria: 'Identificação & eSocial',
+    baseLegal: 'Art. 41 da CLT / eSocial S-2200 (estado civil)',
+    prazoLegal: 'Na admissão',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'aso',
+    label: 'ASO Admissional (Apto)',
+    tipos: ['CLT', 'Temporário', 'Intermitente'],
+    categoria: 'Saúde Ocupacional (SST)',
+    baseLegal: 'Art. 168 da CLT / NR-7 / eSocial S-2220',
+    prazoLegal: 'Obrigatório ANTES de assumir atividades',
+    bloqueiaInicio: true,
+  },
+  {
+    id: 'contrato_trabalho',
+    label: 'Contrato / Termo Temporário',
+    tipos: ['CLT', 'Temporário', 'Intermitente'],
+    categoria: 'Contratual & Benefícios',
+    baseLegal: 'Portaria MTP 671/2021 / Lei 6.019/1974 (Temp. Cat. 106)',
+    prazoLegal: 'Assinado antes do início + motivo justificador',
+    bloqueiaInicio: true,
+  },
+  {
+    id: 'foto_3x4',
+    label: 'Foto 3x4 (Prontuário/Crachá)',
+    tipos: ['CLT', 'Temporário', 'Intermitente'],
+    categoria: 'Contratual & Benefícios',
+    baseLegal: 'Prática de RH / Identificação em PDV',
+    prazoLegal: 'Na admissão',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'escolaridade',
+    label: 'Comprov. Escolaridade',
+    tipos: ['CLT', 'Temporário'],
+    categoria: 'Contratual & Benefícios',
+    baseLegal: 'Portaria MTP 671/2021 / eSocial S-2200',
+    prazoLegal: 'Quando exigido pelo cargo',
+    bloqueiaInicio: false,
+  },
+  {
+    id: 'reservista',
+    label: 'Reservista (se masc. 18–45)',
+    tipos: ['CLT', 'Temporário'],
+    categoria: 'Identificação & eSocial',
+    baseLegal: 'Lei 4.375/1964 (Serviço Militar)',
+    prazoLegal: 'Na admissão (homens 18–45 anos)',
+    bloqueiaInicio: false,
+  },
+];
+
+export const PROIBICOES_LEGAIS_ADMISSAO = [
+  'Teste, exame ou atestado de gravidez ou esterilização (Lei nº 9.029/1995).',
+  'Exame de HIV ou certidão negativa de crédito (SPC/Serasa).',
+  'Antecedentes criminais genéricos (salvo exceções legais específicas).',
+  'Retenção física da CTPS ou documentos originais (Art. 29 da CLT / Lei 5.553/1968).',
 ];
 
 export function documentosObrigatorios(tipoContratacao = 'CLT') {
@@ -26,6 +138,34 @@ export function documentosObrigatorios(tipoContratacao = 'CLT') {
 export function documentosFaltantes(entregues = [], tipoContratacao = 'CLT') {
   const set = new Set(Array.isArray(entregues) ? entregues : []);
   return documentosObrigatorios(tipoContratacao).filter((d) => !set.has(d.id));
+}
+
+/**
+ * Confronta os documentos exigidos pela legislação trabalhista com os recebidos da empresa.
+ */
+export function confrontarDocumentosLegais(entregues = [], tipoContratacao = 'CLT') {
+  const set = new Set(Array.isArray(entregues) ? entregues : []);
+  const obrigatorios = documentosObrigatorios(tipoContratacao);
+  const itens = obrigatorios.map((doc) => {
+    const recebido = set.has(doc.id);
+    const statusConferencia = recebido ? 'conforme' : doc.bloqueiaInicio ? 'bloqueio' : 'pendente';
+    return { ...doc, recebido, statusConferencia };
+  });
+  const totalRecebidos = itens.filter((i) => i.recebido).length;
+  const faltantes = itens.filter((i) => !i.recebido);
+  const bloqueiosAtivos = faltantes.filter((i) => i.bloqueiaInicio);
+  const percentualConformidade =
+    itens.length > 0 ? Math.round((totalRecebidos / itens.length) * 100) : 100;
+
+  return {
+    itens,
+    totalObrigatorios: itens.length,
+    totalRecebidos,
+    faltantes,
+    bloqueiosAtivos,
+    percentualConformidade,
+    conforme: faltantes.length === 0,
+  };
 }
 
 /**

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Mail, Plus, Trash2, CheckCircle2, AlertTriangle, Copy, ClipboardPaste,
   UserCheck, Search, Sparkles, X, Save, Calendar, ChevronDown, ChevronUp, ExternalLink, Send,
+  Scale, ShieldAlert, ShieldCheck, Loader2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -15,14 +16,14 @@ import {
 } from '../lib/mandabem';
 import {
   avaliarSemaforoHomologacao,
+  confrontarDocumentosLegais,
   cruzarComCadastro,
   DOCUMENTOS_CHECKLIST,
-  documentosFaltantes,
-  documentosObrigatorios,
   excluirContratacaoBanco,
   gerarEmailCobrancaDocs,
   gerarMensagemCobrancaDocs,
   listarContratacoesBanco,
+  PROIBICOES_LEGAIS_ADMISSAO,
   salvarContratacaoBanco,
   TIPOS_CONTRATACAO,
 } from '../lib/homologacao';
@@ -83,6 +84,12 @@ export default function Contratacoes() {
 
   // Modal e-mail modelado de cobrança
   const [modalEmail, setModalEmail] = useState(null);
+
+  // Modal guia legal (CLT / eSocial / Lei 6.019)
+  const [modalGuiaLegal, setModalGuiaLegal] = useState(false);
+
+  // Sinalizador ao vivo da busca de e-mails (SSE)
+  const [buscaProgresso, setBuscaProgresso] = useState(null);
 
   useEffect(() => {
     Promise.all([listarContratacoesBanco(), listarFuncionarios(), listarEmpresas()])
@@ -151,37 +158,97 @@ export default function Contratacoes() {
     }
     setConsultandoEmail(true);
     setAvisoOutlook(false);
+    setBuscaProgresso({
+      etapa: 'conectando',
+      progresso: 6,
+      titulo: 'Iniciando conexão segura',
+      detalhe: `Preparando leitura da caixa ${caixaEmail.trim() || 'IMAP'}...`,
+      totalPeriodo: 0,
+      relevantes: 0,
+      analisados: 0,
+      totalAnalisar: 0,
+      candidatosEncontrados: 0,
+    });
+
     try {
-      const { data, error } = await supabase.functions.invoke('consultar-emails-outlook', {
-        body: {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token || import.meta.env.VITE_SUPABASE_ANON_KEY;
+      const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/consultar-emails-outlook`;
+
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+        },
+        body: JSON.stringify({
           modo: 'outlook',
           data_inicial,
           data_final,
           caixa_email: caixaEmail.trim(),
-        },
+          stream: true,
+        }),
       });
-      if (error) {
-        let msg = error.message || 'Erro ao consultar Outlook.';
-        let configPendente = false;
-        try {
-          const ctx = await error.context?.json?.();
-          if (ctx?.erro) msg = ctx.erro;
-          if (ctx?.config_pendente) configPendente = true;
-        } catch {
-          // segue
-        }
-        if (configPendente) setAvisoOutlook(true);
+
+      const contentType = resp.headers.get('content-type') || '';
+      if (!resp.ok || !contentType.includes('text/event-stream')) {
+        const errData = await resp.json().catch(() => ({}));
+        if (errData?.config_pendente) setAvisoOutlook(true);
+        const msg = errData?.erro || `Erro ao consultar e-mails (${resp.status}).`;
+        setBuscaProgresso({ etapa: 'erro', progresso: 0, titulo: 'Falha na busca', detalhe: msg });
         toast.error(msg);
         return;
       }
-      if (data?.erro) {
-        if (data.config_pendente) setAvisoOutlook(true);
-        toast.error(data.erro);
-        return;
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let resultadoFinal = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const partes = buffer.split('\n\n');
+        buffer = partes.pop() || '';
+
+        for (const bloco of partes) {
+          const linha = bloco.split('\n').find((l) => l.startsWith('data:'));
+          if (!linha) continue;
+          try {
+            const evt = JSON.parse(linha.slice(5).trim());
+            if (evt.etapa === 'erro') {
+              setBuscaProgresso({
+                etapa: 'erro',
+                progresso: 0,
+                titulo: 'Falha na leitura IMAP',
+                detalhe: evt.erro || 'Erro desconhecido.',
+              });
+              toast.error(evt.erro || 'Falha ao consultar e-mails.');
+              return;
+            }
+            setBuscaProgresso((prev) => ({ ...(prev || {}), ...evt }));
+            if (evt.etapa === 'concluido') {
+              resultadoFinal = evt;
+            }
+          } catch {
+            // ignora evento malformado
+          }
+        }
       }
-      await importarCandidatosExtraidos(data?.candidatos || []);
+
+      if (resultadoFinal) {
+        await importarCandidatosExtraidos(resultadoFinal.candidatos || []);
+      }
     } catch (err) {
       console.error('Erro ao consultar Outlook:', err);
+      setBuscaProgresso({
+        etapa: 'erro',
+        progresso: 0,
+        titulo: 'Falha de conexão',
+        detalhe: 'Não consegui manter a conexão com o servidor de e-mails.',
+      });
       toast.error('Falha na consulta ao Outlook.');
     } finally {
       setConsultandoEmail(false);
@@ -316,6 +383,10 @@ export default function Contratacoes() {
         description="Consulte os e-mails do Outlook, controle datas de homologação e cruze os documentos obrigatórios para saber o que falta."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" onClick={() => setModalGuiaLegal(true)}>
+              <Scale className="h-4 w-4" />
+              Base Legal (CLT / eSocial)
+            </Button>
             <Button variant="secondary" onClick={() => setModalTexto(true)}>
               <ClipboardPaste className="h-4 w-4" />
               Colar E-mail
@@ -397,6 +468,200 @@ export default function Contratacoes() {
             </Button>
           </div>
         </div>
+
+        {/* Sinalizador de progresso ao vivo (SaaS) */}
+        {buscaProgresso && (
+          <div
+            className={`mx-5 mb-5 rounded-xl border p-4 shadow-sm transition-all ${
+              buscaProgresso.etapa === 'erro'
+                ? 'border-rose-200 bg-rose-50/70'
+                : buscaProgresso.etapa === 'concluido'
+                  ? 'border-emerald-200 bg-gradient-to-r from-emerald-50/90 to-white'
+                  : 'border-sky-200 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                {buscaProgresso.etapa === 'erro' ? (
+                  <AlertTriangle className="h-5 w-5 text-rose-600" />
+                ) : buscaProgresso.etapa === 'concluido' ? (
+                  <ShieldCheck className="h-5 w-5 text-emerald-600" />
+                ) : (
+                  <span className="relative flex h-3 w-3">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex h-3 w-3 rounded-full bg-emerald-400" />
+                  </span>
+                )}
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                        buscaProgresso.etapa === 'erro'
+                          ? 'bg-rose-100 text-rose-700'
+                          : buscaProgresso.etapa === 'concluido'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                      }`}
+                    >
+                      {buscaProgresso.etapa === 'erro'
+                        ? 'Erro'
+                        : buscaProgresso.etapa === 'concluido'
+                          ? 'Concluído'
+                          : 'Ao vivo'}
+                    </span>
+                    <h4
+                      className={`text-sm font-semibold ${
+                        buscaProgresso.etapa === 'erro'
+                          ? 'text-rose-900'
+                          : buscaProgresso.etapa === 'concluido'
+                            ? 'text-emerald-950'
+                            : 'text-white'
+                      }`}
+                    >
+                      {buscaProgresso.titulo}
+                    </h4>
+                  </div>
+                  <p
+                    className={`mt-0.5 text-xs ${
+                      buscaProgresso.etapa === 'erro'
+                        ? 'text-rose-700'
+                        : buscaProgresso.etapa === 'concluido'
+                          ? 'text-emerald-800'
+                          : 'text-slate-300'
+                    }`}
+                  >
+                    {buscaProgresso.detalhe}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <span
+                  className={`text-lg font-bold tabular-nums ${
+                    buscaProgresso.etapa === 'erro'
+                      ? 'text-rose-700'
+                      : buscaProgresso.etapa === 'concluido'
+                        ? 'text-emerald-700'
+                        : 'text-emerald-300'
+                  }`}
+                >
+                  {buscaProgresso.progresso || 0}%
+                </span>
+                {!consultandoEmail && (
+                  <button
+                    type="button"
+                    onClick={() => setBuscaProgresso(null)}
+                    className={`rounded-md p-1 transition-colors ${
+                      buscaProgresso.etapa === 'concluido'
+                        ? 'text-emerald-700 hover:bg-emerald-100'
+                        : 'text-rose-700 hover:bg-rose-100'
+                    }`}
+                    title="Fechar painel de progresso"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Barra de progresso */}
+            {buscaProgresso.etapa !== 'erro' && (
+              <div className="mt-3 space-y-3">
+                <div
+                  className={`h-2 w-full overflow-hidden rounded-full ${
+                    buscaProgresso.etapa === 'concluido' ? 'bg-emerald-100' : 'bg-slate-700'
+                  }`}
+                >
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ease-out ${
+                      buscaProgresso.etapa === 'concluido'
+                        ? 'bg-emerald-500'
+                        : 'bg-gradient-to-r from-emerald-400 via-sky-400 to-emerald-300'
+                    }`}
+                    style={{ width: `${Math.max(4, buscaProgresso.progresso || 0)}%` }}
+                  />
+                </div>
+
+                {/* Stepper + Métricas */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {[
+                      { id: 'conectando', label: '1. Conexão IMAP', min: 5 },
+                      { id: 'baixando', label: '2. Varredura do Período', min: 20 },
+                      { id: 'analisando_ia', label: '3. Leitura IA', min: 52 },
+                      { id: 'concluido', label: '4. Conferência Legal', min: 100 },
+                    ].map((st) => {
+                      const atingido = (buscaProgresso.progresso || 0) >= st.min;
+                      return (
+                        <span
+                          key={st.id}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium ${
+                            atingido
+                              ? buscaProgresso.etapa === 'concluido'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-emerald-500/20 text-emerald-200'
+                              : buscaProgresso.etapa === 'concluido'
+                                ? 'bg-slate-100 text-slate-500'
+                                : 'bg-slate-700/70 text-slate-400'
+                          }`}
+                        >
+                          {atingido ? (
+                            <CheckCircle2 className="h-3 w-3" />
+                          ) : (
+                            <Loader2 className="h-3 w-3 animate-spin opacity-60" />
+                          )}
+                          {st.label}
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 tabular-nums ${
+                        buscaProgresso.etapa === 'concluido'
+                          ? 'bg-white text-slate-700 border border-emerald-200'
+                          : 'bg-slate-700/80 text-slate-200'
+                      }`}
+                    >
+                      No período: <strong>{buscaProgresso.totalPeriodo ?? 0}</strong>
+                    </span>
+                    <span
+                      className={`rounded px-2 py-0.5 tabular-nums ${
+                        buscaProgresso.etapa === 'concluido'
+                          ? 'bg-white text-slate-700 border border-emerald-200'
+                          : 'bg-slate-700/80 text-slate-200'
+                      }`}
+                    >
+                      Relevantes RH: <strong>{buscaProgresso.relevantes ?? 0}</strong>
+                    </span>
+                    <span
+                      className={`rounded px-2 py-0.5 tabular-nums ${
+                        buscaProgresso.etapa === 'concluido'
+                          ? 'bg-white text-slate-700 border border-emerald-200'
+                          : 'bg-slate-700/80 text-slate-200'
+                      }`}
+                    >
+                      Analisados:{' '}
+                      <strong>
+                        {buscaProgresso.analisados ?? 0}/{buscaProgresso.totalAnalisar ?? 0}
+                      </strong>
+                    </span>
+                    <span
+                      className={`rounded px-2 py-0.5 tabular-nums ${
+                        buscaProgresso.etapa === 'concluido'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-emerald-500/25 text-emerald-200'
+                      }`}
+                    >
+                      Candidatos: <strong>{buscaProgresso.candidatosEncontrados ?? 0}</strong>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {avisoOutlook && (
           <div className="mx-5 mb-5 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
@@ -498,15 +763,13 @@ export default function Contratacoes() {
               <tbody className="divide-y divide-line-soft">
                 {filtrados.map((item) => {
                   const av = avaliarSemaforoHomologacao(item);
-                  const obrigatorios = documentosObrigatorios(item.tipo_contratacao);
-                  const faltantes = documentosFaltantes(item.tipo_contratacao, item.documentos_entregues || []);
-                  const entreguesSet = new Set(item.documentos_entregues || []);
+                  const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao);
                   const feita = item.status === 'homologado';
                   const aberto = expandidoId === item.id;
 
                   return (
-                    <>
-                      <tr key={item.id} className="hover:bg-slate-50/60">
+                    <Fragment key={item.id}>
+                      <tr className="hover:bg-slate-50/60">
                         <td className="px-4 py-3 align-top">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-semibold text-ink">{item.candidato_nome}</span>
@@ -561,7 +824,7 @@ export default function Contratacoes() {
                             type="button"
                             onClick={() =>
                               atualizarItem(item, {
-                                status: feita ? (faltantes.length === 0 ? 'pronto' : 'pendente') : 'homologado',
+                                status: feita ? (conf.conforme ? 'pronto' : 'pendente') : 'homologado',
                               })
                             }
                             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
@@ -586,28 +849,41 @@ export default function Contratacoes() {
                         </td>
 
                         <td className="px-4 py-3 align-top max-w-xs">
-                          {faltantes.length === 0 ? (
+                          {conf.conforme ? (
                             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Nada falta
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                              Conforme pela Lei (100%)
                             </span>
                           ) : (
-                            <div className="space-y-1">
-                              <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">
-                                Faltam {faltantes.length}:
-                              </span>
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">
+                                  Faltam {conf.faltantes.length} de {conf.totalObrigatorios}
+                                </span>
+                                {conf.bloqueiosAtivos.length > 0 && (
+                                  <span
+                                    className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white"
+                                    title="Sem estes documentos a legislação impede o início das atividades (eSocial / NR-7)"
+                                  >
+                                    <ShieldAlert className="h-3 w-3" />
+                                    {conf.bloqueiosAtivos.length} bloqueio(s) legal(is)
+                                  </span>
+                                )}
+                              </div>
                               <p className="text-xs leading-relaxed text-rose-700">
-                                {faltantes.map((d) => d.label).join(', ')}
+                                {conf.faltantes.map((d) => d.label).join(', ')}
                               </p>
                             </div>
                           )}
                           <button
                             type="button"
                             onClick={() => setExpandidoId(aberto ? null : item.id)}
-                            className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-ink"
+                            className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:underline"
                           >
                             {aberto ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                            {aberto ? 'Ocultar checklist' : `Marcar docs (${entreguesSet.size}/${obrigatorios.length})`}
+                            {aberto
+                              ? 'Ocultar conferência legal'
+                              : `Confrontar Lei × Recebidos (${conf.totalRecebidos}/${conf.totalObrigatorios})`}
                           </button>
                         </td>
 
@@ -634,30 +910,72 @@ export default function Contratacoes() {
                       </tr>
 
                       {aberto && (
-                        <tr key={`${item.id}-docs`} className="bg-slate-50/70">
-                          <td colSpan={5} className="px-4 py-3">
-                            <div className="flex flex-wrap gap-1.5">
-                              {obrigatorios.map((doc) => {
-                                const ok = entreguesSet.has(doc.id);
-                                return (
-                                  <button
-                                    key={doc.id}
-                                    type="button"
-                                    onClick={() => toggleDocumento(item, doc.id)}
-                                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                                      ok
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                        : 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100/70'
-                                    }`}
-                                  >
-                                    <span>{ok ? '✓' : '✕'}</span>
-                                    <span>{doc.label}</span>
-                                  </button>
-                                );
-                              })}
+                        <tr className="bg-slate-50/80">
+                          <td colSpan={5} className="px-4 py-4">
+                            <div className="rounded-xl border border-line bg-white overflow-hidden">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-slate-50 px-4 py-2.5">
+                                <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+                                  <Scale className="h-4 w-4 text-brand-600" />
+                                  Conferência Legal ({item.tipo_contratacao}): Exigido na Lei × Recebido da Empresa
+                                </div>
+                                <span className="text-xs text-slate-500">
+                                  {conf.totalRecebidos} de {conf.totalObrigatorios} entregues ({conf.percentualConformidade}%)
+                                </span>
+                              </div>
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                  <thead className="border-b border-line-soft text-[11px] uppercase text-slate-500">
+                                    <tr>
+                                      <th className="px-4 py-2 font-semibold">Documento Exigido</th>
+                                      <th className="px-4 py-2 font-semibold">Base Legal &amp; Prazo</th>
+                                      <th className="px-4 py-2 font-semibold">Recebido da Empresa / E-mail</th>
+                                      <th className="px-4 py-2 font-semibold">Parecer</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-line-soft">
+                                    {conf.itens.map((doc) => (
+                                      <tr key={doc.id} className={doc.recebido ? 'bg-white' : 'bg-rose-50/30'}>
+                                        <td className="px-4 py-2 font-medium text-ink">{doc.label}</td>
+                                        <td className="px-4 py-2 text-slate-600">
+                                          <div className="font-medium">{doc.baseLegal}</div>
+                                          <div className="text-[11px] text-slate-400">{doc.prazoLegal}</div>
+                                        </td>
+                                        <td className="px-4 py-2">
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleDocumento(item, doc.id)}
+                                            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                                              doc.recebido
+                                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                                : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                            }`}
+                                          >
+                                            <span>{doc.recebido ? '✓ Recebido' : '✕ Não enviado'}</span>
+                                          </button>
+                                        </td>
+                                        <td className="px-4 py-2">
+                                          {doc.statusConferencia === 'conforme' ? (
+                                            <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                                              <CheckCircle2 className="h-3.5 w-3.5" /> Conforme
+                                            </span>
+                                          ) : doc.statusConferencia === 'bloqueio' ? (
+                                            <span className="inline-flex items-center gap-1 font-semibold text-rose-700">
+                                              <ShieldAlert className="h-3.5 w-3.5" /> Bloqueia início
+                                            </span>
+                                          ) : (
+                                            <span className="inline-flex items-center gap-1 font-medium text-amber-700">
+                                              <AlertTriangle className="h-3.5 w-3.5" /> Pendente
+                                            </span>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
                             </div>
                             {(item.data_admissao || item.observacoes || item.email_origem) && (
-                              <p className="mt-2 text-xs text-slate-500">
+                              <p className="mt-2.5 text-xs text-slate-500">
                                 {item.data_admissao ? `Admissão prevista: ${formatarDataBr(item.data_admissao)}. ` : ''}
                                 {item.email_origem ? `E-mail origem: ${item.email_origem}. ` : ''}
                                 {item.observacoes}
@@ -666,7 +984,7 @@ export default function Contratacoes() {
                           </td>
                         </tr>
                       )}
-                    </>
+                    </Fragment>
                   );
                 })}
               </tbody>
@@ -892,6 +1210,87 @@ export default function Contratacoes() {
                 <ExternalLink className="h-4 w-4" />
                 Abrir no E-mail
               </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Guia Legal de Homologação (CLT / eSocial / Lei 6.019) */}
+      {modalGuiaLegal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-line bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
+              <div className="flex items-center gap-2">
+                <Scale className="h-5 w-5 text-brand-600" />
+                <h3 className="text-base font-semibold text-ink">
+                  Base Legal para Homologação e Admissão (CLT, eSocial, NR-7 e Lei 6.019/74)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalGuiaLegal(false)}
+                className="text-slate-400 hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-4 p-5 text-xs">
+              <div className="rounded-lg border border-sky-200 bg-sky-50 p-3.5 text-sky-950">
+                <p className="font-semibold">Prazos críticos do eSocial e Medicina do Trabalho:</p>
+                <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                  <li>
+                    <strong>eSocial (S-2190 / S-2200):</strong> envio obrigatório até <strong>1 dia antes do início</strong> das atividades (CLT). Temporários (Categoria 106): até o 5º dia útil ou S-2190 antes do início.
+                  </li>
+                  <li>
+                    <strong>ASO Admissional (Art. 168 CLT / NR-7 / S-2220):</strong> deve estar <strong>Apto antes</strong> de o colaborador assumir o posto.
+                  </li>
+                  <li>
+                    <strong>Temporário (Lei nº 6.019/1974 + Decreto 10.854/2021):</strong> exige contrato escrito com motivo justificador (substituição transitória ou acréscimo extraordinário) e CNPJ da tomadora.
+                  </li>
+                </ul>
+              </div>
+
+              <div className="overflow-x-auto rounded-lg border border-line">
+                <table className="w-full text-left">
+                  <thead className="border-b border-line-soft bg-slate-50 text-[11px] uppercase text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2 font-semibold">Documento</th>
+                      <th className="px-3 py-2 font-semibold">Base Legal</th>
+                      <th className="px-3 py-2 font-semibold">Prazo</th>
+                      <th className="px-3 py-2 font-semibold">Regimes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line-soft">
+                    {DOCUMENTOS_CHECKLIST.map((d) => (
+                      <tr key={d.id}>
+                        <td className="px-3 py-2 font-medium text-ink">
+                          {d.label}
+                          {d.bloqueiaInicio && (
+                            <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                              Bloqueia início
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-slate-600">{d.baseLegal}</td>
+                        <td className="px-3 py-2 text-slate-500">{d.prazoLegal}</td>
+                        <td className="px-3 py-2 text-slate-500">{d.tipos.join(', ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-3.5 text-rose-900">
+                <p className="font-semibold">O que a Lei proíbe exigir (Lei nº 9.029/1995 e CLT):</p>
+                <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                  {PROIBICOES_LEGAIS_ADMISSAO.map((p) => (
+                    <li key={p}>{p}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+            <div className="flex justify-end border-t border-line-soft px-5 py-3">
+              <Button variant="secondary" onClick={() => setModalGuiaLegal(false)}>Fechar</Button>
             </div>
           </div>
         </div>

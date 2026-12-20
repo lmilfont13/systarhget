@@ -15,6 +15,7 @@ const CODIGOS_DOCS = [
   'certidao',
   'reservista',
   'aso',
+  'contrato_trabalho',
   'foto_3x4',
   'dados_bancarios',
   'escolaridade',
@@ -141,49 +142,191 @@ Deno.serve(async (req) => {
     );
   }
 
-  try {
-    const dias = Math.min(60, Math.max(1, Number(body.dias) || 15));
-    const dataInicial = String(body.data_inicial || '').trim();
-    const dataFinal = String(body.data_final || '').trim();
-    const mensagens = await buscarEmailsImap({
-      host: imapHost,
-      port: imapPort,
-      user: imapUser,
-      pass: imapPass,
-      dataInicial,
-      dataFinal,
-      dias,
-      limite: 25,
-    });
+  const dias = Math.min(60, Math.max(1, Number(body.dias) || 15));
+  const dataInicial = String(body.data_inicial || '').trim();
+  const dataFinal = String(body.data_final || '').trim();
+  const usarStream = body.stream === true;
+  const palavrasChave = /(contrata|admiss|homolog|document|promotor|aso|ctps|candidato|\bpd\b|projeto|deslig|rescis|demiss|exame|ficha|blitz)/i;
 
-    const palavrasChave = /(contrata|admiss|homolog|document|promotor|aso|ctps|candidato|\bpd\b|projeto|deslig|rescis|demiss|exame|ficha|blitz)/i;
-    const relevantes = mensagens.filter((m) => palavrasChave.test(m.subject) || palavrasChave.test(m.body));
+  if (!usarStream) {
+    try {
+      const mensagens = await buscarEmailsImap({
+        host: imapHost,
+        port: imapPort,
+        user: imapUser,
+        pass: imapPass,
+        dataInicial,
+        dataFinal,
+        dias,
+        limite: 25,
+      });
 
-    const encontrados: Record<string, unknown>[] = [];
-    for (const m of relevantes.slice(0, 12)) {
-      const textoMsg = [
-        `Assunto: ${m.subject}`,
-        `De: ${m.from}`,
-        `Data: ${m.date}`,
-        `Corpo: ${limparHtml(m.body)}`,
-      ].join('\n');
+      const relevantes = mensagens.filter((m) => palavrasChave.test(m.subject) || palavrasChave.test(m.body));
 
-      const extraidos = await extrairComIA(textoMsg, anthropicKey);
-      for (const c of extraidos) {
-        encontrados.push({
-          ...c,
-          email_message_id: `imap-${m.id}`,
-          email_origem: `${m.subject} (${m.from})`,
-        });
+      const encontrados: Record<string, unknown>[] = [];
+      for (const m of relevantes.slice(0, 12)) {
+        const textoMsg = [
+          `Assunto: ${m.subject}`,
+          `De: ${m.from}`,
+          `Data: ${m.date}`,
+          `Corpo: ${limparHtml(m.body)}`,
+        ].join('\n');
+
+        const extraidos = await extrairComIA(textoMsg, anthropicKey);
+        for (const c of extraidos) {
+          encontrados.push({
+            ...c,
+            email_message_id: `imap-${m.id}`,
+            email_origem: `${m.subject} (${m.from})`,
+          });
+        }
       }
-    }
 
-    return resposta({
-      candidatos: encontrados,
-      total_emails: relevantes.length,
-    });
-  } catch (e) {
-    console.error('consultar-emails-outlook imap:', e);
-    return resposta({ erro: `Não consegui ler os e-mails via IMAP (${imapHost}): ${e instanceof Error ? e.message : 'erro desconhecido'}` }, 502);
+      return resposta({
+        candidatos: encontrados,
+        total_emails: relevantes.length,
+      });
+    } catch (e) {
+      console.error('consultar-emails-outlook imap:', e);
+      return resposta({ erro: `Não consegui ler os e-mails via IMAP (${imapHost}): ${e instanceof Error ? e.message : 'erro desconhecido'}` }, 502);
+    }
   }
+
+  // Modo SSE com progresso em tempo real
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const enviar = (payload: Record<string, unknown>) => {
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        } catch {
+          // stream fechado pelo cliente
+        }
+      };
+
+      try {
+        let totalPeriodo = 0;
+        const mensagens = await buscarEmailsImap({
+          host: imapHost,
+          port: imapPort,
+          user: imapUser,
+          pass: imapPass,
+          dataInicial,
+          dataFinal,
+          dias,
+          limite: 25,
+          onProgress: (info) => {
+            if (info.totalPeriodo !== undefined) totalPeriodo = info.totalPeriodo;
+            if (info.etapa === 'conectando') {
+              enviar({
+                etapa: 'conectando',
+                progresso: 10,
+                titulo: 'Conectando ao servidor de e-mail',
+                detalhe: `Autenticando em ${imapUser} via IMAP seguro...`,
+              });
+            } else if (info.etapa === 'buscando_periodo') {
+              enviar({
+                etapa: 'buscando_periodo',
+                progresso: 22,
+                titulo: 'Varrendo caixa de entrada',
+                detalhe: 'Pesquisando e-mails dentro do período selecionado...',
+              });
+            } else if (info.etapa === 'baixando') {
+              const frac = info.totalLote ? (info.baixados || 0) / info.totalLote : 1;
+              enviar({
+                etapa: 'baixando',
+                progresso: Math.min(48, 25 + Math.round(frac * 23)),
+                titulo: 'Lendo cabeçalhos e mensagens',
+                detalhe: `${info.totalPeriodo || 0} e-mail(s) no período. Carregando ${info.baixados || 0} de ${info.totalLote || 0}...`,
+                totalPeriodo: info.totalPeriodo || 0,
+              });
+            }
+          },
+        });
+
+        const relevantes = mensagens.filter((m) => palavrasChave.test(m.subject) || palavrasChave.test(m.body));
+        const lote = relevantes.slice(0, 12);
+
+        enviar({
+          etapa: 'filtrando',
+          progresso: 52,
+          titulo: 'Filtro de RH e Homologação concluído',
+          detalhe: `${relevantes.length} e-mail(s) relevante(s) encontrado(s) de ${totalPeriodo || mensagens.length} no período.`,
+          totalPeriodo: totalPeriodo || mensagens.length,
+          relevantes: relevantes.length,
+          totalAnalisar: lote.length,
+          analisados: 0,
+          candidatosEncontrados: 0,
+        });
+
+        const encontrados: Record<string, unknown>[] = [];
+        for (let i = 0; i < lote.length; i += 1) {
+          const m = lote[i];
+          const progressoAtual = 55 + Math.round(((i + 0.3) / Math.max(1, lote.length)) * 38);
+          enviar({
+            etapa: 'analisando_ia',
+            progresso: Math.min(95, progressoAtual),
+            titulo: `Analisando e-mail ${i + 1} de ${lote.length} com IA`,
+            detalhe: m.subject || 'Sem assunto',
+            totalPeriodo: totalPeriodo || mensagens.length,
+            relevantes: relevantes.length,
+            totalAnalisar: lote.length,
+            analisados: i,
+            candidatosEncontrados: encontrados.length,
+          });
+
+          const textoMsg = [
+            `Assunto: ${m.subject}`,
+            `De: ${m.from}`,
+            `Data: ${m.date}`,
+            `Corpo: ${limparHtml(m.body)}`,
+          ].join('\n');
+
+          const extraidos = await extrairComIA(textoMsg, anthropicKey);
+          for (const c of extraidos) {
+            encontrados.push({
+              ...c,
+              email_message_id: `imap-${m.id}`,
+              email_origem: `${m.subject} (${m.from})`,
+            });
+          }
+        }
+
+        enviar({
+          etapa: 'concluido',
+          progresso: 100,
+          titulo: 'Busca e conferência concluídas',
+          detalhe: `${encontrados.length} candidato(s) extraído(s) de ${lote.length} e-mail(s) analisado(s).`,
+          totalPeriodo: totalPeriodo || mensagens.length,
+          relevantes: relevantes.length,
+          totalAnalisar: lote.length,
+          analisados: lote.length,
+          candidatosEncontrados: encontrados.length,
+          candidatos: encontrados,
+          total_emails: relevantes.length,
+        });
+      } catch (e) {
+        console.error('consultar-emails-outlook stream:', e);
+        enviar({
+          etapa: 'erro',
+          progresso: 0,
+          erro: `Não consegui ler os e-mails via IMAP (${imapHost}): ${e instanceof Error ? e.message : 'erro desconhecido'}`,
+        });
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // ja fechado
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      ...CORS,
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+    },
+  });
 });
