@@ -121,7 +121,7 @@ export async function enviarEmailSmtp(params: ParamsEnvioSmtp): Promise<{ messag
   const dataRfc = new Date().toUTCString().replace('GMT', '+0000');
 
   const headers = [
-    `From: Tarhget Homologação <${fromAddr}>`,
+    `From: ${codificarSubjectRfc2047('Tarhget Homologação')} <${fromAddr}>`,
     `To: ${para.join(', ')}`,
     ...(cc.length > 0 ? [`Cc: ${cc.join(', ')}`] : []),
     ...(replyTo ? [`Reply-To: ${parsearEmails(replyTo).join(', ')}`] : []),

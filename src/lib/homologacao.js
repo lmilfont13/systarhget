@@ -1458,7 +1458,7 @@ export const CONFIG_HOMOLOGACAO_PADRAO = {
     rh_atende: '',
   },
   cc_padrao: CC_PADRAO_HOMOLOGACAO,
-  boletim_emails: CC_PADRAO_HOMOLOGACAO,
+  boletim_emails: 'vanessa.freitas@tarhgetfortaleza.com.br',
   boletim_por_email: true,
 };
 

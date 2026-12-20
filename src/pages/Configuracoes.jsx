@@ -255,7 +255,7 @@ export default function Configuracoes() {
                     type="text"
                     value={homologCfg.boletim_emails || ''}
                     onChange={(e) => setHomologCfg((prev) => ({ ...prev, boletim_emails: e.target.value }))}
-                    placeholder="luciano.milfont@tarhgetfortaleza.com.br"
+                    placeholder="vanessa.freitas@tarhgetfortaleza.com.br"
                     className="block w-full rounded-md border border-line py-2 px-3 text-sm text-ink"
                   />
                 </div>

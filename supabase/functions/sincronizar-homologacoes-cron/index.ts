@@ -538,7 +538,7 @@ Deno.serve(async (req) => {
       if (envioWa.erro) avisos.push(`WhatsApp: ${envioWa.erro}`);
 
       const enviarPorEmail = cfg?.boletim_por_email !== false;
-      const destinatariosRaw = String(cfg?.boletim_emails || 'luciano.milfont@tarhgetfortaleza.com.br').trim();
+      const destinatariosRaw = String(cfg?.boletim_emails || 'vanessa.freitas@tarhgetfortaleza.com.br').trim();
       if (enviarPorEmail && destinatariosRaw) {
         const smtpHost = Deno.env.get('SMTP_HOST')?.trim() || 'smtp.hostinger.com';
         const smtpPort = Number(Deno.env.get('SMTP_PORT') || 465);
