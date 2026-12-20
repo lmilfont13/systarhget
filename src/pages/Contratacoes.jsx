@@ -1,10 +1,10 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Mail, Plus, Trash2, CheckCircle2, AlertTriangle, Copy, ClipboardPaste,
-  UserCheck, Search, Sparkles, X, Save, Calendar, ChevronDown, ChevronUp, ExternalLink, Send,
+  Search, Sparkles, X, Save, Calendar, ChevronDown, ChevronUp, ExternalLink, Send,
   Scale, ShieldAlert, ShieldCheck, Loader2, Laptop, FileDown, FileSpreadsheet, Users, Clock, Package,
-  History, MessageCircle, RefreshCw, UserPlus, UserX, FileText, Truck,
+  History, MessageCircle, RefreshCw, UserPlus, UserX, FileText, Truck, MoreHorizontal, SlidersHorizontal,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -59,15 +59,6 @@ import {
 import { baixarPdfHomologacoes } from '../pdf/homologacoesPdf';
 import { PageHeader, Panel, Button } from '../components/ui';
 
-const SEMAFORO_ESTILO = {
-  concluido: 'border-slate-200 bg-slate-100 text-slate-700',
-  remoto: 'border-indigo-200 bg-indigo-50 text-indigo-700',
-  cancelado: 'border-slate-200 bg-slate-100 text-slate-500 line-through',
-  verde: 'border-emerald-200 bg-emerald-50 text-emerald-700',
-  amarelo: 'border-amber-200 bg-amber-50 text-amber-800',
-  vermelho: 'border-rose-200 bg-rose-50 text-rose-700',
-};
-
 const RANK_STATUS = {
   pendente: 1,
   apto: 2,
@@ -121,11 +112,12 @@ function InputDataBr({ value, onChange, className = '', placeholder = 'DD/MM/AAA
   );
 }
 
-function PainelDetalhesHomologacao({ item, onSalvar }) {
+function PainelDetalhesHomologacao({ item, onSalvar, extraAtivosAcoes = null }) {
   const [matricula, setMatricula] = useState(item.matricula || '');
   const [cidade, setCidade] = useState(item.cidade || '');
   const [localHom, setLocalHom] = useState(item.local_homologacao || '');
   const [dataDesl, setDataDesl] = useState(item.data_desligamento || '');
+  const [dataLimite, setDataLimite] = useState(item.data_limite_docs || '');
   const [ativos, setAtivos] = useState(item.ativos_info || '');
   const [ressalva, setRessalva] = useState(item.ressalva_pos_homologacao || '');
   const [salvando, setSalvando] = useState(false);
@@ -138,28 +130,29 @@ function PainelDetalhesHomologacao({ item, onSalvar }) {
         cidade: cidade.trim(),
         local_homologacao: localHom.trim(),
         data_desligamento: dataDesl || null,
+        data_limite_docs: dataLimite || null,
         ativos_info: ativos.trim(),
         ressalva_pos_homologacao: ressalva.trim(),
       });
-      toast.success('Detalhes da homologação atualizados!');
+      toast.success('Detalhes atualizados!');
     } finally {
       setSalvando(false);
     }
   }
 
   return (
-    <div className="mt-3 rounded-xl border border-line bg-white p-4">
+    <div className="rounded-xl border border-line bg-white p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-ink">
           <Package className="h-4 w-4 text-brand-600" />
-          Dados da Homologação, Ativos / Logística Reversa &amp; Ressalvas
+          Dados do processo, ativos e ressalvas
         </div>
         <Button size="sm" onClick={salvar} disabled={salvando}>
           <Save className="h-3.5 w-3.5" />
-          {salvando ? 'Salvando...' : 'Salvar detalhes'}
+          {salvando ? 'Salvando...' : 'Salvar alterações'}
         </Button>
       </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
         <div>
           <label className="mb-1 block text-[11px] font-medium text-slate-600">Matrícula</label>
           <input
@@ -191,34 +184,47 @@ function PainelDetalhesHomologacao({ item, onSalvar }) {
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Data Desligamento (CLT 10d)</label>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Data desligamento</label>
           <InputDataBr
             value={dataDesl}
             onChange={(iso) => setDataDesl(iso)}
             className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
           />
         </div>
-        <div className="sm:col-span-2">
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Limite de docs</label>
+          <InputDataBr
+            value={dataLimite}
+            onChange={(iso) => setDataLimite(iso)}
+            className="h-8 w-full rounded-md border border-line bg-white px-2.5 text-xs text-ink"
+          />
+        </div>
+        <div className="sm:col-span-3">
           <label className="mb-1 block text-[11px] font-medium text-slate-600">
-            Ativos / Devolução / Código Logística Reversa
+            Ativos / devolução / logística reversa
           </label>
           <textarea
             rows={2}
             value={ativos}
             onChange={(e) => setAtivos(e.target.value)}
-            placeholder="Ex.: 3 polos, 1 bota 42, Galaxy A13 IMEI ..., código reverso pendente"
+            placeholder="Ex.: 3 polos G, 1 bota 42, Galaxy A13 IMEI ..."
             className="w-full rounded-md border border-line bg-white p-2 text-xs text-ink"
           />
+          {extraAtivosAcoes && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {extraAtivosAcoes}
+            </div>
+          )}
         </div>
         <div className="sm:col-span-2">
           <label className="mb-1 block text-[11px] font-medium text-amber-800">
-            Ressalva Pós-Homologação (mantém alerta mesmo após Feita/Remota)
+            Ressalva pós-homologação
           </label>
           <textarea
             rows={2}
             value={ressalva}
             onChange={(e) => setRessalva(e.target.value)}
-            placeholder="Ex.: Falta depósito rescisório, ressalva KM R$ 234,00, nome cortado no SD..."
+            placeholder="Ex.: Falta depósito, KM pendente, nome cortado no SD..."
             className="w-full rounded-md border border-amber-300 bg-amber-50/40 p-2 text-xs text-ink"
           />
         </div>
@@ -276,9 +282,12 @@ export default function Contratacoes() {
   const [avisoOutlook, setAvisoOutlook] = useState(false);
 
   const [busca, setBusca] = useState('');
-  const [filtroSemaforo, setFiltroSemaforo] = useState('todos');
+  const [abaLista, setAbaLista] = useState('todas');
   const [filtroFluxo, setFiltroFluxo] = useState('todos');
   const [resultadoAssunto, setResultadoAssunto] = useState(null);
+  const [mostrarOpcoesEmail, setMostrarOpcoesEmail] = useState(false);
+  const [menuMaisAberto, setMenuMaisAberto] = useState(false);
+  const menuMaisRef = useRef(null);
 
   // Modal colar texto de e-mail
   const [modalTexto, setModalTexto] = useState(false);
@@ -289,8 +298,9 @@ export default function Contratacoes() {
   const [modalNovo, setModalNovo] = useState(false);
   const [novoForm, setNovoForm] = useState(candidatoEmBranco);
 
-  // Linha expandida para editar checklist de documentos
+  // Linha expandida e aba interna de detalhes
   const [expandidoId, setExpandidoId] = useState(null);
+  const [abaDetalhe, setAbaDetalhe] = useState('checklist');
 
   // Modal e-mail modelado de cobrança
   const [modalEmail, setModalEmail] = useState(null);
@@ -306,6 +316,15 @@ export default function Contratacoes() {
 
   // Sinalizador ao vivo da busca de e-mails (SSE)
   const [buscaProgresso, setBuscaProgresso] = useState(null);
+
+  useEffect(() => {
+    if (!menuMaisAberto) return undefined;
+    const fecharFora = (ev) => {
+      if (!menuMaisRef.current?.contains(ev.target)) setMenuMaisAberto(false);
+    };
+    document.addEventListener('mousedown', fecharFora);
+    return () => document.removeEventListener('mousedown', fecharFora);
+  }, [menuMaisAberto]);
 
   useEffect(() => {
     Promise.all([
@@ -561,7 +580,7 @@ export default function Contratacoes() {
         const idsAfetados = await importarCandidatosExtraidos(resultadoFinal.candidatos || []);
         if (assuntoBusca) {
           setResultadoAssunto({ termo: assuntoBusca, ids: idsAfetados });
-          setFiltroSemaforo('todos');
+          setAbaLista('todas');
           setFiltroFluxo('todos');
           setBusca('');
         } else {
@@ -921,6 +940,29 @@ export default function Contratacoes() {
   }, [cobrancasPorSetor, setorAtivoId]);
 
   const qBusca = normalizarTexto(busca);
+  const temAdmissao = lista.some((i) => categoriaProcesso(i.tipo_contratacao) === 'admissao');
+  const idsProximas = new Set(proximasHomologacoes.map((p) => p.id));
+  const hojeAmanha = proximasHomologacoes.filter((p) => p.diasAte <= 1);
+
+  const contagens = {
+    todas: lista.length,
+    pendentes: 0,
+    urgentes: 0,
+    proximas: proximasHomologacoes.length,
+    ressalvas: 0,
+    concluidas: 0,
+  };
+  for (const item of lista) {
+    const av = avaliarSemaforoHomologacao(item);
+    if (String(item.ressalva_pos_homologacao || '').trim()) contagens.ressalvas += 1;
+    if (item.status === 'homologado' || item.status === 'remoto') {
+      contagens.concluidas += 1;
+    } else if (item.status !== 'cancelado') {
+      contagens.pendentes += 1;
+      if (av.nivel === 'vermelho') contagens.urgentes += 1;
+    }
+  }
+
   const filtrados = lista.filter((item) => {
     if (resultadoAssunto && !resultadoAssunto.ids.includes(item.id)) {
       return false;
@@ -928,41 +970,35 @@ export default function Contratacoes() {
     if (filtroFluxo !== 'todos' && categoriaProcesso(item.tipo_contratacao) !== filtroFluxo) {
       return false;
     }
-    if (filtroSemaforo === 'ressalva') {
+    if (abaLista === 'pendentes') {
+      if (['homologado', 'remoto', 'cancelado'].includes(item.status)) return false;
+    } else if (abaLista === 'proximas') {
+      if (!idsProximas.has(item.id)) return false;
+    } else if (abaLista === 'ressalvas') {
       if (!String(item.ressalva_pos_homologacao || '').trim()) return false;
-    } else {
-      const av = avaliarSemaforoHomologacao(item);
-      if (filtroSemaforo === 'ok') {
-        if (!['verde', 'concluido', 'remoto'].includes(av.nivel)) return false;
-      } else if (filtroSemaforo !== 'todos' && av.nivel !== filtroSemaforo) {
-        return false;
-      }
+    } else if (abaLista === 'concluidas') {
+      if (item.status !== 'homologado' && item.status !== 'remoto') return false;
     }
     if (!qBusca) return true;
     return normalizarTexto([item.candidato_nome, item.cpf, item.empresa_nome, item.cargo, item.cidade, item.matricula].join(' ')).includes(qBusca);
   });
 
-  const resumo = useMemo(() => {
-    let aptos = 0;
-    let pendentes = 0;
-    let criticos = 0;
-    for (const item of lista) {
-      const av = avaliarSemaforoHomologacao(item);
-      if (av.nivel === 'cancelado') continue;
-      if (av.nivel === 'verde' || av.nivel === 'concluido' || av.nivel === 'remoto') aptos += 1;
-      else if (av.nivel === 'vermelho') criticos += 1;
-      else pendentes += 1;
+  function abrirDetalhe(id, aba = 'checklist') {
+    if (expandidoId === id && abaDetalhe === aba) {
+      setExpandidoId(null);
+      return;
     }
-    return { total: lista.length, aptos, pendentes, criticos };
-  }, [lista]);
+    setExpandidoId(id);
+    setAbaDetalhe(aba);
+  }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Contratações e Homologação"
-        description="Consulte os e-mails do Outlook, controle datas de homologação e cruze os documentos obrigatórios para saber o que falta."
+        description="Busque e-mails, confira pendências e acompanhe prazos de homologação em um só lugar."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
             <Button
               variant="secondary"
               onClick={() => {
@@ -978,95 +1014,172 @@ export default function Contratacoes() {
                 </span>
               )}
             </Button>
-            <Button variant="secondary" onClick={exportarCsv} title="Exportar planilha Excel (CSV)">
-              <FileSpreadsheet className="h-4 w-4" />
-              Excel
-            </Button>
-            <Button variant="secondary" onClick={exportarPdf} title="Exportar relatório PDF">
-              <FileDown className="h-4 w-4" />
-              PDF
-            </Button>
-            <Button variant="secondary" onClick={() => setModalGuiaLegal(true)}>
-              <Scale className="h-4 w-4" />
-              Base Legal
-            </Button>
-            <Button variant="secondary" onClick={() => setModalTexto(true)}>
-              <ClipboardPaste className="h-4 w-4" />
-              Colar E-mail
-            </Button>
-            <Button variant="secondary" onClick={() => setModalNovo(true)}>
+            <Button onClick={() => setModalNovo(true)}>
               <Plus className="h-4 w-4" />
-              Novo Candidato
+              Novo
             </Button>
+            <div className="relative" ref={menuMaisRef}>
+              <Button
+                variant="secondary"
+                onClick={() => setMenuMaisAberto((v) => !v)}
+                aria-expanded={menuMaisAberto}
+                title="Mais ações"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+                Mais
+                <ChevronDown className="h-3.5 w-3.5" />
+              </Button>
+              {menuMaisAberto && (
+                <div className="absolute right-0 top-full z-40 mt-1.5 w-72 overflow-hidden rounded-xl border border-line bg-white shadow-xl">
+                  <div className="p-1.5 text-sm">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuMaisAberto(false);
+                        setModalTexto(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-slate-50"
+                    >
+                      <ClipboardPaste className="h-4 w-4 text-slate-500" />
+                      Colar texto de e-mail
+                    </button>
+                    <button
+                      type="button"
+                      disabled={enviandoBoletim}
+                      onClick={() => {
+                        setMenuMaisAberto(false);
+                        dispararBoletimWhatsApp();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      <MessageCircle className="h-4 w-4 text-emerald-600" />
+                      {enviandoBoletim ? 'Enviando boletim...' : 'Enviar boletim agora (WhatsApp + E-mail)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuMaisAberto(false);
+                        exportarCsv();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-slate-50"
+                    >
+                      <FileSpreadsheet className="h-4 w-4 text-slate-500" />
+                      Exportar Excel (CSV)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuMaisAberto(false);
+                        exportarPdf();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-slate-50"
+                    >
+                      <FileDown className="h-4 w-4 text-slate-500" />
+                      Exportar relatório PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuMaisAberto(false);
+                        setModalGuiaLegal(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-slate-50"
+                    >
+                      <Scale className="h-4 w-4 text-slate-500" />
+                      Base Legal (CLT / NR-7)
+                    </button>
+                  </div>
+                  <div className="border-t border-line-soft bg-slate-50 px-3.5 py-2.5 text-[11px] text-slate-600">
+                    <div className="flex items-center gap-1.5 font-semibold text-emerald-700">
+                      <RefreshCw className="h-3 w-3" />
+                      Auto-Sync ativo (Seg–Sáb 08h e 14h)
+                    </div>
+                    {syncLogs.length > 0 ? (
+                      <p className="mt-0.5 text-slate-500">
+                        Último: <strong className="text-slate-700">{formatarDataHoraCurta(syncLogs[0].executado_em)}</strong>{' '}
+                        — {syncLogs[0].resumo || (syncLogs[0].erro ? `Erro: ${syncLogs[0].erro}` : 'OK')}
+                      </p>
+                    ) : (
+                      <p className="mt-0.5 text-slate-500">Aguardando próxima execução automática.</p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         }
       />
 
-      {/* Barra de status de automação (pg_cron + WhatsApp) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50/80 via-white to-white px-4 py-2.5 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-0.5 font-semibold text-white">
-            <RefreshCw className="h-3 w-3" />
-            Auto-Sync Ativo (Seg–Sáb 08h e 14h)
-          </span>
-          {syncLogs.length > 0 ? (
-            <span className="text-slate-600">
-              Última execução:{' '}
-              <strong className="text-ink tabular-nums">
-                {formatarDataHoraCurta(syncLogs[0].executado_em)}
-              </strong>{' '}
-              — {syncLogs[0].resumo || (syncLogs[0].erro ? `Erro: ${syncLogs[0].erro}` : 'OK')}
-            </span>
-          ) : (
-            <span className="text-slate-500">
-              Aguardando a próxima execução automática (08h00 com boletim WhatsApp / 14h00 apenas sync).
-            </span>
-          )}
-        </div>
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={enviandoBoletim}
-          onClick={dispararBoletimWhatsApp}
-        >
-          {enviandoBoletim ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
-          )}
-          {enviandoBoletim ? 'Enviando...' : 'Enviar Boletim (WhatsApp + E-mail)'}
-        </Button>
-      </div>
-
-      {/* Barra de consulta de e-mail com período */}
-      <Panel title="Consultar E-mails por Período (Hostinger / IMAP)" icon={Mail}>
-        <div className="space-y-3 p-5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-slate-500">Período rápido:</span>
-            {[
-              ['7d', 'Últimos 7 dias'],
-              ['15d', 'Últimos 15 dias'],
-              ['30d', 'Últimos 30 dias'],
-              ['mes_atual', 'Mês atual'],
-            ].map(([id, label]) => (
+      {/* Barra compacta de busca no e-mail */}
+      <div className="rounded-xl border border-line bg-white p-3 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[240px] flex-1">
+            <Mail className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={filtroAssunto}
+              onChange={(e) => setFiltroAssunto(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !consultandoEmail) consultarEmailsOutlook();
+              }}
+              placeholder="Buscar por assunto ou funcionário no e-mail (vazio = todos)..."
+              className="h-9 w-full rounded-lg border border-line bg-white pl-9 pr-8 text-sm text-ink"
+            />
+            {filtroAssunto && (
               <button
-                key={id}
                 type="button"
-                onClick={() => aplicarAtalho(id)}
-                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                  atalhoAtivo === id
-                    ? 'border-brand-600 bg-brand-600 text-white'
-                    : 'border-line bg-white text-slate-600 hover:bg-slate-50'
-                }`}
+                onClick={() => {
+                  setFiltroAssunto('');
+                  setResultadoAssunto(null);
+                }}
+                className="absolute right-2.5 top-2.5 rounded text-slate-400 hover:text-ink"
+                title="Limpar filtro"
               >
-                {label}
+                <X className="h-4 w-4" />
               </button>
-            ))}
+            )}
           </div>
 
-          <div className="flex flex-wrap items-end gap-3">
+          <select
+            value={atalhoAtivo || 'custom'}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === 'custom') {
+                setAtalhoAtivo('');
+                setMostrarOpcoesEmail(true);
+              } else {
+                aplicarAtalho(val);
+              }
+            }}
+            className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
+            aria-label="Período de busca"
+          >
+            <option value="7d">Últimos 7 dias</option>
+            <option value="15d">Últimos 15 dias</option>
+            <option value="30d">Últimos 30 dias</option>
+            <option value="mes_atual">Mês atual</option>
+            <option value="custom">Personalizado</option>
+          </select>
+
+          <Button onClick={consultarEmailsOutlook} disabled={consultandoEmail}>
+            <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
+            {consultandoEmail ? 'Buscando...' : 'Buscar E-mails'}
+          </Button>
+
+          <button
+            type="button"
+            onClick={() => setMostrarOpcoesEmail((v) => !v)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-xs font-medium text-slate-600 hover:bg-slate-50"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Opções
+          </button>
+        </div>
+
+        {mostrarOpcoesEmail && (
+          <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-line-soft pt-3">
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Data inicial (DD/MM/AAAA)</label>
+              <label className="mb-1 block text-[11px] font-medium text-slate-600">Data inicial</label>
               <input
                 type="text"
                 maxLength={10}
@@ -1075,11 +1188,12 @@ export default function Contratacoes() {
                   setStartDateBr(mascaraDataBr(e.target.value));
                   setAtalhoAtivo('');
                 }}
-                className="h-9 w-36 rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
+                placeholder="DD/MM/AAAA"
+                className="h-8 w-32 rounded-lg border border-line bg-white px-2.5 text-xs text-ink tabular-nums"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Data final (DD/MM/AAAA)</label>
+              <label className="mb-1 block text-[11px] font-medium text-slate-600">Data final</label>
               <input
                 type="text"
                 maxLength={10}
@@ -1088,59 +1202,32 @@ export default function Contratacoes() {
                   setEndDateBr(mascaraDataBr(e.target.value));
                   setAtalhoAtivo('');
                 }}
-                className="h-9 w-36 rounded-lg border border-line bg-white px-3 text-sm text-ink tabular-nums"
+                placeholder="DD/MM/AAAA"
+                className="h-8 w-32 rounded-lg border border-line bg-white px-2.5 text-xs text-ink tabular-nums"
               />
             </div>
-            <div className="min-w-[220px] flex-1 max-w-xs">
-              <label className="mb-1 block text-xs font-medium text-slate-600">Caixa de e-mail</label>
+            <div className="min-w-[240px] flex-1 max-w-sm">
+              <label className="mb-1 block text-[11px] font-medium text-slate-600">Caixa de e-mail (IMAP)</label>
               <input
                 type="email"
                 value={caixaEmail}
                 onChange={(e) => setCaixaEmail(e.target.value)}
                 placeholder="vanessa.freitas@tarhgetfortaleza.com.br"
-                className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink"
+                className="h-8 w-full rounded-lg border border-line bg-white px-2.5 text-xs text-ink"
               />
             </div>
-            <div className="min-w-[220px] flex-1 max-w-xs">
-              <label className="mb-1 block text-xs font-medium text-slate-600">Assunto / Funcionário (opcional)</label>
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-                <input
-                  type="text"
-                  value={filtroAssunto}
-                  onChange={(e) => setFiltroAssunto(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !consultandoEmail) consultarEmailsOutlook();
-                  }}
-                  placeholder="Ex.: Mirna, Joana, Kit Rescisório..."
-                  className="h-9 w-full rounded-lg border border-line bg-white pl-8 pr-7 text-sm text-ink"
-                />
-                {filtroAssunto && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFiltroAssunto('');
-                      setResultadoAssunto(null);
-                    }}
-                    className="absolute right-2 top-2.5 rounded text-slate-400 hover:text-ink"
-                    title="Limpar filtro de assunto"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-            </div>
-            <Button onClick={consultarEmailsOutlook} disabled={consultandoEmail}>
-              <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
-              {consultandoEmail ? 'Lendo e-mails...' : 'Consultar E-mails'}
-            </Button>
+            {syncLogs.length > 0 && (
+              <span className="pb-1.5 text-[11px] text-slate-500">
+                Auto-sync: <strong className="text-slate-700">{formatarDataHoraCurta(syncLogs[0].executado_em)}</strong>
+              </span>
+            )}
           </div>
-        </div>
+        )}
 
-        {/* Sinalizador de progresso ao vivo (SaaS) */}
+        {/* Sinalizador de progresso ao vivo (SSE) */}
         {buscaProgresso && (
           <div
-            className={`mx-5 mb-5 rounded-xl border p-4 shadow-sm transition-all ${
+            className={`mt-3 rounded-xl border p-4 shadow-sm transition-all ${
               buscaProgresso.etapa === 'erro'
                 ? 'border-rose-200 bg-rose-50/70'
                 : buscaProgresso.etapa === 'concluido'
@@ -1332,164 +1419,126 @@ export default function Contratacoes() {
         )}
 
         {avisoOutlook && (
-          <div className="mx-5 mb-5 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
-            <div className="space-y-1 text-xs">
-              <p className="text-sm font-semibold">Conectar e-mail IMAP (Hostinger) no Supabase</p>
-              <p>
-                O servidor <code className="rounded bg-amber-100 px-1">imap.hostinger.com</code> e a caixa{' '}
-                <code className="rounded bg-amber-100 px-1">{caixaEmail}</code> já estão prontos. Falta apenas cadastrar o Secret{' '}
-                <code className="rounded bg-amber-100 px-1">IMAP_PASS</code> (a senha do e-mail da Vanessa) no Supabase em{' '}
-                <strong>Edge Functions &gt; Secrets</strong>. Enquanto isso, você já pode usar{' '}
-                <strong>Colar E-mail</strong> acima para extrair candidatos e documentos com IA na hora!
+          <div className="mt-3 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-semibold">Configurar senha IMAP no Supabase</p>
+              <p className="mt-0.5">
+                Cadastre o Secret <code className="rounded bg-amber-100 px-1">IMAP_PASS</code> em{' '}
+                <strong>Edge Functions &gt; Secrets</strong>. Enquanto isso, use <strong>Mais → Colar texto de e-mail</strong>.
               </p>
             </div>
           </div>
         )}
-      </Panel>
+      </div>
 
-      {/* Mini-agenda da semana */}
-      {proximasHomologacoes.length > 0 && (
-        <div className="rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50/80 via-white to-white p-4 shadow-sm">
-          <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-indigo-800">
-            <Calendar className="h-4 w-4" />
-            Próximas Homologações (próximos 7 dias)
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {proximasHomologacoes.map((ph) => {
-              const quando =
-                ph.diasAte === 0 ? 'Hoje' : ph.diasAte === 1 ? 'Amanhã' : formatarDataBr(ph.data_homologacao).slice(0, 5);
-              const isRem = ph.status === 'remoto' || /teams|online|remot/i.test(ph.local_homologacao || '');
+      {/* Pílula compacta quando há homologação hoje ou amanhã */}
+      {hojeAmanha.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 px-3.5 py-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-800">
+            <Calendar className="h-3.5 w-3.5" />
+            Hoje / Amanhã:
+          </span>
+          {hojeAmanha.map((ph) => {
+            const isRem = ph.status === 'remoto' || /teams|online|remot/i.test(ph.local_homologacao || '');
+            return (
+              <button
+                key={ph.id}
+                type="button"
+                onClick={() => {
+                  setResultadoAssunto(null);
+                  setAbaLista('todas');
+                  setFiltroFluxo('todos');
+                  abrirDetalhe(ph.id, 'checklist');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-white px-2.5 py-1 font-medium text-ink hover:border-indigo-400"
+              >
+                <span className={`h-2 w-2 rounded-full ${ph.diasAte === 0 ? 'bg-rose-500' : 'bg-amber-500'}`} />
+                <span>{ph.candidato_nome}</span>
+                {ph.empresa_nome && <span className="text-slate-500">({ph.empresa_nome})</span>}
+                <span className="text-indigo-700">{isRem ? 'Teams' : ph.local_homologacao || 'Presencial'}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Lista principal com abas intuitivas */}
+      <Panel bodyClassName="p-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft px-4 py-3">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filtrar lista">
+            {[
+              { id: 'todas', label: 'Todas', count: contagens.todas },
+              { id: 'pendentes', label: 'Pendentes', count: contagens.pendentes, alerta: contagens.urgentes > 0 },
+              { id: 'proximas', label: 'Próximas 7d', count: contagens.proximas },
+              { id: 'ressalvas', label: 'Com ressalva', count: contagens.ressalvas, ambar: contagens.ressalvas > 0 },
+              { id: 'concluidas', label: 'Concluídas / Remotas', count: contagens.concluidas },
+            ].map((tab) => {
+              const ativa = abaLista === tab.id;
               return (
                 <button
-                  key={ph.id}
+                  key={tab.id}
                   type="button"
+                  role="tab"
+                  aria-selected={ativa}
                   onClick={() => {
+                    setAbaLista(tab.id);
                     setResultadoAssunto(null);
-                    setFiltroSemaforo('todos');
-                    setFiltroFluxo('todos');
-                    setExpandidoId(ph.id);
                   }}
-                  className="inline-flex items-center gap-2 rounded-lg border border-line bg-white px-3 py-2 text-left text-xs shadow-xs transition-colors hover:border-indigo-300 hover:bg-indigo-50/40"
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    ativa
+                      ? 'border-brand-600 bg-brand-600 text-white'
+                      : 'border-line bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
                 >
+                  <span>{tab.label}</span>
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                      ph.diasAte === 0
-                        ? 'bg-rose-600 text-white'
-                        : ph.diasAte === 1
-                          ? 'bg-amber-500 text-white'
-                          : 'bg-indigo-100 text-indigo-800'
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                      ativa
+                        ? 'bg-white/20 text-white'
+                        : tab.alerta
+                          ? 'bg-rose-100 text-rose-700'
+                          : tab.ambar
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-600'
                     }`}
                   >
-                    {quando}
-                  </span>
-                  <span className="font-semibold text-ink">{ph.candidato_nome}</span>
-                  {ph.empresa_nome && <span className="text-slate-500">({ph.empresa_nome})</span>}
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                      isRem ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-700'
-                    }`}
-                  >
-                    {isRem ? 'Teams' : ph.local_homologacao || 'Presencial'}
+                    {tab.count}
                   </span>
                 </button>
               );
             })}
           </div>
-        </div>
-      )}
 
-      {/* Painel de cards clicáveis para filtrar rápido */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-        <button
-          type="button"
-          onClick={() => {
-            setFiltroSemaforo('todos');
-            setResultadoAssunto(null);
-          }}
-          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'todos' && !resultadoAssunto ? 'ring-2 ring-brand-600' : 'hover:border-slate-300'}`}
-        >
-          <p className="text-xs font-medium text-slate-500">Total em processo</p>
-          <p className="mt-1 text-2xl font-semibold text-ink tabular-nums">{resumo.total}</p>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setFiltroSemaforo('ok');
-            setResultadoAssunto(null);
-          }}
-          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'ok' && !resultadoAssunto ? 'ring-2 ring-emerald-600' : 'hover:border-slate-300'}`}
-        >
-          <p className="text-xs font-medium text-slate-500">Aptos / Feitas / Remotas</p>
-          <p className="mt-1 text-2xl font-semibold text-emerald-700 tabular-nums">{resumo.aptos}</p>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setFiltroSemaforo('amarelo');
-            setResultadoAssunto(null);
-          }}
-          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'amarelo' && !resultadoAssunto ? 'ring-2 ring-amber-600' : 'hover:border-slate-300'}`}
-        >
-          <p className="text-xs font-medium text-slate-500">Faltando documentos</p>
-          <p className="mt-1 text-2xl font-semibold text-amber-700 tabular-nums">{resumo.pendentes}</p>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setFiltroSemaforo('vermelho');
-            setResultadoAssunto(null);
-          }}
-          className={`panel p-4 text-left transition-all ${filtroSemaforo === 'vermelho' && !resultadoAssunto ? 'ring-2 ring-rose-600' : 'hover:border-slate-300'}`}
-        >
-          <p className="text-xs font-medium text-slate-500">Urgente / Prazo vencido</p>
-          <p className="mt-1 text-2xl font-semibold text-rose-700 tabular-nums">{resumo.criticos}</p>
-        </button>
-      </div>
-
-      {/* Lista de candidatos e cruzamento de documentos */}
-      <Panel title="Acompanhamento de Documentos e Homologação" icon={UserCheck}>
-        <div className="flex flex-wrap items-center gap-3 border-b border-line-soft px-5 py-3">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              value={busca}
-              onChange={(e) => setBusca(e.target.value)}
-              placeholder="Buscar candidato, CPF ou empresa..."
-              className="h-9 w-full rounded-lg border border-line bg-white pl-9 pr-3 text-sm text-ink"
-            />
+          <div className="flex items-center gap-2">
+            {temAdmissao && (
+              <select
+                value={filtroFluxo}
+                onChange={(e) => setFiltroFluxo(e.target.value)}
+                className="h-9 rounded-lg border border-line bg-white px-2.5 text-xs text-ink"
+              >
+                <option value="todos">Todos os tipos</option>
+                <option value="homologacao">Homologações</option>
+                <option value="admissao">Admissões</option>
+              </select>
+            )}
+            <div className="relative w-56 sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+                placeholder="Filtrar por nome, CPF..."
+                className="h-9 w-full rounded-lg border border-line bg-white pl-8 pr-3 text-xs text-ink"
+              />
+            </div>
           </div>
-          <select
-            value={filtroFluxo}
-            onChange={(e) => setFiltroFluxo(e.target.value)}
-            className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
-          >
-            <option value="todos">Todos os fluxos</option>
-            <option value="homologacao">Homologação / Desligamento</option>
-            <option value="admissao">Admissão</option>
-          </select>
-          <select
-            value={filtroSemaforo}
-            onChange={(e) => setFiltroSemaforo(e.target.value)}
-            className="h-9 rounded-lg border border-line bg-white px-3 text-sm text-ink"
-          >
-            <option value="todos">Todos os status</option>
-            <option value="ok">Aptos / Feitas / Remotas</option>
-            <option value="vermelho">Urgentes / Vencidos</option>
-            <option value="amarelo">Faltando documentos</option>
-            <option value="verde">Aptos para homologação</option>
-            <option value="remoto">Homologação remota</option>
-            <option value="concluido">Já homologados</option>
-            <option value="ressalva">Com ressalva aberta</option>
-            <option value="cancelado">Cancelados</option>
-          </select>
         </div>
 
         {resultadoAssunto && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200 bg-sky-50 px-5 py-2.5 text-xs text-sky-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-900">
             <span>
-              Exibindo apenas o resultado da busca por assunto:{' '}
+              Resultado da busca por assunto:{' '}
               <strong>&quot;{resultadoAssunto.termo}&quot;</strong> ({filtrados.length} registro(s))
             </span>
             <button
@@ -1508,43 +1557,40 @@ export default function Contratacoes() {
         {carregando ? (
           <p className="p-6 text-sm text-slate-500">Carregando...</p>
         ) : filtrados.length === 0 ? (
-          resultadoAssunto ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 p-6 text-sm text-slate-600">
-              <span>
-                Nenhum resultado encontrado para o assunto{' '}
-                <strong>&quot;{resultadoAssunto.termo}&quot;</strong> no período consultado.
-              </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 p-6 text-sm text-slate-500">
+            <span>
+              {resultadoAssunto
+                ? `Nenhum resultado para "${resultadoAssunto.termo}".`
+                : 'Nenhum registro nesta aba.'}
+            </span>
+            {(resultadoAssunto || abaLista !== 'todas' || busca) && (
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={() => {
                   setResultadoAssunto(null);
                   setFiltroAssunto('');
+                  setAbaLista('todas');
+                  setBusca('');
                 }}
               >
-                Mostrar todos
+                Ver todas
               </Button>
-            </div>
-          ) : (
-            <p className="p-6 text-sm text-slate-500">
-              Nenhum candidato nesta visualização. Use <strong>Consultar E-mails</strong>, <strong>Colar E-mail</strong> ou <strong>Novo Candidato</strong>.
-            </p>
-          )
+            )}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-line-soft bg-slate-50/70 text-xs uppercase tracking-wide text-slate-500">
+              <thead className="border-b border-line-soft bg-slate-50/70 text-[11px] uppercase tracking-wide text-slate-500">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Candidato / Empresa</th>
-                  <th className="px-4 py-3 font-semibold">Data Homologação</th>
-                  <th className="px-4 py-3 font-semibold">Homologação feita?</th>
-                  <th className="px-4 py-3 font-semibold">Falta algo?</th>
-                  <th className="px-4 py-3 text-right font-semibold">Cobrar / Ações</th>
+                  <th className="px-4 py-2.5 font-semibold">Colaborador</th>
+                  <th className="px-4 py-2.5 font-semibold">Homologação</th>
+                  <th className="px-4 py-2.5 font-semibold">Situação</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line-soft">
                 {filtrados.map((item) => {
-                  const av = avaliarSemaforoHomologacao(item);
                   const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao, item);
                   const prazoClt = calcularPrazoClt10Dias(item);
                   const statusCob = avaliarStatusCobranca(item, cobrancas);
@@ -1555,258 +1601,189 @@ export default function Contratacoes() {
                   const pendenteStatus = !feita && !remoto && !cancelado;
                   const temRessalva = Boolean(String(item.ressalva_pos_homologacao || '').trim());
                   const aberto = expandidoId === item.id;
+                  const tipoCurto = String(item.tipo_contratacao || '').replace(/^Homologação \((.*)\)$/, '$1');
 
                   return (
                     <Fragment key={item.id}>
-                      <tr className="hover:bg-slate-50/60">
-                        <td className="px-4 py-3 align-top">
+                      <tr className={aberto ? 'bg-slate-50/70' : 'hover:bg-slate-50/50'}>
+                        {/* Coluna 1: Colaborador */}
+                        <td className="px-4 py-3 align-middle">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-semibold text-ink">{item.candidato_nome}</span>
-                            <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${SEMAFORO_ESTILO[av.nivel]}`}>
-                              {av.label}
-                            </span>
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
-                              {item.tipo_contratacao}
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() => abrirDetalhe(item.id, 'checklist')}
+                              className="text-left font-semibold text-ink hover:text-brand-700 hover:underline"
+                            >
+                              {item.candidato_nome}
+                            </button>
                             {temRessalva && (
                               <span
-                                className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
+                                className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900"
                                 title={item.ressalva_pos_homologacao}
                               >
                                 <AlertTriangle className="h-3 w-3" />
-                                Ressalva aberta
+                                Ressalva
                               </span>
                             )}
                             {statusCob.precisaFollowUp ? (
                               <span
-                                className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900"
+                                className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 border border-amber-200"
                                 title={`Último envio em ${formatarDataHoraCurta(statusCob.ultimaCobranca.enviado_em)} para ${statusCob.ultimaCobranca.para}`}
                               >
                                 <Clock className="h-3 w-3" />
-                                Follow-up (+24h)
+                                Follow-up +24h
                               </span>
                             ) : statusCob.ultimaCobranca ? (
                               <span
-                                className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-800 tabular-nums"
+                                className="text-[10px] font-medium text-sky-700 tabular-nums"
                                 title={`Último envio para ${statusCob.ultimaCobranca.para}`}
                               >
-                                <Mail className="h-3 w-3" />
-                                Cobrado {formatarDataHoraCurta(statusCob.ultimaCobranca.enviado_em)}
+                                • Cobrado {formatarDataHoraCurta(statusCob.ultimaCobranca.enviado_em).slice(0, 5)}
                               </span>
                             ) : null}
-                            {item.funcionario_id && (
-                              <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700">
-                                No cadastro
-                              </span>
-                            )}
                           </div>
-                          <p className="mt-1 text-xs text-slate-500">
+                          <p className="mt-0.5 text-xs text-slate-500">
                             {[
                               item.empresa_nome || null,
-                              item.cidade || null,
-                              item.matricula ? `Mat.: ${item.matricula}` : null,
-                              item.cpf ? `CPF: ${item.cpf}` : null,
+                              tipoCurto || null,
+                              item.cpf ? `CPF ${item.cpf}` : null,
                             ]
                               .filter(Boolean)
                               .join(' • ') || 'Sem empresa vinculada'}
                           </p>
                         </td>
 
-                        <td className="px-4 py-3 align-top">
-                          <div className="space-y-1.5">
-                            <div className="flex items-center gap-1.5 text-xs">
+                        {/* Coluna 2: Data da homologação */}
+                        <td className="px-4 py-3 align-middle">
+                          <div className="flex flex-col items-start gap-1">
+                            <div className="flex items-center gap-1.5">
                               <Calendar className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                               <InputDataBr
                                 value={item.data_homologacao || ''}
                                 onChange={(iso) => atualizarItem(item, { data_homologacao: iso || null })}
-                                className="h-7 w-28 rounded border border-line bg-white px-2 text-xs text-ink"
+                                className="h-8 w-28 rounded-md border border-line bg-white px-2 text-xs text-ink"
                               />
                             </div>
-                            <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                              <span>Limite docs:</span>
-                              <InputDataBr
-                                value={item.data_limite_docs || ''}
-                                onChange={(iso) => atualizarItem(item, { data_limite_docs: iso || null })}
-                                className="h-6 w-24 rounded border border-line bg-white px-1.5 text-[11px] text-ink"
-                              />
-                            </div>
-                            {prazoClt && (
-                              <div
+                            {prazoClt && !prazoClt.encerrado && (
+                              <span
                                 className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                                   prazoClt.vencido
                                     ? 'bg-rose-100 text-rose-800'
                                     : prazoClt.urgente
                                       ? 'bg-amber-100 text-amber-900'
-                                      : prazoClt.encerrado
-                                        ? 'bg-slate-100 text-slate-600'
-                                        : 'bg-sky-50 text-sky-800'
+                                      : 'bg-sky-50 text-sky-800'
                                 }`}
                                 title={`Prazo legal de 10 dias corridos do desligamento (${formatarDataBr(prazoClt.dataDesligamento)}) — Art. 477, § 6º CLT`}
                               >
                                 <Clock className="h-3 w-3" />
                                 {prazoClt.vencido
-                                  ? `CLT 10d vencido (${formatarDataBr(prazoClt.dataLimiteClt)})`
-                                  : prazoClt.encerrado
-                                    ? `CLT 10d: ${formatarDataBr(prazoClt.dataLimiteClt)}`
-                                    : `CLT 10d: ${formatarDataBr(prazoClt.dataLimiteClt)} • ${prazoClt.diasRestantesClt === 0 ? 'hoje' : `${prazoClt.diasRestantesClt}d`}`}
-                              </div>
+                                  ? `CLT 10d vencido`
+                                  : `CLT 10d: ${prazoClt.diasRestantesClt === 0 ? 'hoje' : `${prazoClt.diasRestantesClt}d`}`}
+                              </span>
                             )}
                           </div>
                         </td>
 
-                        <td className="px-4 py-3 align-top">
-                          {cancelado ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-500">
-                                Cancelado
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  atualizarItem(item, { status: conf.conforme ? 'apto' : 'pendente' })
-                                }
-                                className="text-[11px] font-medium text-slate-500 hover:text-ink hover:underline"
-                              >
-                                Reabrir
-                              </button>
-                            </div>
-                          ) : (
-                            <div
-                              className="inline-flex rounded-lg border border-line bg-slate-50 p-0.5"
-                              role="group"
-                              aria-label="Status da homologação"
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  atualizarItem(item, { status: conf.conforme ? 'apto' : 'pendente' })
-                                }
-                                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                                  pendenteStatus
-                                    ? 'bg-amber-500 text-white shadow-sm'
-                                    : 'text-slate-600 hover:bg-white'
-                                }`}
-                                title="Marcar como pendente"
-                              >
-                                Pendente
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => atualizarItem(item, { status: 'homologado' })}
-                                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                                  feita
-                                    ? 'bg-emerald-600 text-white shadow-sm'
-                                    : 'text-slate-600 hover:bg-white'
-                                }`}
-                                title="Marcar homologação como feita"
-                              >
-                                <CheckCircle2 className="h-3 w-3" />
-                                Feita
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => atualizarItem(item, { status: 'remoto' })}
-                                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                                  remoto
-                                    ? 'bg-indigo-600 text-white shadow-sm'
-                                    : 'text-slate-600 hover:bg-white'
-                                }`}
-                                title="Marcar homologação como remota (sem pendência)"
-                              >
-                                <Laptop className="h-3 w-3" />
-                                Remota
-                              </button>
-                            </div>
-                          )}
-                        </td>
-
-                        <td className="px-4 py-3 align-top max-w-xs">
-                          {feita ? (
-                            <div className="space-y-1">
-                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                Homologação concluída
-                              </span>
-                              {temRessalva && (
-                                <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900">
-                                  ⚠️ {item.ressalva_pos_homologacao}
-                                </p>
-                              )}
-                            </div>
-                          ) : remoto ? (
-                            <div className="space-y-1">
-                              <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
-                                <Laptop className="h-3.5 w-3.5" />
-                                Remota — Sem pendência
-                              </span>
-                              <p className="text-[11px] text-slate-500">
-                                Conduzida remotamente (Teams / online)
-                              </p>
-                              {temRessalva && (
-                                <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900">
-                                  ⚠️ {item.ressalva_pos_homologacao}
-                                </p>
-                              )}
-                            </div>
-                          ) : cancelado ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-500">
-                              Processo cancelado
-                            </span>
-                          ) : conf.conforme ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                              <ShieldCheck className="h-3.5 w-3.5" />
-                              Conforme pela Lei (100%)
-                            </span>
-                          ) : (
-                            <div className="space-y-1.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">
-                                  Faltam {conf.faltantes.length} de {conf.totalObrigatorios}
+                        {/* Coluna 3: Situação + resumo documental */}
+                        <td className="px-4 py-3 align-middle">
+                          <div className="flex flex-col items-start gap-1.5">
+                            {cancelado ? (
+                              <div className="flex items-center gap-2">
+                                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-500">
+                                  Cancelado
                                 </span>
-                                {conf.bloqueiosAtivos.length > 0 && (
-                                  <span
-                                    className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white"
-                                    title="Sem estes documentos a legislação impede o início das atividades (eSocial / NR-7)"
-                                  >
-                                    <ShieldAlert className="h-3 w-3" />
-                                    {conf.bloqueiosAtivos.length} bloqueio(s) legal(is)
-                                  </span>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => atualizarItem(item, { status: conf.conforme ? 'apto' : 'pendente' })}
+                                  className="text-[11px] font-medium text-slate-500 hover:underline"
+                                >
+                                  Reabrir
+                                </button>
                               </div>
-                              <p className="text-xs leading-relaxed text-rose-700">
-                                {conf.faltantes.map((d) => d.label).join(', ')}
-                              </p>
-                            </div>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setExpandidoId(aberto ? null : item.id)}
-                            className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:underline"
-                          >
-                            {aberto ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                            {aberto
-                              ? 'Ocultar conferência legal'
-                              : (feita || remoto)
-                                ? `Ver conferência (${conf.totalAtendidos}/${conf.totalObrigatorios})`
-                                : `Confrontar Lei × Recebidos (${conf.totalAtendidos}/${conf.totalObrigatorios})`}
-                          </button>
+                            ) : (
+                              <div
+                                className="inline-flex rounded-lg border border-line bg-slate-50 p-0.5"
+                                role="group"
+                                aria-label="Situação da homologação"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => atualizarItem(item, { status: conf.conforme ? 'apto' : 'pendente' })}
+                                  className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                    pendenteStatus ? 'bg-amber-500 text-white shadow-sm' : 'text-slate-600 hover:bg-white'
+                                  }`}
+                                >
+                                  Pendente
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => atualizarItem(item, { status: 'homologado' })}
+                                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                    feita ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Feita
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => atualizarItem(item, { status: 'remoto' })}
+                                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                    remoto ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'
+                                  }`}
+                                >
+                                  <Laptop className="h-3 w-3" />
+                                  Remota
+                                </button>
+                              </div>
+                            )}
+
+                            <span className="text-[11px] text-slate-500">
+                              {feita
+                                ? temRessalva
+                                  ? `Concluída com ressalva (${conf.totalAtendidos}/${conf.totalObrigatorios} docs)`
+                                  : `Concluída • ${conf.totalAtendidos}/${conf.totalObrigatorios} docs`
+                                : remoto
+                                  ? temRessalva
+                                    ? `Remota com ressalva (${conf.totalAtendidos}/${conf.totalObrigatorios} docs)`
+                                    : `Remota — sem pendência (${conf.totalAtendidos}/${conf.totalObrigatorios})`
+                                  : conf.conforme
+                                    ? 'Documentação completa (100%)'
+                                    : conf.bloqueiosAtivos.length > 0
+                                      ? `Faltam ${conf.faltantes.length} docs (${conf.bloqueiosAtivos.length} bloqueio legal)`
+                                      : `Faltam ${conf.faltantes.length} de ${conf.totalObrigatorios} docs`}
+                            </span>
+                          </div>
                         </td>
 
-                        <td className="px-4 py-3 text-right align-top">
-                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {/* Coluna 4: Ações */}
+                        <td className="px-4 py-3 text-right align-middle">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => abrirDetalhe(item.id, 'checklist')}
+                            >
+                              {aberto ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                              Detalhes
+                            </Button>
                             <Button size="sm" onClick={() => abrirModalEmail(item)}>
                               <Send className="h-3.5 w-3.5" />
-                              Cobrar E-mail
-                            </Button>
-                            <Button size="sm" variant="secondary" onClick={() => copiarCobranca(item)} title="Copiar mensagem rápida para WhatsApp">
-                              <Copy className="h-3.5 w-3.5" />
-                              WhatsApp
+                              E-mail
                             </Button>
                             <button
                               type="button"
+                              onClick={() => copiarCobranca(item)}
+                              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-ink"
+                              title="Copiar mensagem para WhatsApp"
+                            >
+                              <Copy className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => remover(item.id)}
-                              className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                              title="Remover"
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              title="Remover registro"
                             >
                               <Trash2 className="h-4 w-4" />
                             </button>
@@ -1816,230 +1793,240 @@ export default function Contratacoes() {
 
                       {aberto && (
                         <tr className="bg-slate-50/80">
-                          <td colSpan={5} className="px-4 py-4">
-                            <div className="rounded-xl border border-line bg-white overflow-hidden">
-                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-slate-50 px-4 py-2.5">
-                                <div className="flex items-center gap-2 text-xs font-semibold text-ink">
-                                  <Scale className="h-4 w-4 text-brand-600" />
-                                  {isHom
-                                    ? `Conferência Kit Rescisório / Homologação (${item.tipo_contratacao})`
-                                    : `Conferência Legal de Admissão (${item.tipo_contratacao}): Exigido na Lei × Recebido`}
-                                </div>
-                                <span className="text-xs text-slate-500">
-                                  {conf.totalAtendidos} de {conf.totalObrigatorios} atendidos
-                                  {conf.dispensados.length > 0 ? ` (${conf.dispensados.length} dispensado NR-7)` : ''}{' '}
-                                  ({conf.percentualConformidade}%)
-                                </span>
-                              </div>
-                              <div className="overflow-x-auto">
-                                <table className="w-full text-left text-xs">
-                                  <thead className="border-b border-line-soft text-[11px] uppercase text-slate-500">
-                                    <tr>
-                                      <th className="px-4 py-2 font-semibold">Documento Exigido</th>
-                                      <th className="px-4 py-2 font-semibold">Base Legal &amp; Prazo</th>
-                                      <th className="px-4 py-2 font-semibold">Recebido da Empresa / E-mail</th>
-                                      <th className="px-4 py-2 font-semibold">Parecer &amp; Motivo</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-line-soft">
-                                    {conf.itens.map((doc) => (
-                                      <tr
-                                        key={doc.id}
-                                        className={
-                                          doc.recebido
-                                            ? 'bg-white'
-                                            : doc.dispensado
-                                              ? 'bg-sky-50/40'
-                                              : 'bg-rose-50/30'
-                                        }
-                                      >
-                                        <td className="px-4 py-2 font-medium text-ink align-top">{doc.label}</td>
-                                        <td className="px-4 py-2 text-slate-600 align-top">
-                                          <div className="font-medium">{doc.baseLegal}</div>
-                                          <div className="text-[11px] text-slate-400">{doc.prazoLegal}</div>
-                                        </td>
-                                        <td className="px-4 py-2 align-top">
-                                          <button
-                                            type="button"
-                                            onClick={() => toggleDocumento(item, doc.id)}
-                                            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                                              doc.recebido
-                                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                                : doc.dispensado
-                                                  ? 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100'
-                                                  : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                                            }`}
-                                          >
-                                            <span>
-                                              {doc.recebido
-                                                ? '✓ Recebido'
-                                                : doc.dispensado
-                                                  ? 'Dispensado (NR-7)'
-                                                  : '✕ Não enviado'}
-                                            </span>
-                                          </button>
-                                        </td>
-                                        <td className="px-4 py-2 align-top max-w-sm">
-                                          {doc.statusConferencia === 'conforme' ? (
-                                            <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
-                                              <CheckCircle2 className="h-3.5 w-3.5" /> Conforme
-                                            </span>
-                                          ) : doc.statusConferencia === 'dispensado' ? (
-                                            <span className="inline-flex items-center gap-1 font-medium text-sky-700">
-                                              <ShieldCheck className="h-3.5 w-3.5" /> Dispensado (NR-7)
-                                            </span>
-                                          ) : doc.statusConferencia === 'bloqueio' ? (
-                                            <span className="inline-flex items-center gap-1 font-semibold text-rose-700">
-                                              <ShieldAlert className="h-3.5 w-3.5" />{' '}
-                                              {isHom ? 'Bloqueia homologação' : 'Bloqueia início'}
-                                            </span>
-                                          ) : (
-                                            <span className="inline-flex items-center gap-1 font-medium text-amber-700">
-                                              <AlertTriangle className="h-3.5 w-3.5" /> Pendente
-                                            </span>
-                                          )}
-                                          <p className="mt-1 text-[11px] leading-snug text-slate-600">
-                                            {doc.motivo}
-                                          </p>
-                                        </td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
+                          <td colSpan={4} className="px-4 py-4">
+                            {/* Abas internas dos detalhes */}
+                            <div className="mb-3 flex flex-wrap items-center gap-1.5 border-b border-line-soft pb-2.5">
+                              {[
+                                { id: 'checklist', label: `Documentos (${conf.totalAtendidos}/${conf.totalObrigatorios})` },
+                                { id: 'dados', label: 'Dados, Ativos & Ressalva' },
+                                {
+                                  id: 'acoes',
+                                  label: `Cadastro & Histórico${statusCob.historico.length > 0 ? ` (${statusCob.historico.length})` : ''}`,
+                                },
+                              ].map((t) => (
+                                <button
+                                  key={t.id}
+                                  type="button"
+                                  onClick={() => setAbaDetalhe(t.id)}
+                                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                                    abaDetalhe === t.id
+                                      ? 'bg-ink text-white'
+                                      : 'bg-white text-slate-600 border border-line hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {t.label}
+                                </button>
+                              ))}
                             </div>
-                            {(item.data_admissao || item.observacoes || item.email_origem) && (
-                              <p className="mt-2.5 text-xs text-slate-500">
-                                {item.data_admissao
-                                  ? `${isHom ? 'Admissão' : 'Admissão prevista'}: ${formatarDataBr(item.data_admissao)}. `
-                                  : ''}
-                                {item.email_origem ? `E-mail origem: ${item.email_origem}. ` : ''}
-                                {item.observacoes}
-                              </p>
-                            )}
-                            <PainelDetalhesHomologacao key={item.id} item={item} onSalvar={atualizarItem} />
-                            {(() => {
-                              const { funcionario: funcCad, dadosFuncionario: dFunc } = cruzarComCadastro(item, funcionarios);
-                              const temAtivos = Boolean(String(item.ativos_info || '').trim());
-                              return (
-                                <div className="mt-3 rounded-xl border border-line bg-white p-3.5">
-                                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-xs font-semibold text-ink">
-                                      Integrações com Cadastros &amp; Operação
-                                    </span>
-                                    {funcCad && dFunc.desligado && (
-                                      <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
-                                        <UserX className="h-3 w-3" />
-                                        Desligado no cadastro
-                                      </span>
-                                    )}
+
+                            {abaDetalhe === 'checklist' && (
+                              <div className="space-y-2.5">
+                                <div className="overflow-hidden rounded-xl border border-line bg-white">
+                                  <div className="overflow-x-auto">
+                                    <table className="w-full text-left text-xs">
+                                      <thead className="border-b border-line-soft bg-slate-50 text-[11px] uppercase text-slate-500">
+                                        <tr>
+                                          <th className="px-4 py-2 font-semibold">Documento &amp; Base Legal</th>
+                                          <th className="px-4 py-2 font-semibold">Situação (clique para marcar)</th>
+                                          <th className="px-4 py-2 font-semibold">Motivo / Parecer</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-line-soft">
+                                        {conf.itens.map((doc) => (
+                                          <tr
+                                            key={doc.id}
+                                            className={
+                                              doc.recebido
+                                                ? 'bg-white'
+                                                : doc.dispensado
+                                                  ? 'bg-sky-50/40'
+                                                  : 'bg-rose-50/25'
+                                            }
+                                          >
+                                            <td className="px-4 py-2.5 align-top">
+                                              <div className="font-medium text-ink">{doc.label}</div>
+                                              <div className="mt-0.5 text-[11px] text-slate-400">
+                                                {doc.baseLegal} • {doc.prazoLegal}
+                                              </div>
+                                            </td>
+                                            <td className="px-4 py-2.5 align-top whitespace-nowrap">
+                                              <button
+                                                type="button"
+                                                onClick={() => toggleDocumento(item, doc.id)}
+                                                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                                                  doc.recebido
+                                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                                    : doc.dispensado
+                                                      ? 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                                                      : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                                }`}
+                                              >
+                                                {doc.recebido
+                                                  ? '✓ Recebido'
+                                                  : doc.dispensado
+                                                    ? 'Dispensado (NR-7)'
+                                                    : '✕ Pendente'}
+                                              </button>
+                                            </td>
+                                            <td className="px-4 py-2.5 align-top max-w-md">
+                                              {doc.statusConferencia === 'bloqueio' && (
+                                                <span className="mr-1.5 inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800">
+                                                  <ShieldAlert className="h-3 w-3" />
+                                                  {isHom ? 'Bloqueia homologação' : 'Bloqueia início'}
+                                                </span>
+                                              )}
+                                              <span className="text-[11px] leading-snug text-slate-600">{doc.motivo}</span>
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
                                   </div>
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    {!item.funcionario_id && !funcCad ? (
+                                </div>
+                                {(item.data_admissao || item.observacoes || item.email_origem) && (
+                                  <p className="text-xs text-slate-500">
+                                    {item.data_admissao ? `Admissão: ${formatarDataBr(item.data_admissao)}. ` : ''}
+                                    {item.email_origem ? `Origem: ${item.email_origem}. ` : ''}
+                                    {item.observacoes}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {abaDetalhe === 'dados' && (
+                              <PainelDetalhesHomologacao
+                                key={item.id}
+                                item={item}
+                                onSalvar={atualizarItem}
+                                extraAtivosAcoes={
+                                  String(item.ativos_info || '').trim() ? (
+                                    <>
                                       <Button
                                         size="sm"
                                         variant="secondary"
-                                        disabled={acaoIntegracaoId === `cad-${item.id}`}
-                                        onClick={() => vincularOuCadastrarFuncionario(item)}
+                                        onClick={() => abrirModalDevolucaoEstoque(item)}
                                       >
-                                        <UserPlus className="h-3.5 w-3.5" />
-                                        Cadastrar em Funcionários
+                                        <Package className="h-3.5 w-3.5 text-emerald-600" />
+                                        Devolver ao Estoque
                                       </Button>
-                                    ) : funcCad ? (
-                                      <>
+                                      <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        disabled={acaoIntegracaoId === `rev-${item.id}`}
+                                        onClick={() => gerarLogisticaReversa(item)}
+                                      >
+                                        <Truck className="h-3.5 w-3.5 text-indigo-600" />
+                                        Logística Reversa (Correios)
+                                      </Button>
+                                    </>
+                                  ) : null
+                                }
+                              />
+                            )}
+
+                            {abaDetalhe === 'acoes' && (() => {
+                              const { funcionario: funcCad, dadosFuncionario: dFunc } = cruzarComCadastro(item, funcionarios);
+                              return (
+                                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                                  <div className="rounded-xl border border-line bg-white p-4">
+                                    <div className="mb-3 flex items-center justify-between gap-2">
+                                      <span className="text-xs font-semibold text-ink">
+                                        Cadastro de Funcionários &amp; Documentos
+                                      </span>
+                                      {funcCad && dFunc.desligado && (
+                                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                          <UserX className="h-3 w-3" />
+                                          Desligado no cadastro
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {!item.funcionario_id && !funcCad ? (
                                         <Button
                                           size="sm"
                                           variant="secondary"
-                                          disabled={acaoIntegracaoId === `sync-${item.id}`}
-                                          onClick={() => sincronizarDadosDoCadastro(item, funcCad)}
+                                          disabled={acaoIntegracaoId === `cad-${item.id}`}
+                                          onClick={() => vincularOuCadastrarFuncionario(item)}
                                         >
-                                          <RefreshCw className="h-3.5 w-3.5" />
-                                          Puxar dados do cadastro
+                                          <UserPlus className="h-3.5 w-3.5" />
+                                          Cadastrar em Funcionários
                                         </Button>
-                                        {(feita || remoto) && !dFunc.desligado && (
+                                      ) : funcCad ? (
+                                        <>
                                           <Button
                                             size="sm"
                                             variant="secondary"
-                                            disabled={acaoIntegracaoId === `desl-${item.id}`}
-                                            onClick={() => desligarNoCadastro(item, funcCad)}
+                                            disabled={acaoIntegracaoId === `sync-${item.id}`}
+                                            onClick={() => sincronizarDadosDoCadastro(item, funcCad)}
                                           >
-                                            <UserX className="h-3.5 w-3.5 text-rose-600" />
-                                            Marcar Desligado no Cadastro
+                                            <RefreshCw className="h-3.5 w-3.5" />
+                                            Puxar dados do cadastro
                                           </Button>
-                                        )}
-                                      </>
-                                    ) : null}
+                                          {(feita || remoto) && !dFunc.desligado && (
+                                            <Button
+                                              size="sm"
+                                              variant="secondary"
+                                              disabled={acaoIntegracaoId === `desl-${item.id}`}
+                                              onClick={() => desligarNoCadastro(item, funcCad)}
+                                            >
+                                              <UserX className="h-3.5 w-3.5 text-rose-600" />
+                                              Marcar Desligado
+                                            </Button>
+                                          )}
+                                        </>
+                                      ) : null}
 
-                                    {(item.funcionario_id || funcCad?.id) && (
-                                      <Link
-                                        to={`/documentos?func=${item.funcionario_id || funcCad.id}${
-                                          item.empresa_id || funcCad?.empresa_id
-                                            ? `&emp=${item.empresa_id || funcCad.empresa_id}`
-                                            : ''
-                                        }`}
-                                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                                      >
-                                        <FileText className="h-3.5 w-3.5 text-brand-600" />
-                                        Gerar Documento / Termo
-                                      </Link>
-                                    )}
+                                      {(item.funcionario_id || funcCad?.id) && (
+                                        <Link
+                                          to={`/documentos?func=${item.funcionario_id || funcCad.id}${
+                                            item.empresa_id || funcCad?.empresa_id
+                                              ? `&emp=${item.empresa_id || funcCad.empresa_id}`
+                                              : ''
+                                          }`}
+                                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                        >
+                                          <FileText className="h-3.5 w-3.5 text-brand-600" />
+                                          Gerar Documento / Termo
+                                        </Link>
+                                      )}
+                                    </div>
+                                  </div>
 
-                                    {temAtivos && (
-                                      <>
-                                        <Button
-                                          size="sm"
-                                          variant="secondary"
-                                          onClick={() => abrirModalDevolucaoEstoque(item)}
-                                        >
-                                          <Package className="h-3.5 w-3.5 text-emerald-600" />
-                                          Devolver ao Estoque
-                                        </Button>
-                                        <Button
-                                          size="sm"
-                                          variant="secondary"
-                                          disabled={acaoIntegracaoId === `rev-${item.id}`}
-                                          onClick={() => gerarLogisticaReversa(item)}
-                                        >
-                                          <Truck className="h-3.5 w-3.5 text-indigo-600" />
-                                          Logística Reversa (Correios)
-                                        </Button>
-                                      </>
+                                  <div className="rounded-xl border border-line bg-white p-4">
+                                    <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-ink">
+                                      <History className="h-3.5 w-3.5 text-brand-600" />
+                                      Histórico de cobranças ({statusCob.historico.length})
+                                    </div>
+                                    {statusCob.historico.length === 0 ? (
+                                      <p className="text-xs text-slate-500">Nenhuma cobrança enviada por e-mail ainda.</p>
+                                    ) : (
+                                      <div className="space-y-1.5 text-[11px]">
+                                        {statusCob.historico.slice(0, 5).map((h) => (
+                                          <div
+                                            key={h.id}
+                                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-soft bg-slate-50/70 px-2.5 py-1.5"
+                                          >
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
+                                                {h.tipo === 'lote_setor'
+                                                  ? h.setor || 'Setor'
+                                                  : h.tipo === 'entrega'
+                                                    ? 'Entrega'
+                                                    : 'Cobrança'}
+                                              </span>
+                                              <span className="font-medium text-ink">{h.para}</span>
+                                            </div>
+                                            <span className="tabular-nums text-slate-500">
+                                              {formatarDataHoraCurta(h.enviado_em)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
                                     )}
                                   </div>
                                 </div>
                               );
                             })()}
-                            {statusCob.historico.length > 0 && (
-                              <div className="mt-3 rounded-xl border border-line bg-white p-3.5">
-                                <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-ink">
-                                  <History className="h-3.5 w-3.5 text-brand-600" />
-                                  Histórico de Envios / Cobranças ({statusCob.historico.length})
-                                </div>
-                                <div className="space-y-1.5 text-[11px]">
-                                  {statusCob.historico.slice(0, 5).map((h) => (
-                                    <div
-                                      key={h.id}
-                                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-soft bg-slate-50/70 px-2.5 py-1.5"
-                                    >
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 uppercase">
-                                          {h.tipo === 'lote_setor'
-                                            ? h.setor || 'Lote setor'
-                                            : h.tipo === 'entrega'
-                                              ? 'Entrega kit'
-                                              : 'Cobrança'}
-                                        </span>
-                                        <span className="font-medium text-ink">{h.para}</span>
-                                        {h.cc && <span className="text-slate-400">CC: {h.cc}</span>}
-                                      </div>
-                                      <span className="text-slate-500 tabular-nums">
-                                        {formatarDataHoraCurta(h.enviado_em)}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
                           </td>
                         </tr>
                       )}
