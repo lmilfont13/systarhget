@@ -5,9 +5,10 @@ import {
   Settings2, Edit2, X, Save, BookmarkPlus, ChevronDown, ChevronUp, Check, Search, Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { listarEmpresas } from '../lib/dados';
+import { listarEmpresas, listarFuncionarios } from '../lib/dados';
 import { formatarMoeda, mascaraDataBr, normalizarTexto } from '../lib/mandabem';
 import {
+  aplicarPromotorNaDescricao,
   carregarModelosDespesa,
   carregarTomadoresSalvos,
   competenciaPorOffset,
@@ -75,6 +76,7 @@ function criarItemVazio() {
     job: 'REEMBOLSO',
     descricao: '',
     templateDescricao: '',
+    promotorId: '',
     tipoDespesa: 'Outras despesas',
     qtd: 1,
     valorUnit: 0,
@@ -96,12 +98,13 @@ function modeloEmBranco() {
   };
 }
 
-const VARIAVEIS_DICA = ['{COMPETENCIA}', '{MES}', '{ANO}', '{DATA}', '{CLIENTE}'];
+const VARIAVEIS_DICA = ['{COMPETENCIA}', '{MES}', '{ANO}', '{DATA}', '{CLIENTE}', '{PROMOTOR}'];
 
 export default function Reembolsos() {
   const location = useLocation();
   const stInicial = location.state?.origemEnvios ? location.state : null;
   const [empresas, setEmpresas] = useState([]);
+  const [funcionarios, setFuncionarios] = useState([]);
   const [tomadores, setTomadores] = useState(carregarTomadoresSalvos);
   const [modelos, setModelos] = useState(carregarModelosDespesa);
   const [clienteAtivoId, setClienteAtivoId] = useState(() => (stInicial ? '' : tomadores[0]?.id || ''));
@@ -163,6 +166,15 @@ export default function Reembolsos() {
           String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' }),
         );
         setEmpresas(ord);
+      })
+      .catch(() => {});
+
+    listarFuncionarios()
+      .then((lista) => {
+        const ord = [...(lista || [])].sort((a, b) =>
+          String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR', { sensitivity: 'base' }),
+        );
+        setFuncionarios(ord);
       })
       .catch(() => {});
 
@@ -1068,6 +1080,40 @@ export default function Reembolsos() {
                         placeholder="Descreva a despesa ou clique em uma despesa rápida acima..."
                         className="w-full rounded-md border border-line bg-white p-2 text-xs text-ink"
                       />
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <span className="shrink-0 text-[11px] text-slate-500">Promotor:</span>
+                        <select
+                          value={item.promotorId || ''}
+                          onChange={(e) => {
+                            const pid = e.target.value;
+                            const func = funcionarios.find((f) => f.id === pid);
+                            const novaDesc = aplicarPromotorNaDescricao(
+                              item.descricao,
+                              func?.nome || '',
+                              item.templateDescricao,
+                              {
+                                competencia,
+                                data: item.data || dataEmissao,
+                                cliente,
+                                cidade,
+                              },
+                            );
+                            atualizarItem(item.uid, {
+                              promotorId: pid,
+                              descricao: novaDesc,
+                              templateDescricao: item.templateDescricao || '',
+                            });
+                          }}
+                          className="h-7 w-full rounded border border-line bg-slate-50 px-2 text-[11px] text-ink"
+                        >
+                          <option value="">-- Não vincular promotor (opcional) --</option>
+                          {funcionarios.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.nome}{f.cpf ? ` (${f.cpf})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       <select

@@ -56,7 +56,7 @@ export function competenciaPorOffset(offset = 0, referencia = new Date()) {
 
 /**
  * Substitui variáveis dinâmicas na descrição do modelo:
- * {COMPETENCIA}, {MES}, {ANO}, {ANO2}, {DATA}, {CLIENTE}, {CIDADE}
+ * {COMPETENCIA}, {MES}, {ANO}, {ANO2}, {DATA}, {CLIENTE}, {CIDADE}, {PROMOTOR}
  */
 export function resolverVariaveisModelo(texto, contexto = {}) {
   const comp = String(contexto.competencia || competenciaPorOffset(0)).trim();
@@ -68,6 +68,7 @@ export function resolverVariaveisModelo(texto, contexto = {}) {
   const data = String(contexto.data || '').trim();
   const cliente = String(contexto.cliente || '').trim();
   const cidade = String(contexto.cidade || '').trim();
+  const promotor = String(contexto.promotor || '').trim();
 
   return String(texto ?? '')
     .replace(/\{COMPETENCIA\}/gi, comp)
@@ -76,7 +77,24 @@ export function resolverVariaveisModelo(texto, contexto = {}) {
     .replace(/\{ANO2\}/gi, ano2)
     .replace(/\{DATA\}/gi, data)
     .replace(/\{CLIENTE\}/gi, cliente)
-    .replace(/\{CIDADE\}/gi, cidade);
+    .replace(/\{CIDADE\}/gi, cidade)
+    .replace(/\{PROMOTOR\}/gi, promotor);
+}
+
+/**
+ * Atualiza a descrição de uma linha de despesa quando um promotor é vinculado/alterado.
+ */
+export function aplicarPromotorNaDescricao(descricaoAtual, nomePromotor, templateDescricao = '', contexto = {}) {
+  const nome = String(nomePromotor || '').trim();
+  if (templateDescricao && /\{PROMOTOR\}/i.test(templateDescricao)) {
+    return resolverVariaveisModelo(templateDescricao, { ...contexto, promotor: nome });
+  }
+  // Remove sufixo anterior "- Colaborador: ..." ou "Colaborador: ..." se houver
+  const base = String(descricaoAtual || '')
+    .replace(/\s*-?\s*Colaborador:\s*.*$/i, '')
+    .trim();
+  if (!nome) return base;
+  return base ? `${base} - Colaborador: ${nome}` : `Colaborador: ${nome}`;
 }
 
 export function carregarModelosDespesa() {
