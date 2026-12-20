@@ -713,6 +713,15 @@ export function gerarMensagemCobrancaDocs(item) {
   );
 }
 
+function formatarCpfExibicao(cpf) {
+  const bruto = String(cpf || '').trim();
+  const dig = soDigitos(bruto);
+  if (dig.length === 11) {
+    return `${dig.slice(0, 3)}.${dig.slice(3, 6)}.${dig.slice(6, 9)}-${dig.slice(9)}`;
+  }
+  return bruto;
+}
+
 /**
  * Gera assunto e corpo de e-mail modelado para cobrança de documentos faltantes.
  * Para processos de Homologação/Desligamento, usa o padrão exato da Tarhget Fortaleza.
@@ -725,6 +734,7 @@ export function gerarEmailCobrancaDocs(item) {
   const empresa = item?.empresa_nome ? ` - ${item.empresa_nome}` : '';
   const dataHomol = item?.data_homologacao ? formatarDataBr(item.data_homologacao) : '';
   const dataLimite = item?.data_limite_docs ? formatarDataBr(item.data_limite_docs) : '';
+  const cpfFmt = formatarCpfExibicao(item?.cpf);
 
   if (ehHomologacao(item?.tipo_contratacao)) {
     const prazoClt = calcularPrazoClt10Dias(item);
@@ -735,7 +745,7 @@ export function gerarEmailCobrancaDocs(item) {
       `Cliente: ${item?.empresa_nome || 'Não informado'}`,
       `Colaborador: ${nome}`,
       ...(item?.matricula ? [`Matrícula: ${item.matricula}`] : []),
-      `CPF: ${item?.cpf || 'Não informado'}`,
+      `CPF: ${cpfFmt || 'Não informado'}`,
       `Modalidade: ${item?.tipo_contratacao}`,
       `Data da Homologação: ${dataHomol || 'A agendar'}`,
       ...(prazoClt?.dataLimiteClt ? [`Prazo legal CLT (10d): ${formatarDataBr(prazoClt.dataLimiteClt)}`] : []),
@@ -751,6 +761,14 @@ export function gerarEmailCobrancaDocs(item) {
       ? faltantes.map((d) => `• ${d.label}`).join('\n')
       : '• 0 (Documentação completa)';
 
+    const fechamento = faltantes.length > 0
+      ? 'Reforçamos o cumprimento do prazo legal de 10 dias corridos do término do contrato (Art. 477, § 6º da CLT). Agradecemos o retorno com urgência para concluirmos a homologação sem pendências.'
+      : item?.status === 'homologado'
+        ? 'Toda a documentação foi conferida e a homologação encontra-se concluída, sem pendências documentais.'
+        : item?.status === 'remoto'
+          ? 'Toda a documentação obrigatória foi conferida para a homologação remota, sem pendências no momento.'
+          : 'Toda a documentação obrigatória foi recebida e conferida, estando o processo apto para a homologação sem pendências.';
+
     const corpo = [
       'Prezados(as),',
       '',
@@ -764,8 +782,11 @@ export function gerarEmailCobrancaDocs(item) {
       '❌ Documentos Pendentes de Entrega / Assinatura na Homologação:',
       listaPendentes,
       ...(item?.observacoes ? ['', `Observações: ${item.observacoes}`] : []),
+      ...(item?.ressalva_pos_homologacao
+        ? ['', `⚠️ Ressalva / Ponto de Atenção: ${item.ressalva_pos_homologacao}`]
+        : []),
       '',
-      'Reforçamos o cumprimento do prazo legal de 10 dias corridos do término do contrato (Art. 477, § 6º da CLT). Agradecemos o retorno com urgência para concluirmos a homologação sem pendências.',
+      fechamento,
       '',
       'Atenciosamente,',
       'Tarhget Log Consultoria e Serviços LTDA',
@@ -775,7 +796,9 @@ export function gerarEmailCobrancaDocs(item) {
     return { assunto, corpo, faltantes, recebidos };
   }
 
-  const assunto = `Pendência de Documentos para Homologação: ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''}`;
+  const assunto = faltantes.length > 0
+    ? `Pendência de Documentos para Homologação: ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''}`
+    : `Documentação Conferida para Admissão: ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''}`;
 
   const listaDocs =
     faltantes.length > 0
@@ -789,20 +812,31 @@ export function gerarEmailCobrancaDocs(item) {
     .filter(Boolean)
     .join('\n');
 
-  const corpo = [
-    'Prezados(as),',
-    '',
-    `Solicitamos o envio dos documentos pendentes abaixo referentes ao(à) colaborador(a) ${nome}${empresa}, necessários para a conclusão do processo de contratação/homologação:`,
-    '',
-    listaDocs,
-    ...(blocoPrazos ? ['', blocoPrazos] : []),
-    '',
-    'Agradecemos o retorno com urgência para evitarmos atrasos na homologação.',
-    '',
-    'Atenciosamente,',
-    'Tarhget Log Consultoria e Serviços LTDA',
-    'Fortaleza/CE',
-  ].join('\n');
+  const corpo = faltantes.length > 0
+    ? [
+        'Prezados(as),',
+        '',
+        `Solicitamos o envio dos documentos pendentes abaixo referentes ao(à) colaborador(a) ${nome}${empresa}, necessários para a conclusão do processo de contratação/homologação:`,
+        '',
+        listaDocs,
+        ...(blocoPrazos ? ['', blocoPrazos] : []),
+        '',
+        'Agradecemos o retorno com urgência para evitarmos atrasos na homologação.',
+        '',
+        'Atenciosamente,',
+        'Tarhget Log Consultoria e Serviços LTDA',
+        'Fortaleza/CE',
+      ].join('\n')
+    : [
+        'Prezados(as),',
+        '',
+        `Confirmamos que todos os documentos obrigatórios referentes ao(à) colaborador(a) ${nome}${empresa} foram recebidos e conferidos, sem pendências no momento.`,
+        ...(blocoPrazos ? ['', blocoPrazos] : []),
+        '',
+        'Atenciosamente,',
+        'Tarhget Log Consultoria e Serviços LTDA',
+        'Fortaleza/CE',
+      ].join('\n');
 
   return { assunto, corpo, faltantes, recebidos };
 }
@@ -867,7 +901,7 @@ export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false, ema
         linhas.push({
           id: item.id,
           nome: item.candidato_nome,
-          cpf: item.cpf || '—',
+          cpf: formatarCpfExibicao(item.cpf) || '—',
           empresa: item.empresa_nome || '—',
           matricula: item.matricula || '—',
           dataHomologacao: item.data_homologacao ? formatarDataBr(item.data_homologacao) : 'A agendar',
@@ -1075,7 +1109,7 @@ export function gerarEmailEntregaTarhget(item) {
   const cliente = item?.empresa_nome || '—';
   const matricula = item?.matricula || '—';
   const nome = item?.candidato_nome || '—';
-  const cpf = item?.cpf || '—';
+  const cpf = formatarCpfExibicao(item?.cpf) || '—';
   const cidade = item?.cidade || '—';
   const dtAdm = item?.data_admissao ? formatarDataBr(item.data_admissao) : '—';
   const dtDmDate = extrairDataDesligamentoDate(item);

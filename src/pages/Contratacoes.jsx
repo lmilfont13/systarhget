@@ -288,6 +288,7 @@ export default function Contratacoes() {
   const [mostrarOpcoesEmail, setMostrarOpcoesEmail] = useState(false);
   const [menuMaisAberto, setMenuMaisAberto] = useState(false);
   const menuMaisRef = useRef(null);
+  const assuntoInputRef = useRef(null);
 
   // Modal colar texto de e-mail
   const [modalTexto, setModalTexto] = useState(false);
@@ -992,6 +993,28 @@ export default function Contratacoes() {
     setAbaDetalhe(aba);
   }
 
+  function limparFiltros({ focarAssunto = false } = {}) {
+    setBusca('');
+    setAbaLista('todas');
+    setFiltroFluxo('todos');
+    setFiltroAssunto('');
+    setResultadoAssunto(null);
+    setExpandidoId(null);
+    if (!consultandoEmail) setBuscaProgresso(null);
+    if (focarAssunto) {
+      setTimeout(() => assuntoInputRef.current?.focus(), 0);
+    }
+  }
+
+  const temFiltroAtivo = Boolean(
+    busca.trim() ||
+      abaLista !== 'todas' ||
+      filtroFluxo !== 'todos' ||
+      filtroAssunto.trim() ||
+      resultadoAssunto ||
+      (!consultandoEmail && buscaProgresso),
+  );
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -1116,6 +1139,7 @@ export default function Contratacoes() {
           <div className="relative min-w-[240px] flex-1">
             <Mail className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <input
+              ref={assuntoInputRef}
               type="text"
               value={filtroAssunto}
               onChange={(e) => setFiltroAssunto(e.target.value)}
@@ -1174,6 +1198,18 @@ export default function Contratacoes() {
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Opções
           </button>
+
+          {(filtroAssunto.trim() || resultadoAssunto || (!consultandoEmail && buscaProgresso)) && (
+            <button
+              type="button"
+              onClick={() => limparFiltros({ focarAssunto: true })}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+              title="Limpar filtro atual e começar nova busca"
+            >
+              <X className="h-3.5 w-3.5" />
+              Limpar
+            </button>
+          )}
         </div>
 
         {mostrarOpcoesEmail && (
@@ -1529,9 +1565,30 @@ export default function Contratacoes() {
                 value={busca}
                 onChange={(e) => setBusca(e.target.value)}
                 placeholder="Filtrar por nome, CPF..."
-                className="h-9 w-full rounded-lg border border-line bg-white pl-8 pr-3 text-xs text-ink"
+                className="h-9 w-full rounded-lg border border-line bg-white pl-8 pr-7 text-xs text-ink"
               />
+              {busca && (
+                <button
+                  type="button"
+                  onClick={() => setBusca('')}
+                  className="absolute right-2 top-2.5 rounded text-slate-400 hover:text-ink"
+                  title="Limpar busca na tabela"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
             </div>
+            {temFiltroAtivo && (
+              <button
+                type="button"
+                onClick={() => limparFiltros()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                title="Limpar todos os filtros da tela"
+              >
+                <X className="h-3.5 w-3.5" />
+                Limpar filtros
+              </button>
+            )}
           </div>
         </div>
 
@@ -1543,13 +1600,10 @@ export default function Contratacoes() {
             </span>
             <button
               type="button"
-              onClick={() => {
-                setResultadoAssunto(null);
-                setFiltroAssunto('');
-              }}
+              onClick={() => limparFiltros({ focarAssunto: true })}
               className="rounded-md border border-sky-300 bg-white px-2.5 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-100"
             >
-              Mostrar todos
+              Limpar e mostrar todos
             </button>
           </div>
         )}
@@ -1563,18 +1617,14 @@ export default function Contratacoes() {
                 ? `Nenhum resultado para "${resultadoAssunto.termo}".`
                 : 'Nenhum registro nesta aba.'}
             </span>
-            {(resultadoAssunto || abaLista !== 'todas' || busca) && (
+            {temFiltroAtivo && (
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => {
-                  setResultadoAssunto(null);
-                  setFiltroAssunto('');
-                  setAbaLista('todas');
-                  setBusca('');
-                }}
+                onClick={() => limparFiltros({ focarAssunto: true })}
               >
-                Ver todas
+                <X className="h-3.5 w-3.5" />
+                Limpar filtros
               </Button>
             )}
           </div>

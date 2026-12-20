@@ -289,6 +289,48 @@ describe('homologacao', () => {
     expect(homPlural?.corpo).toContain('2. Thamires');
   });
 
+  it('omite cobrança de urgência quando não há pendências e formata CPF de 11 dígitos', () => {
+    const todosDocsHomApt = [
+      'termo_desligamento',
+      'agendamento_homologacao',
+      'termo_convenio',
+      'aso_dm',
+      'devolucao_ativos',
+      'entrevista_desligamento',
+      'folha_ponto',
+      'espelho_saldo',
+      'trct',
+      'sd',
+    ];
+    const concluida = gerarEmailCobrancaDocs({
+      candidato_nome: 'GEANE BATISTA',
+      empresa_nome: 'SANOFI',
+      cpf: '37124650330',
+      matricula: '086429',
+      tipo_contratacao: 'Homologação (APT)',
+      status: 'homologado',
+      data_homologacao: '2026-12-11',
+      documentos_entregues: todosDocsHomApt,
+      ressalva_pos_homologacao: 'Nome cortado na guia SD.',
+    });
+    expect(concluida.faltantes).toHaveLength(0);
+    expect(concluida.corpo).toContain('CPF: 371.246.503-30');
+    expect(concluida.corpo).toContain('encontra-se concluída, sem pendências documentais');
+    expect(concluida.corpo).toContain('Ressalva / Ponto de Atenção: Nome cortado na guia SD.');
+    expect(concluida.corpo).not.toContain('retorno com urgência');
+
+    const apta = gerarEmailCobrancaDocs({
+      candidato_nome: 'GEANE BATISTA',
+      empresa_nome: 'SANOFI',
+      cpf: '37124650330',
+      tipo_contratacao: 'Homologação (APT)',
+      status: 'apto',
+      documentos_entregues: todosDocsHomApt,
+    });
+    expect(apta.corpo).toContain('apto para a homologação sem pendências');
+    expect(apta.corpo).not.toContain('retorno com urgência');
+  });
+
   it('gera e-mail de entrega padrão Tarhget com tabela, ativos e ressalva', () => {
     const out = gerarEmailEntregaTarhget({
       empresa_nome: 'SANOFI',
