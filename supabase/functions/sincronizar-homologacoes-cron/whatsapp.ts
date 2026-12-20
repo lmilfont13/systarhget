@@ -175,11 +175,17 @@ async function enviarPelaCloudApi(c: ConfigAviso, mensagem: string) {
 
 function compactarParaCallMeBot(mensagem: string): string {
   const compacto = String(mensagem || '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, '')
     .replace(/─+/g, '---')
+    .replace(/•/g, '-')
+    .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .join('\n')
     .trim();
-  if (compacto.length <= 700) return compacto;
-  return `${compacto.slice(0, 690).trimEnd()}\n...(resumido)`;
+  if (compacto.length <= 550) return compacto;
+  return `${compacto.slice(0, 540).trimEnd()}\n...(resumido)`;
 }
 
 async function enviarPeloCallMeBot(c: ConfigAviso, mensagem: string): Promise<string> {
@@ -188,15 +194,16 @@ async function enviarPeloCallMeBot(c: ConfigAviso, mensagem: string): Promise<st
     + `&text=${encodeURIComponent(texto)}&apikey=${encodeURIComponent(c.chave!)}`;
   const r = await fetch(url, { signal: AbortSignal.timeout(10_000) });
   const corpo = (await r.text()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const trechoStatus = corpo.length > 260 ? corpo.slice(-260) : corpo;
   if (!r.ok) {
-    throw new Error(`callmebot ${r.status}: ${corpo.slice(0, 220)}`);
+    throw new Error(`callmebot ${r.status}: ${trechoStatus}`);
   }
   const confirmado = /message\s+queued|queued\s+to\s+be\s+sent|message\s+sent/i.test(corpo);
   const erroExplicito = /\b(error|invalid|not\s+found|not\s+registered|full|expired|limit|blocked|wait)\b/i.test(corpo);
   if (!confirmado || (erroExplicito && !/queued/i.test(corpo))) {
-    throw new Error(`callmebot recusou: ${corpo.slice(0, 220) || 'resposta vazia'}`);
+    throw new Error(`callmebot recusou: ${trechoStatus || 'resposta vazia'}`);
   }
-  return corpo.slice(0, 220);
+  return trechoStatus;
 }
 
 export async function enviarBoletimWhatsApp(

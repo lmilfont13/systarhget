@@ -873,8 +873,11 @@ export default function Contratacoes() {
       ];
       if (res?.whatsapp_enviado || res?.email_boletim_enviado) {
         toast.success(`Boletim disparado — ${partes.join(' • ')}`);
+        if (res?.aviso) {
+          toast.warning(res.aviso, { duration: 8000 });
+        }
       } else {
-        toast.warning(res?.aviso || 'Boletim gerado, mas nenhum canal respondeu.');
+        toast.warning(res?.aviso || 'Boletim gerado, mas nenhum canal respondeu.', { duration: 8000 });
       }
     } catch (err) {
       console.error('Erro ao enviar boletim:', err);
