@@ -89,52 +89,67 @@ export function montarBoletimHomologacoes(registros: RegistroHomologacao[], sync
     .filter((item) => item.restante <= 2)
     .sort((a, b) => a.restante - b.restante);
 
+  const separador = '────────────────────────';
   const linhas: string[] = [
-    `📋 *Boletim Homologações Tarhget* (${formatarDataBr(hoje)})`,
+    `📋 *Boletim Homologações Tarhget*`,
+    `Data: ${formatarDataBr(hoje)}`,
+    separador,
   ];
 
   if (syncInfo) {
-    linhas.push(`🔄 Sync: ${syncInfo.novos} novo(s), ${syncInfo.atualizados} atualizado(s) (${syncInfo.total_emails} e-mails).`);
+    linhas.push(
+      `🔄 *Sincronização:*`,
+      `• Novos: ${syncInfo.novos}`,
+      `• Atualizados: ${syncInfo.atualizados}`,
+      `• E-mails lidos: ${syncInfo.total_emails}`,
+      '',
+    );
   }
 
-  linhas.push('');
-  linhas.push(`📊 Pendências abertas: *${pendentes.length}* | Ressalvas abertas: *${comRessalva.length}*`);
+  linhas.push(
+    '📊 *Resumo Geral:*',
+    `• Pendências abertas: *${pendentes.length}*`,
+    `• Ressalvas abertas: *${comRessalva.length}*`,
+  );
 
   if (agendaHojeAmanha.length > 0) {
-    linhas.push('', '🗓 *Homologações hoje/amanhã:*');
+    linhas.push('', '🗓 *AGENDA (HOJE / AMANHÃ)*');
     for (const r of agendaHojeAmanha.slice(0, 8)) {
       const diaLabel = r.data_homologacao === hoje ? 'HOJE' : 'AMANHÃ';
       const mod = r.status === 'remoto' || /teams|online/i.test(String(r.local_homologacao || ''))
         ? 'Teams'
         : 'Presencial';
-      linhas.push(`• ${diaLabel}: ${r.candidato_nome} (${r.empresa_nome || '—'}) — ${mod}`);
+      const emp = r.empresa_nome ? ` (${r.empresa_nome})` : '';
+      linhas.push(`• ${diaLabel} — ${r.candidato_nome}${emp} [${mod}]`);
     }
   } else {
-    linhas.push('', '🗓 Nenhuma homologação agendada para hoje/amanhã.');
+    linhas.push('', '🗓 *AGENDA (HOJE / AMANHÃ)*', '• Nenhuma homologação agendada.');
   }
 
   if (alertasClt.length > 0) {
-    linhas.push('', '⚠️ *Prazo CLT 10 dias (vencido ou ≤ 2d):*');
+    linhas.push('', '⚠️ *PRAZO LEGAL CLT (10 DIAS)*');
     for (const item of alertasClt.slice(0, 6)) {
       const statusPrazo = item.restante < 0
         ? `VENCIDO há ${Math.abs(item.restante)}d`
         : item.restante === 0
           ? 'VENCE HOJE'
           : `Vence em ${item.restante}d`;
-      linhas.push(`• ${item.r.candidato_nome} — ${statusPrazo} (${formatarDataBr(item.limite)})`);
+      linhas.push(`• ${item.r.candidato_nome}`);
+      linhas.push(`  ${statusPrazo} (${formatarDataBr(item.limite)})`);
     }
   }
 
   if (comRessalva.length > 0) {
-    linhas.push('', '📝 *Ressalvas pós-homologação:*');
+    linhas.push('', '📝 *RESSALVAS ABERTAS*');
     for (const r of comRessalva.slice(0, 5)) {
-      linhas.push(`• ${r.candidato_nome}: ${String(r.ressalva_pos_homologacao).slice(0, 100)}`);
+      linhas.push(`• ${r.candidato_nome}`);
+      linhas.push(`  ${String(r.ressalva_pos_homologacao).slice(0, 120)}`);
     }
   }
 
   const site = Deno.env.get('SITE_URL')?.trim();
   if (site) {
-    linhas.push('', `🔗 Abrir painel: ${site.replace(/\/$/, '')}/contratacoes`);
+    linhas.push('', separador, `🔗 Painel: ${site.replace(/\/$/, '')}/contratacoes`);
   }
 
   return linhas.join('\n');

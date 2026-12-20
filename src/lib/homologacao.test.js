@@ -142,8 +142,9 @@ describe('homologacao', () => {
     expect(email.assunto).toContain('Homologação (PD)');
     expect(email.assunto).toContain('Mirna Dierle');
     expect(email.assunto).toContain('24/12/2026');
-    expect(email.corpo).toContain('✔️ Documentos já recebidos / conferidos:');
-    expect(email.corpo).toContain('❌ Documentos Pendentes de Entrega / Assinatura na Homologação:');
+    expect(email.corpo).toContain('DADOS DO COLABORADOR');
+    expect(email.corpo).toContain('✔️ DOCUMENTOS RECEBIDOS / CONFERIDOS');
+    expect(email.corpo).toContain('❌ DOCUMENTOS PENDENTES');
     expect(email.corpo).toContain('TRCT (Termo de Rescisão do Contrato de Trabalho)');
     expect(email.corpo).toContain('Art. 477, § 6º da CLT');
     expect(email.corpo).toContain('Tarhget Log Consultoria e Serviços LTDA');
@@ -155,8 +156,9 @@ describe('homologacao', () => {
       documentos_entregues: ['termo_desligamento'],
       data_homologacao: '2026-12-24',
     });
-    expect(msg).toContain('✔️ Documentos já recebidos / conferidos:');
-    expect(msg).toContain('❌ Documentos Pendentes de Entrega / Assinatura na Homologação:');
+    expect(msg).toContain('*Resumo de Homologação*');
+    expect(msg).toContain('*✔️ Documentos recebidos / conferidos:*');
+    expect(msg).toContain('*❌ Documentos pendentes:*');
   });
 
   it('confronta documentos recebidos com a exigência legal e destaca bloqueios de início/homologação', () => {
@@ -314,9 +316,12 @@ describe('homologacao', () => {
       ressalva_pos_homologacao: 'Nome cortado na guia SD.',
     });
     expect(concluida.faltantes).toHaveLength(0);
-    expect(concluida.corpo).toContain('CPF: 371.246.503-30');
+    expect(concluida.corpo).toContain('• CPF: 371.246.503-30');
+    expect(concluida.corpo).toContain('✅ SITUAÇÃO DOCUMENTAL');
+    expect(concluida.corpo).not.toContain('❌');
     expect(concluida.corpo).toContain('encontra-se concluída, sem pendências documentais');
-    expect(concluida.corpo).toContain('Ressalva / Ponto de Atenção: Nome cortado na guia SD.');
+    expect(concluida.corpo).toContain('⚠️ RESSALVAS / PONTOS DE ATENÇÃO');
+    expect(concluida.corpo).toContain('Nome cortado na guia SD.');
     expect(concluida.corpo).not.toContain('retorno com urgência');
 
     const apta = gerarEmailCobrancaDocs({
@@ -331,7 +336,7 @@ describe('homologacao', () => {
     expect(apta.corpo).not.toContain('retorno com urgência');
   });
 
-  it('gera e-mail de entrega padrão Tarhget com tabela, ativos e ressalva', () => {
+  it('gera e-mail de entrega padrão Tarhget organizado em bloco vertical com ativos e ressalva', () => {
     const out = gerarEmailEntregaTarhget({
       empresa_nome: 'SANOFI',
       matricula: '086429',
@@ -347,12 +352,38 @@ describe('homologacao', () => {
       ativos_info: '3 polos, Galaxy A13',
       ressalva_pos_homologacao: 'Nome cortado na guia SD.',
     });
-    expect(out.corpo).toContain('CLIENTE | MATRÍCULA | COLABORADOR | CPF | CIDADE | DT ADM | DT DM | DT HOM | LOCAL');
-    expect(out.corpo).toContain('SANOFI | 086429 | GEANE BATISTA');
-    expect(out.corpo).toContain('✔️ Documentos anexo:');
-    expect(out.corpo).toContain('3 polos, Galaxy A13');
-    expect(out.corpo).toContain('⚠️ Ressalvas / Pontos de Atenção:');
+    expect(out.corpo).toContain('DADOS DO COLABORADOR');
+    expect(out.corpo).not.toContain('CLIENTE | MATRÍCULA |');
+    expect(out.corpo).toContain('• Cliente: SANOFI');
+    expect(out.corpo).toContain('• Matrícula: 086429');
+    expect(out.corpo).toContain('• Admissão: 15/03/2023');
+    expect(out.corpo).toContain('• Desligamento: 25/11/2026');
+    expect(out.corpo).toContain('• Homologação: 11/12/2026 (TARHGET)');
+    expect(out.corpo).toContain('✔️ DOCUMENTOS EM ANEXO / CONFERIDOS');
+    expect(out.corpo).toContain('  Ativos devolvidos: 3 polos, Galaxy A13');
+    expect(out.corpo).toContain('  Link: https://forms.office.com/r/wLHYQHEKjn');
+    expect(out.corpo).toContain('⚠️ RESSALVAS / PONTOS DE ATENÇÃO');
     expect(out.corpo).toContain('Nome cortado na guia SD.');
+
+    const semPend = gerarEmailEntregaTarhget({
+      empresa_nome: 'SANOFI',
+      candidato_nome: 'GEANE BATISTA',
+      tipo_contratacao: 'Homologação (APT)',
+      documentos_entregues: [
+        'termo_desligamento',
+        'agendamento_homologacao',
+        'termo_convenio',
+        'aso_dm',
+        'devolucao_ativos',
+        'entrevista_desligamento',
+        'folha_ponto',
+        'espelho_saldo',
+        'trct',
+        'sd',
+      ],
+    });
+    expect(semPend.corpo).toContain('✅ SITUAÇÃO DOCUMENTAL');
+    expect(semPend.corpo).not.toContain('❌');
   });
 
   it('filtra próximas homologações e gera CSV UTF-8 com BOM', () => {

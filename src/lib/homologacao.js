@@ -669,49 +669,12 @@ export function avaliarSemaforoHomologacao(item, referencia = new Date()) {
   return { nivel: 'amarelo', label: `Faltam ${faltantes.length} doc(s)`, faltantes, diasRestantes };
 }
 
-export function gerarMensagemCobrancaDocs(item) {
-  const faltantes = confrontarDocumentosLegais(
-    item?.documentos_entregues,
-    item?.tipo_contratacao,
-    item,
-  ).faltantes;
-  const nome = item?.candidato_nome || 'Candidato';
-  const empresa = item?.empresa_nome ? ` (${item.empresa_nome})` : '';
-
-  if (ehHomologacao(item?.tipo_contratacao)) {
-    const set = new Set(Array.isArray(item?.documentos_entregues) ? item.documentos_entregues : []);
-    const recebidos = documentosObrigatorios(item?.tipo_contratacao).filter((d) => set.has(d.id));
-    const dataHomol = item?.data_homologacao ? ` | Homologação: ${formatarDataBr(item.data_homologacao)}` : '';
-    const blocoRecebidos = recebidos.length
-      ? recebidos.map((d) => `- ${d.label}`).join('\n')
-      : '- Nenhum documento registrado ainda';
-    const blocoFaltantes = faltantes.length
-      ? faltantes.map((d) => `- ${d.label}`).join('\n')
-      : '- 0 (Documentação completa)';
-    return [
-      `Resumo de Homologação — ${nome}${empresa}${dataHomol}`,
-      `Modalidade: ${item?.tipo_contratacao}`,
-      '',
-      '✔️ Documentos já recebidos / conferidos:',
-      blocoRecebidos,
-      '',
-      '❌ Documentos Pendentes de Entrega / Assinatura na Homologação:',
-      blocoFaltantes,
-      ...(item?.observacoes ? ['', `Obs.: ${item.observacoes}`] : []),
-    ].join('\n');
-  }
-
-  if (faltantes.length === 0) {
-    return `Olá! Todos os documentos de ${nome}${empresa} já foram conferidos e estão completos para homologação.`;
-  }
-  const prazo = item?.data_limite_docs || item?.data_homologacao;
-  const linhaPrazo = prazo ? `\nPrazo limite: ${formatarDataBr(prazo)}.` : '';
-  return (
-    `Olá! Para concluirmos a homologação de ${nome}${empresa}, ainda faltam os seguintes documentos:\n` +
-    faltantes.map((d) => `- ${d.label}`).join('\n') +
-    linhaPrazo
-  );
-}
+const SEPARADOR_COMUNICACAO = '──────────────────────────────────';
+const ASSINATURA_TARHGET = [
+  'Atenciosamente,',
+  'Tarhget Log Consultoria e Serviços LTDA',
+  'Fortaleza/CE',
+];
 
 function formatarCpfExibicao(cpf) {
   const bruto = String(cpf || '').trim();
@@ -722,44 +685,151 @@ function formatarCpfExibicao(cpf) {
   return bruto;
 }
 
+function montarBlocoDadosColaborador(
+  item,
+  { incluirDatasCompletas = false, incluirPrazoClt = true } = {},
+) {
+  const nome = item?.candidato_nome || 'Colaborador';
+  const cliente = String(item?.empresa_nome || '').trim();
+  const matricula = String(item?.matricula || '').trim();
+  const cpfFmt = formatarCpfExibicao(item?.cpf);
+  const cidade = String(item?.cidade || '').trim();
+  const modalidade = String(item?.tipo_contratacao || '').trim();
+  const local =
+    String(item?.local_homologacao || '').trim() ||
+    (item?.status === 'remoto' ? 'TEAMS' : '');
+  const dtAdm = item?.data_admissao ? formatarDataBr(item.data_admissao) : '';
+  const dtDmDate = extrairDataDesligamentoDate(item);
+  const dtDm = dtDmDate ? formatarDataBr(dateParaIso(dtDmDate)) : '';
+  const dtHom = item?.data_homologacao ? formatarDataBr(item.data_homologacao) : '';
+  const dtLimite = item?.data_limite_docs ? formatarDataBr(item.data_limite_docs) : '';
+  const prazoClt = incluirPrazoClt ? calcularPrazoClt10Dias(item) : null;
+
+  const linhas = [
+    SEPARADOR_COMUNICACAO,
+    'DADOS DO COLABORADOR',
+    `• Colaborador: ${nome}`,
+    ...(cliente ? [`• Cliente: ${cliente}`] : []),
+    ...(matricula ? [`• Matrícula: ${matricula}`] : []),
+    ...(cpfFmt ? [`• CPF: ${cpfFmt}`] : []),
+    ...(cidade ? [`• Cidade: ${cidade}`] : []),
+    ...(modalidade ? [`• Modalidade: ${modalidade}`] : []),
+    ...(incluirDatasCompletas && dtAdm ? [`• Admissão: ${dtAdm}`] : []),
+    ...(incluirDatasCompletas && dtDm ? [`• Desligamento: ${dtDm}`] : []),
+    `• Homologação: ${dtHom || 'A agendar'}${local ? ` (${local})` : ''}`,
+    ...(prazoClt?.dataLimiteClt
+      ? [`• Prazo legal CLT (10d): ${formatarDataBr(prazoClt.dataLimiteClt)}`]
+      : []),
+    ...(dtLimite ? [`• Limite de documentos: ${dtLimite}`] : []),
+    SEPARADOR_COMUNICACAO,
+  ];
+  return linhas.join('\n');
+}
+
+export function gerarMensagemCobrancaDocs(item) {
+  const conf = confrontarDocumentosLegais(
+    item?.documentos_entregues,
+    item?.tipo_contratacao,
+    item,
+  );
+  const recebidos = conf.itens.filter((d) => d.recebido);
+  const dispensados = conf.itens.filter((d) => d.dispensado);
+  const faltantes = conf.faltantes;
+  const nome = item?.candidato_nome || 'Candidato';
+  const empresa = String(item?.empresa_nome || '').trim();
+  const cpfFmt = formatarCpfExibicao(item?.cpf);
+
+  if (ehHomologacao(item?.tipo_contratacao)) {
+    const dataHomol = item?.data_homologacao ? formatarDataBr(item.data_homologacao) : 'A agendar';
+    const local =
+      String(item?.local_homologacao || '').trim() ||
+      (item?.status === 'remoto' ? 'Teams' : '');
+
+    const listaRecebidos = [
+      ...recebidos.map((d) => `• ${d.label}`),
+      ...dispensados.map((d) => `• ${d.label} (Dispensado NR-7 — ${conf.diasVinculo}d)`),
+    ];
+
+    const blocoStatusDocs = faltantes.length > 0
+      ? ['*❌ Documentos pendentes:*', ...faltantes.map((d) => `• ${d.label}`)]
+      : ['*✅ Situação documental:* Nenhuma pendência (documentação completa).'];
+
+    return [
+      '*Resumo de Homologação*',
+      `• Colaborador: ${nome}`,
+      ...(empresa ? [`• Cliente: ${empresa}`] : []),
+      ...(cpfFmt ? [`• CPF: ${cpfFmt}`] : []),
+      `• Modalidade: ${item?.tipo_contratacao}`,
+      `• Homologação: ${dataHomol}${local ? ` (${local})` : ''}`,
+      '',
+      '*✔️ Documentos recebidos / conferidos:*',
+      ...(listaRecebidos.length > 0 ? listaRecebidos : ['• Nenhum documento registrado ainda.']),
+      '',
+      ...blocoStatusDocs,
+      ...(item?.ressalva_pos_homologacao
+        ? ['', `*⚠️ Ressalva:* ${item.ressalva_pos_homologacao}`]
+        : []),
+      ...(item?.observacoes ? ['', `*📝 Observações:* ${item.observacoes}`] : []),
+    ].join('\n');
+  }
+
+  const prazo = item?.data_limite_docs || item?.data_homologacao;
+  if (faltantes.length === 0) {
+    return [
+      '*Documentação Completa*',
+      `• Colaborador: ${nome}`,
+      ...(empresa ? [`• Empresa: ${empresa}`] : []),
+      ...(prazo ? [`• Homologação: ${formatarDataBr(prazo)}`] : []),
+      '',
+      'Todos os documentos obrigatórios foram recebidos e conferidos, sem pendências.',
+    ].join('\n');
+  }
+
+  return [
+    '*Pendência de Documentos*',
+    `• Colaborador: ${nome}`,
+    ...(empresa ? [`• Empresa: ${empresa}`] : []),
+    ...(prazo ? [`• Prazo limite: ${formatarDataBr(prazo)}`] : []),
+    '',
+    '*❌ Documentos pendentes:*',
+    ...faltantes.map((d) => `• ${d.label}`),
+  ].join('\n');
+}
+
 /**
- * Gera assunto e corpo de e-mail modelado para cobrança de documentos faltantes.
- * Para processos de Homologação/Desligamento, usa o padrão exato da Tarhget Fortaleza.
+ * Gera assunto e corpo de e-mail padronizado para conferência/cobrança de documentos.
  */
 export function gerarEmailCobrancaDocs(item) {
   const conf = confrontarDocumentosLegais(item?.documentos_entregues, item?.tipo_contratacao, item);
   const recebidos = conf.itens.filter((d) => d.recebido);
+  const dispensados = conf.itens.filter((d) => d.dispensado);
   const faltantes = conf.faltantes;
   const nome = item?.candidato_nome || 'Candidato';
   const empresa = item?.empresa_nome ? ` - ${item.empresa_nome}` : '';
   const dataHomol = item?.data_homologacao ? formatarDataBr(item.data_homologacao) : '';
   const dataLimite = item?.data_limite_docs ? formatarDataBr(item.data_limite_docs) : '';
-  const cpfFmt = formatarCpfExibicao(item?.cpf);
 
   if (ehHomologacao(item?.tipo_contratacao)) {
-    const prazoClt = calcularPrazoClt10Dias(item);
-    const separador = '──────────────────────────────────';
     const assunto = `${item.tipo_contratacao} — ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''} | Tarhget Fortaleza`;
-    const cabecalho = [
-      separador,
-      `Cliente: ${item?.empresa_nome || 'Não informado'}`,
-      `Colaborador: ${nome}`,
-      ...(item?.matricula ? [`Matrícula: ${item.matricula}`] : []),
-      `CPF: ${cpfFmt || 'Não informado'}`,
-      `Modalidade: ${item?.tipo_contratacao}`,
-      `Data da Homologação: ${dataHomol || 'A agendar'}`,
-      ...(prazoClt?.dataLimiteClt ? [`Prazo legal CLT (10d): ${formatarDataBr(prazoClt.dataLimiteClt)}`] : []),
-      ...(dataLimite ? [`Prazo limite para envio dos documentos: ${dataLimite}`] : []),
-      separador,
-    ].join('\n');
+    const cabecalho = montarBlocoDadosColaborador(item, {
+      incluirDatasCompletas: false,
+      incluirPrazoClt: true,
+    });
 
-    const listaRecebidos = recebidos.length
-      ? recebidos.map((d) => `• ${d.label}`).join('\n')
-      : '• Nenhum documento recebido/conferido até o momento.';
+    const listaRecebidos = [
+      ...recebidos.map((d) => `• ${d.label}`),
+      ...dispensados.map((d) => `• ${d.label} (Dispensado pela NR-7 — ${conf.diasVinculo} dias de vínculo)`),
+    ];
 
-    const listaPendentes = faltantes.length
-      ? faltantes.map((d) => `• ${d.label}`).join('\n')
-      : '• 0 (Documentação completa)';
+    const blocoSituacao = faltantes.length > 0
+      ? [
+          '❌ DOCUMENTOS PENDENTES',
+          ...faltantes.map((d) => `• ${d.label}`),
+        ]
+      : [
+          '✅ SITUAÇÃO DOCUMENTAL',
+          '• Nenhuma pendência (documentação completa).',
+        ];
 
     const fechamento = faltantes.length > 0
       ? 'Reforçamos o cumprimento do prazo legal de 10 dias corridos do término do contrato (Art. 477, § 6º da CLT). Agradecemos o retorno com urgência para concluirmos a homologação sem pendências.'
@@ -776,21 +846,20 @@ export function gerarEmailCobrancaDocs(item) {
       '',
       cabecalho,
       '',
-      '✔️ Documentos já recebidos / conferidos:',
-      listaRecebidos,
+      '✔️ DOCUMENTOS RECEBIDOS / CONFERIDOS',
+      ...(listaRecebidos.length > 0
+        ? listaRecebidos
+        : ['• Nenhum documento recebido/conferido até o momento.']),
       '',
-      '❌ Documentos Pendentes de Entrega / Assinatura na Homologação:',
-      listaPendentes,
-      ...(item?.observacoes ? ['', `Observações: ${item.observacoes}`] : []),
+      ...blocoSituacao,
+      ...(item?.observacoes ? ['', '📝 OBSERVAÇÕES', item.observacoes] : []),
       ...(item?.ressalva_pos_homologacao
-        ? ['', `⚠️ Ressalva / Ponto de Atenção: ${item.ressalva_pos_homologacao}`]
+        ? ['', '⚠️ RESSALVAS / PONTOS DE ATENÇÃO', `• ${item.ressalva_pos_homologacao}`]
         : []),
       '',
       fechamento,
       '',
-      'Atenciosamente,',
-      'Tarhget Log Consultoria e Serviços LTDA',
-      'Fortaleza/CE',
+      ...ASSINATURA_TARHGET,
     ].join('\n');
 
     return { assunto, corpo, faltantes, recebidos };
@@ -800,42 +869,43 @@ export function gerarEmailCobrancaDocs(item) {
     ? `Pendência de Documentos para Homologação: ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''}`
     : `Documentação Conferida para Admissão: ${nome}${empresa}${dataHomol ? ` (${dataHomol})` : ''}`;
 
-  const listaDocs =
-    faltantes.length > 0
-      ? faltantes.map((d) => `  • ${d.label}`).join('\n')
-      : '  • Nenhum documento pendente.';
-
-  const blocoPrazos = [
-    dataHomol ? `Data da homologação: ${dataHomol}` : null,
-    dataLimite ? `Prazo limite para envio dos documentos: ${dataLimite}` : null,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const blocoDados = [
+    SEPARADOR_COMUNICACAO,
+    'DADOS DO COLABORADOR',
+    `• Colaborador: ${nome}`,
+    ...(item?.empresa_nome ? [`• Empresa: ${item.empresa_nome}`] : []),
+    ...(formatarCpfExibicao(item?.cpf) ? [`• CPF: ${formatarCpfExibicao(item?.cpf)}`] : []),
+    ...(dataHomol ? [`• Data da homologação: ${dataHomol}`] : []),
+    ...(dataLimite ? [`• Prazo limite para envio: ${dataLimite}`] : []),
+    SEPARADOR_COMUNICACAO,
+  ].join('\n');
 
   const corpo = faltantes.length > 0
     ? [
         'Prezados(as),',
         '',
-        `Solicitamos o envio dos documentos pendentes abaixo referentes ao(à) colaborador(a) ${nome}${empresa}, necessários para a conclusão do processo de contratação/homologação:`,
+        'Solicitamos o envio dos documentos pendentes abaixo, necessários para a conclusão do processo de contratação/homologação:',
         '',
-        listaDocs,
-        ...(blocoPrazos ? ['', blocoPrazos] : []),
+        blocoDados,
+        '',
+        '❌ DOCUMENTOS PENDENTES',
+        ...faltantes.map((d) => `• ${d.label}`),
         '',
         'Agradecemos o retorno com urgência para evitarmos atrasos na homologação.',
         '',
-        'Atenciosamente,',
-        'Tarhget Log Consultoria e Serviços LTDA',
-        'Fortaleza/CE',
+        ...ASSINATURA_TARHGET,
       ].join('\n')
     : [
         'Prezados(as),',
         '',
-        `Confirmamos que todos os documentos obrigatórios referentes ao(à) colaborador(a) ${nome}${empresa} foram recebidos e conferidos, sem pendências no momento.`,
-        ...(blocoPrazos ? ['', blocoPrazos] : []),
+        'Confirmamos que todos os documentos obrigatórios abaixo foram recebidos e conferidos:',
         '',
-        'Atenciosamente,',
-        'Tarhget Log Consultoria e Serviços LTDA',
-        'Fortaleza/CE',
+        blocoDados,
+        '',
+        '✅ SITUAÇÃO DOCUMENTAL',
+        '• Nenhuma pendência (documentação completa).',
+        '',
+        ...ASSINATURA_TARHGET,
       ].join('\n');
 
   return { assunto, corpo, faltantes, recebidos };
@@ -914,7 +984,6 @@ export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false, ema
 
     if (linhas.length === 0) continue;
 
-    const separador = '──────────────────────────────────';
     const unico = linhas.length === 1 ? linhas[0] : null;
     const assunto = unico
       ? `Pendência de Homologação — ${setor.nome} | ${unico.nome}${
@@ -950,15 +1019,13 @@ export function gerarCobrancasPorSetor(lista = [], { incluirRemotos = false, ema
       '',
       introducao,
       '',
-      separador,
-      blocos.join(`\n\n${separador}\n`),
-      separador,
+      SEPARADOR_COMUNICACAO,
+      blocos.join(`\n\n${SEPARADOR_COMUNICACAO}\n`),
+      SEPARADOR_COMUNICACAO,
       '',
       'Agradecemos o retorno prioritário.',
       '',
-      'Atenciosamente,',
-      'Tarhget Log Consultoria e Serviços LTDA',
-      'Fortaleza/CE',
+      ...ASSINATURA_TARHGET,
     ].join('\n');
 
     const emailConfigurado =
@@ -1098,7 +1165,7 @@ export function parsearAtivosParaEstoque(ativosTexto, item = {}) {
 }
 
 /**
- * Gera e-mail de entrega de kit / fechamento de homologação no padrão oficial da Tarhget Fortaleza.
+ * Gera e-mail de entrega de kit / fechamento de homologação no padrão organizado da Tarhget Fortaleza.
  */
 export function gerarEmailEntregaTarhget(item) {
   const conf = confrontarDocumentosLegais(item?.documentos_entregues, item?.tipo_contratacao, item);
@@ -1106,33 +1173,22 @@ export function gerarEmailEntregaTarhget(item) {
   const dispensados = conf.itens.filter((d) => d.dispensado);
   const faltantes = conf.faltantes;
 
-  const cliente = item?.empresa_nome || '—';
-  const matricula = item?.matricula || '—';
-  const nome = item?.candidato_nome || '—';
-  const cpf = formatarCpfExibicao(item?.cpf) || '—';
-  const cidade = item?.cidade || '—';
-  const dtAdm = item?.data_admissao ? formatarDataBr(item.data_admissao) : '—';
-  const dtDmDate = extrairDataDesligamentoDate(item);
-  const dtDm = dtDmDate ? formatarDataBr(dateParaIso(dtDmDate)) : '—';
-  const dtHom = item?.data_homologacao ? formatarDataBr(item.data_homologacao) : '—';
-  const local =
-    item?.local_homologacao ||
-    (item?.status === 'remoto' ? 'TEAMS' : 'TARHGET');
+  const cliente = String(item?.empresa_nome || '').trim();
+  const nome = item?.candidato_nome || 'Colaborador';
+  const assunto = `${item?.tipo_contratacao || 'Homologação'} — ${nome}${cliente ? ` | ${cliente}` : ''} | Tarhget Fortaleza`;
 
-  const assunto = `${item?.tipo_contratacao || 'Homologação'} — ${nome} | ${cliente} | Tarhget Fortaleza`;
-
-  const cabecalhoTabela = [
-    'CLIENTE | MATRÍCULA | COLABORADOR | CPF | CIDADE | DT ADM | DT DM | DT HOM | LOCAL',
-    `${cliente} | ${matricula} | ${nome} | ${cpf} | ${cidade} | ${dtAdm} | ${dtDm} | ${dtHom} | ${local}`,
-  ].join('\n');
+  const blocoDados = montarBlocoDadosColaborador(item, {
+    incluirDatasCompletas: true,
+    incluirPrazoClt: false,
+  });
 
   const listaAnexo = recebidos.length
     ? recebidos.map((d) => {
         if (d.id === 'devolucao_ativos' && item?.ativos_info) {
-          return `• ${d.label}: ${item.ativos_info}`;
+          return `• ${d.label}\n  Ativos devolvidos: ${item.ativos_info}`;
         }
         if (d.id === 'entrevista_desligamento') {
-          return `• Entrevista de desligamento: https://forms.office.com/r/wLHYQHEKjn (Realizado)`;
+          return '• Entrevista de Desligamento (Realizado)\n  Link: https://forms.office.com/r/wLHYQHEKjn';
         }
         return `• ${d.label}`;
       })
@@ -1140,36 +1196,41 @@ export function gerarEmailEntregaTarhget(item) {
 
   if (dispensados.length > 0) {
     for (const d of dispensados) {
-      listaAnexo.push(`• ${d.label}: Dispensado pela NR-7 (${conf.diasVinculo} dias de vínculo)`);
+      listaAnexo.push(`• ${d.label} (Dispensado pela NR-7 — ${conf.diasVinculo} dias de vínculo)`);
     }
   }
 
-  const listaPendentes = faltantes.length
-    ? faltantes.map((d) => `• ${d.label}`)
-    : ['• 0'];
+  const temAtivosPendentes = Boolean(
+    item?.ativos_info && !recebidos.some((d) => d.id === 'devolucao_ativos'),
+  );
+
+  const blocoSituacao = faltantes.length > 0 || temAtivosPendentes
+    ? [
+        '❌ PENDÊNCIAS PARA HOMOLOGAÇÃO',
+        ...faltantes.map((d) => `• ${d.label}`),
+        ...(temAtivosPendentes ? [`• Devolução de ativos: ${item.ativos_info}`] : []),
+      ]
+    : [
+        '✅ SITUAÇÃO DOCUMENTAL',
+        '• Nenhuma pendência documental.',
+      ];
 
   const corpo = [
     'Prezados(as),',
     '',
-    'Seguem os dados e o status atualizado da documentação de homologação:',
+    'Seguem os dados e o resumo atualizado da documentação de homologação:',
     '',
-    cabecalhoTabela,
+    blocoDados,
     '',
-    '✔️ Documentos anexo:',
+    '✔️ DOCUMENTOS EM ANEXO / CONFERIDOS',
     ...listaAnexo,
     '',
-    '❌ Documentos Pendentes de Assinatura e Ativos para Devolução na Homologação:',
-    ...listaPendentes,
-    ...(item?.ativos_info && !recebidos.some((d) => d.id === 'devolucao_ativos')
-      ? ['', `Ativos / Devolução pendente: ${item.ativos_info}`]
-      : []),
+    ...blocoSituacao,
     ...(item?.ressalva_pos_homologacao
-      ? ['', `⚠️ Ressalvas / Pontos de Atenção:\n• ${item.ressalva_pos_homologacao}`]
+      ? ['', '⚠️ RESSALVAS / PONTOS DE ATENÇÃO', `• ${item.ressalva_pos_homologacao}`]
       : []),
     '',
-    'Atenciosamente,',
-    'Tarhget Log Consultoria e Serviços LTDA',
-    'Fortaleza/CE',
+    ...ASSINATURA_TARHGET,
   ].join('\n');
 
   return { assunto, corpo, faltantes, recebidos };
