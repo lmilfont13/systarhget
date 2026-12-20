@@ -166,5 +166,46 @@ describe('homologacao', () => {
     expect(confHom.totalObrigatorios).toBe(10);
     expect(confHom.totalRecebidos).toBe(2);
     expect(confHom.bloqueiosAtivos.map((b) => b.id)).toEqual(['aso_dm', 'trct', 'sd']);
+    expect(confHom.itens.every((i) => typeof i.motivo === 'string' && i.motivo.length > 5)).toBe(true);
+  });
+
+  it('dispensa ASO DM pela NR-7 quando vínculo <= 135 dias e exibe motivo contextual', () => {
+    const thamires = {
+      candidato_nome: 'THAMIRES CHAGAS NERIS',
+      empresa_nome: 'KENVUE',
+      tipo_contratacao: 'Homologação (DSJC)',
+      status: 'remoto',
+      data_admissao: '2026-09-08',
+      data_homologacao: '2026-12-23',
+      documentos_entregues: [
+        'termo_desligamento',
+        'agendamento_homologacao',
+        'termo_convenio',
+        'devolucao_ativos',
+        'entrevista_desligamento',
+        'folha_ponto',
+        'espelho_saldo',
+      ],
+      observacoes: 'KENVUE, Fortaleza-CE, DSJC com desligamento em 15/12/2026. Homologação remota via Teams.',
+    };
+    const conf = confrontarDocumentosLegais(
+      thamires.documentos_entregues,
+      thamires.tipo_contratacao,
+      thamires,
+    );
+    const aso = conf.itens.find((i) => i.id === 'aso_dm');
+    const trct = conf.itens.find((i) => i.id === 'trct');
+
+    expect(conf.diasVinculo).toBe(98);
+    expect(aso?.dispensado).toBe(true);
+    expect(aso?.statusConferencia).toBe('dispensado');
+    expect(aso?.motivo).toContain('NR-7');
+    expect(aso?.motivo).toContain('98 dia(s)');
+    expect(conf.bloqueiosAtivos.map((b) => b.id)).toEqual(['trct', 'sd']);
+    expect(conf.totalAtendidos).toBe(8);
+    expect(trct?.motivo).toContain('remota');
+
+    const email = gerarEmailCobrancaDocs(thamires);
+    expect(email.faltantes.map((f) => f.id)).toEqual(['trct', 'sd']);
   });
 });

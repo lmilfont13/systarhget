@@ -258,28 +258,165 @@ export function documentosFaltantes(entregues = [], tipoContratacao = 'CLT') {
   return documentosObrigatorios(tipoContratacao).filter((d) => !set.has(d.id));
 }
 
+function parseIsoParaDate(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return null;
+  const [y, m, d] = String(iso).split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+  return dt;
+}
+
+function parseBrParaDate(br) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(br || ''));
+  if (!m) return null;
+  const d = Number(m[1]);
+  const mo = Number(m[2]);
+  const y = Number(m[3]);
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+  return dt;
+}
+
+function calcularDiasVinculo(item) {
+  const admissao = parseIsoParaDate(item?.data_admissao);
+  if (!admissao) return null;
+
+  let termino = null;
+  const obs = String(item?.observacoes || '');
+  const mObs =
+    /(?:desligamento|demiss[aã]o|\bpd\b|\btc\b|\bapt\b|\bdsjc\b)\s*(?:em|no\s+dia|:)?\s*(\d{2}\/\d{2}\/\d{4})/i.exec(
+      obs,
+    ) || /\bem\s+(\d{2}\/\d{2}\/\d{4})/i.exec(obs);
+  if (mObs) {
+    termino = parseBrParaDate(mObs[1]);
+  }
+  if (!termino) termino = parseIsoParaDate(item?.data_homologacao);
+  if (!termino) {
+    const agora = new Date();
+    termino = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate());
+  }
+
+  const diff = Math.round((termino.getTime() - admissao.getTime()) / 86400_000);
+  return diff >= 0 ? diff : null;
+}
+
+function explicarMotivoDocumento(doc, recebido, dispensado, item, diasVinculo) {
+  if (recebido) {
+    if (doc.id === 'termo_convenio' || doc.id === 'espelho_saldo') {
+      return 'Confirmado nos e-mails (anexo ou dispensa/sem saldo) ou marcado manualmente.';
+    }
+    return 'Localizado nos e-mails/anexos da thread ou marcado manualmente.';
+  }
+
+  if (dispensado) {
+    return `Dispensado pela NR-7: vínculo de ${diasVinculo} dia(s) (admissão em ${formatarDataBr(item.data_admissao)} — limite de 135 dias para grau de risco 1 e 2; conferir se grau 3/4 exige após 90 dias).`;
+  }
+
+  if (!ehHomologacao(item?.tipo_contratacao)) {
+    if (doc.bloqueiaInicio) {
+      return `Obrigatório antes do início (${doc.baseLegal}) — não localizado nos e-mails nem no cadastro.`;
+    }
+    return 'Não localizado nos e-mails consultados nem preenchido no cadastro de funcionários.';
+  }
+
+  const obsNorm = normalizarTexto(item?.observacoes || '');
+  switch (doc.id) {
+    case 'trct':
+      if (item?.status === 'remoto') {
+        return 'Não localizado na caixa consultada. Em homologação remota (Teams), o TRCT costuma ser enviado pelo DP próximo à data ou diretamente ao colaborador.';
+      }
+      if (/trct/.test(obsNorm) && /(pendent|nao recebid|nao cheg|falta|aguard)/.test(obsNorm)) {
+        return 'Sinalizado como pendente de assinatura/envio na última mensagem da thread; ainda não chegou Kit Rescisório na caixa.';
+      }
+      return 'Nenhum anexo TRCT / Kit Rescisório localizado nos e-mails consultados.';
+
+    case 'sd':
+      if (diasVinculo !== null && diasVinculo < 180) {
+        return `Não localizado nos e-mails. Vínculo de ${diasVinculo} dia(s) — confirmar com o DP se há emissão de guia SD ou se vem junto ao Kit Rescisório.`;
+      }
+      if (item?.status === 'remoto') {
+        return 'Não localizado nos e-mails. Em homologação remota (DSJC/APT), a guia de SD costuma vir junto ao TRCT no Kit Rescisório.';
+      }
+      return 'Nenhuma guia de Seguro-Desemprego (*_Seguro_Desemprego.pdf) localizada nos e-mails consultados.';
+
+    case 'aso_dm':
+      if (/(encaminhamento|guia)/.test(obsNorm)) {
+        return 'Consta apenas guia/encaminhamento nos e-mails — sem comprovante do exame demissional realizado.';
+      }
+      if (diasVinculo !== null && diasVinculo > 135) {
+        return `Obrigatório pela NR-7 (vínculo de ${diasVinculo} dias, acima de 135 dias) e não localizado nos e-mails.`;
+      }
+      return 'ASO Demissional não localizado nos e-mails (informe a data de admissão para checar dispensa NR-7 de até 135 dias).';
+
+    case 'espelho_saldo':
+      if (/(nao recebid|pendent|falta)/.test(obsNorm) && /saldo/.test(obsNorm)) {
+        return 'Sinalizado como não recebido do Financeiro BKO na última mensagem da thread.';
+      }
+      return 'Planilha de saldo ou confirmação "sem saldo" do Financeiro BKO não localizada nos e-mails.';
+
+    case 'folha_ponto':
+      return 'Folha de ponto fechada/assinada não localizada nos e-mails (aguardando fechamento do gestor ou envio pelo DP Ponto).';
+
+    case 'termo_convenio':
+      return 'Termo de exclusão Hapvida/SulAmérica ou declaração "não possui convênio" não localizada nos e-mails.';
+
+    case 'devolucao_ativos':
+      return 'Termo de devolução de uniformes/EPIs/celular não localizado ou com itens pendentes de entrega.';
+
+    case 'entrevista_desligamento':
+      return 'Sem confirmação de preenchimento do formulário de entrevista de desligamento (Forms).';
+
+    case 'agendamento_homologacao':
+      return 'Protocolo de agendamento de homologação assinado não localizado nos e-mails.';
+
+    case 'termo_desligamento':
+      return 'Carta de PD / Aviso Prévio / Comunicado de TC não localizado nos e-mails.';
+
+    default:
+      return 'Não localizado nos e-mails consultados.';
+  }
+}
+
 /**
- * Confronta os documentos exigidos pela legislação trabalhista / kit rescisório com os recebidos.
+ * Confronta os documentos exigidos pela legislação trabalhista / kit rescisório com os recebidos,
+ * explicando o motivo de cada parecer e aplicando dispensa automática do ASO DM pela NR-7 (<= 135 dias).
  */
-export function confrontarDocumentosLegais(entregues = [], tipoContratacao = 'CLT') {
+export function confrontarDocumentosLegais(entregues = [], tipoContratacao = 'CLT', item = null) {
   const set = new Set(Array.isArray(entregues) ? entregues : []);
   const obrigatorios = documentosObrigatorios(tipoContratacao);
+  const contexto = item || { tipo_contratacao: tipoContratacao };
+  const diasVinculo = ehHomologacao(tipoContratacao) ? calcularDiasVinculo(contexto) : null;
+
   const itens = obrigatorios.map((doc) => {
     const recebido = set.has(doc.id);
-    const statusConferencia = recebido ? 'conforme' : doc.bloqueiaInicio ? 'bloqueio' : 'pendente';
-    return { ...doc, recebido, statusConferencia };
+    const dispensado = !recebido && doc.id === 'aso_dm' && diasVinculo !== null && diasVinculo <= 135;
+    const statusConferencia = recebido
+      ? 'conforme'
+      : dispensado
+        ? 'dispensado'
+        : doc.bloqueiaInicio
+          ? 'bloqueio'
+          : 'pendente';
+    const motivo = explicarMotivoDocumento(doc, recebido, dispensado, contexto, diasVinculo);
+    return { ...doc, recebido, dispensado, statusConferencia, motivo };
   });
+
   const totalRecebidos = itens.filter((i) => i.recebido).length;
-  const faltantes = itens.filter((i) => !i.recebido);
+  const dispensados = itens.filter((i) => i.dispensado);
+  const totalAtendidos = itens.filter((i) => i.recebido || i.dispensado).length;
+  const faltantes = itens.filter((i) => !i.recebido && !i.dispensado);
   const bloqueiosAtivos = faltantes.filter((i) => i.bloqueiaInicio);
   const percentualConformidade =
-    itens.length > 0 ? Math.round((totalRecebidos / itens.length) * 100) : 100;
+    itens.length > 0 ? Math.round((totalAtendidos / itens.length) * 100) : 100;
 
   return {
     categoria: categoriaProcesso(tipoContratacao),
     itens,
     totalObrigatorios: itens.length,
     totalRecebidos,
+    totalAtendidos,
+    dispensados,
+    diasVinculo,
     faltantes,
     bloqueiosAtivos,
     percentualConformidade,
@@ -330,7 +467,11 @@ export function avaliarSemaforoHomologacao(item, referencia = new Date()) {
   if (item?.status === 'remoto') {
     return { nivel: 'remoto', label: 'Homologação Remota', faltantes: [], diasRestantes: null };
   }
-  const faltantes = documentosFaltantes(item?.documentos_entregues, item?.tipo_contratacao);
+  const faltantes = confrontarDocumentosLegais(
+    item?.documentos_entregues,
+    item?.tipo_contratacao,
+    item,
+  ).faltantes;
   const alvoStr = item?.data_limite_docs || item?.data_homologacao || item?.data_admissao || '';
   let diasRestantes = null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(alvoStr)) {
@@ -355,7 +496,11 @@ export function avaliarSemaforoHomologacao(item, referencia = new Date()) {
 }
 
 export function gerarMensagemCobrancaDocs(item) {
-  const faltantes = documentosFaltantes(item?.documentos_entregues, item?.tipo_contratacao);
+  const faltantes = confrontarDocumentosLegais(
+    item?.documentos_entregues,
+    item?.tipo_contratacao,
+    item,
+  ).faltantes;
   const nome = item?.candidato_nome || 'Candidato';
   const empresa = item?.empresa_nome ? ` (${item.empresa_nome})` : '';
 
@@ -399,10 +544,9 @@ export function gerarMensagemCobrancaDocs(item) {
  * Para processos de Homologação/Desligamento, usa o padrão exato da Tarhget Fortaleza.
  */
 export function gerarEmailCobrancaDocs(item) {
-  const obrigatorios = documentosObrigatorios(item?.tipo_contratacao);
-  const set = new Set(Array.isArray(item?.documentos_entregues) ? item.documentos_entregues : []);
-  const recebidos = obrigatorios.filter((d) => set.has(d.id));
-  const faltantes = obrigatorios.filter((d) => !set.has(d.id));
+  const conf = confrontarDocumentosLegais(item?.documentos_entregues, item?.tipo_contratacao, item);
+  const recebidos = conf.itens.filter((d) => d.recebido);
+  const faltantes = conf.faltantes;
   const nome = item?.candidato_nome || 'Candidato';
   const empresa = item?.empresa_nome ? ` - ${item.empresa_nome}` : '';
   const dataHomol = item?.data_homologacao ? formatarDataBr(item.data_homologacao) : '';

@@ -1006,7 +1006,7 @@ export default function Contratacoes() {
               <tbody className="divide-y divide-line-soft">
                 {filtrados.map((item) => {
                   const av = avaliarSemaforoHomologacao(item);
-                  const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao);
+                  const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao, item);
                   const isHom = ehHomologacao(item.tipo_contratacao);
                   const feita = item.status === 'homologado';
                   const remoto = item.status === 'remoto';
@@ -1185,8 +1185,8 @@ export default function Contratacoes() {
                             {aberto
                               ? 'Ocultar conferência legal'
                               : (feita || remoto)
-                                ? `Ver conferência (${conf.totalRecebidos}/${conf.totalObrigatorios})`
-                                : `Confrontar Lei × Recebidos (${conf.totalRecebidos}/${conf.totalObrigatorios})`}
+                                ? `Ver conferência (${conf.totalAtendidos}/${conf.totalObrigatorios})`
+                                : `Confrontar Lei × Recebidos (${conf.totalAtendidos}/${conf.totalObrigatorios})`}
                           </button>
                         </td>
 
@@ -1224,7 +1224,9 @@ export default function Contratacoes() {
                                     : `Conferência Legal de Admissão (${item.tipo_contratacao}): Exigido na Lei × Recebido`}
                                 </div>
                                 <span className="text-xs text-slate-500">
-                                  {conf.totalRecebidos} de {conf.totalObrigatorios} entregues ({conf.percentualConformidade}%)
+                                  {conf.totalAtendidos} de {conf.totalObrigatorios} atendidos
+                                  {conf.dispensados.length > 0 ? ` (${conf.dispensados.length} dispensado NR-7)` : ''}{' '}
+                                  ({conf.percentualConformidade}%)
                                 </span>
                               </div>
                               <div className="overflow-x-auto">
@@ -1234,34 +1236,55 @@ export default function Contratacoes() {
                                       <th className="px-4 py-2 font-semibold">Documento Exigido</th>
                                       <th className="px-4 py-2 font-semibold">Base Legal &amp; Prazo</th>
                                       <th className="px-4 py-2 font-semibold">Recebido da Empresa / E-mail</th>
-                                      <th className="px-4 py-2 font-semibold">Parecer</th>
+                                      <th className="px-4 py-2 font-semibold">Parecer &amp; Motivo</th>
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-line-soft">
                                     {conf.itens.map((doc) => (
-                                      <tr key={doc.id} className={doc.recebido ? 'bg-white' : 'bg-rose-50/30'}>
-                                        <td className="px-4 py-2 font-medium text-ink">{doc.label}</td>
-                                        <td className="px-4 py-2 text-slate-600">
+                                      <tr
+                                        key={doc.id}
+                                        className={
+                                          doc.recebido
+                                            ? 'bg-white'
+                                            : doc.dispensado
+                                              ? 'bg-sky-50/40'
+                                              : 'bg-rose-50/30'
+                                        }
+                                      >
+                                        <td className="px-4 py-2 font-medium text-ink align-top">{doc.label}</td>
+                                        <td className="px-4 py-2 text-slate-600 align-top">
                                           <div className="font-medium">{doc.baseLegal}</div>
                                           <div className="text-[11px] text-slate-400">{doc.prazoLegal}</div>
                                         </td>
-                                        <td className="px-4 py-2">
+                                        <td className="px-4 py-2 align-top">
                                           <button
                                             type="button"
                                             onClick={() => toggleDocumento(item, doc.id)}
                                             className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                                               doc.recebido
                                                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                                : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                                : doc.dispensado
+                                                  ? 'border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                                                  : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
                                             }`}
                                           >
-                                            <span>{doc.recebido ? '✓ Recebido' : '✕ Não enviado'}</span>
+                                            <span>
+                                              {doc.recebido
+                                                ? '✓ Recebido'
+                                                : doc.dispensado
+                                                  ? 'Dispensado (NR-7)'
+                                                  : '✕ Não enviado'}
+                                            </span>
                                           </button>
                                         </td>
-                                        <td className="px-4 py-2">
+                                        <td className="px-4 py-2 align-top max-w-sm">
                                           {doc.statusConferencia === 'conforme' ? (
                                             <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
                                               <CheckCircle2 className="h-3.5 w-3.5" /> Conforme
+                                            </span>
+                                          ) : doc.statusConferencia === 'dispensado' ? (
+                                            <span className="inline-flex items-center gap-1 font-medium text-sky-700">
+                                              <ShieldCheck className="h-3.5 w-3.5" /> Dispensado (NR-7)
                                             </span>
                                           ) : doc.statusConferencia === 'bloqueio' ? (
                                             <span className="inline-flex items-center gap-1 font-semibold text-rose-700">
@@ -1273,6 +1296,9 @@ export default function Contratacoes() {
                                               <AlertTriangle className="h-3.5 w-3.5" /> Pendente
                                             </span>
                                           )}
+                                          <p className="mt-1 text-[11px] leading-snug text-slate-600">
+                                            {doc.motivo}
+                                          </p>
                                         </td>
                                       </tr>
                                     ))}
@@ -1282,7 +1308,9 @@ export default function Contratacoes() {
                             </div>
                             {(item.data_admissao || item.observacoes || item.email_origem) && (
                               <p className="mt-2.5 text-xs text-slate-500">
-                                {item.data_admissao ? `Admissão prevista: ${formatarDataBr(item.data_admissao)}. ` : ''}
+                                {item.data_admissao
+                                  ? `${isHom ? 'Admissão' : 'Admissão prevista'}: ${formatarDataBr(item.data_admissao)}. `
+                                  : ''}
                                 {item.email_origem ? `E-mail origem: ${item.email_origem}. ` : ''}
                                 {item.observacoes}
                               </p>
