@@ -34,6 +34,7 @@ import {
   salvarTomadorBanco,
   salvarTomadorPersonalizado,
 } from '../lib/modelosDespesa';
+import { criarDespesaDeReembolsoBanco } from '../lib/despesas';
 import { PageHeader, Panel, Button } from '../components/ui';
 import ModelosAnexadosPanel from '../components/ModelosAnexadosPanel';
 import {
@@ -673,6 +674,7 @@ export default function Reembolsos() {
         })
           .then((reg) => {
             setHistorico((prev) => [reg, ...prev]);
+            criarDespesaDeReembolsoBanco(reg, dados, tomadores).catch(() => {});
             return obterProximoNumeroReciboBanco();
           })
           .then((prox) => setNumeroRecibo(prox))
@@ -769,6 +771,7 @@ export default function Reembolsos() {
       })
         .then((reg) => {
           setHistorico((prev) => [reg, ...prev]);
+          criarDespesaDeReembolsoBanco(reg, dados, tomadores).catch(() => {});
           return obterProximoNumeroReciboBanco();
         })
         .then((prox) => setNumeroRecibo(prox))

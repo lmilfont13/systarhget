@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Mail, Plus, Trash2, CheckCircle2, AlertTriangle, Copy, ClipboardPaste,
   Search, Sparkles, X, Save, Calendar, ChevronRight, ExternalLink, Send,
   Scale, ShieldCheck, Loader2, Laptop, FileDown, FileSpreadsheet, Users, Package,
   History, MessageCircle, RefreshCw, UserPlus, UserX, FileText, Truck, MoreHorizontal, SlidersHorizontal,
-  Stethoscope, BarChart3, ImageDown, Bell, BellOff,
+  Stethoscope, BarChart3, Bell, BellOff,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -25,7 +25,6 @@ import {
   cadastrarFuncionarioDeContratacao,
   calcularPrazoClt10Dias,
   carregarConfigHomologacao,
-  CATEGORIAS_ASSUNTO,
   categoriaProcesso,
   CC_PADRAO_HOMOLOGACAO,
   CONFIG_HOMOLOGACAO_PADRAO,
@@ -38,13 +37,16 @@ import {
   DOCUMENTOS_HOMOLOGACAO_CHECKLIST,
   documentosObrigatorios,
   ehHomologacao,
+  encontrarExameVinculado,
   enriquecerComCadastro,
   enviarEmailHomologacaoDireto,
   excluirContratacaoBanco,
   excluirEmailMonitoradoBanco,
   excluirExameBanco,
   executarAutomacaoHomologacao,
+  extrairMesCompetencia,
   filaDoProcesso,
+  filtrarPorPeriodoCompetencia,
   filtrarProximasHomologacoes,
   gerarCobrancasPorSetor,
   gerarCsvHomologacoes,
@@ -62,6 +64,8 @@ import {
   listarTomadoresReembolsoBanco,
   marcarFuncionarioDesligado,
   montarDadosInfograficoDiretoria,
+  montarLinkWhatsApp,
+  obterTelefoneColaborador,
   ordenarExamesPorUrgencia,
   ordenarPorUrgencia,
   parsearAtivosParaEstoque,
@@ -75,13 +79,21 @@ import {
   TIPOS_HOMOLOGACAO,
 } from '../lib/homologacao';
 import { baixarPdfHomologacoes } from '../pdf/homologacoesPdf';
-import {
-  baixarInfograficoPdf,
-  baixarInfograficoPng,
-  gerarInfograficoPdfBase64,
-} from '../pdf/infograficoDiretoria';
-import InfograficoDiretoriaPreview from '../components/InfograficoDiretoriaPreview';
+import { gerarInfograficoPdfBase64 } from '../pdf/infograficoDiretoria';
+import TabelaEmailsMonitorados from '../components/contratacoes/TabelaEmailsMonitorados';
+import TabelaExamesAso from '../components/contratacoes/TabelaExamesAso';
+import GavetaExameAso from '../components/contratacoes/GavetaExameAso';
+import ModalDiretoria from '../components/contratacoes/ModalDiretoria';
+import ModalCobrancaSetores from '../components/contratacoes/ModalCobrancaSetores';
+import ModalEncerramentoCascata from '../components/contratacoes/ModalEncerramentoCascata';
 import { PageHeader, Panel, Button } from '../components/ui';
+
+function rotuloMesCompetencia(ym) {
+  if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym;
+  const [ano, mes] = ym.split('-');
+  const nomes = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+  return `${nomes[Number(mes) - 1] || mes}/${ano}`;
+}
 
 const RANK_STATUS = {
   pendente: 1,
@@ -326,207 +338,8 @@ const RANK_STATUS_EXAME = {
   cancelado: 7,
 };
 
-function PainelExameAso({ exame, onSalvar, onExcluir, onWhatsApp, onEmail }) {
-  const [form, setForm] = useState({
-    colaborador_nome: exame.colaborador_nome || '',
-    cpf: exame.cpf || '',
-    telefone: exame.telefone || '',
-    empresa_nome: exame.empresa_nome || '',
-    tipo_exame: exame.tipo_exame || 'Demissional',
-    status: exame.status || 'solicitar',
-    clinica_nome: exame.clinica_nome || '',
-    clinica_endereco: exame.clinica_endereco || '',
-    data_agendamento: exame.data_agendamento || '',
-    horario: exame.horario || '',
-    data_realizacao: exame.data_realizacao || '',
-    resultado: exame.resultado || '',
-    observacoes: exame.observacoes || '',
-  });
-  const [salvando, setSalvando] = useState(false);
-
-  async function salvar() {
-    if (!form.colaborador_nome.trim()) {
-      toast.error('Informe o nome do colaborador.');
-      return;
-    }
-    setSalvando(true);
-    try {
-      await onSalvar({ ...exame, ...form });
-      toast.success('Exame ASO salvo!');
-    } finally {
-      setSalvando(false);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3.5 py-2.5">
-        <span className="text-xs font-medium text-slate-600">Situação do ASO</span>
-        <select
-          value={form.status}
-          onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}
-          className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink"
-        >
-          {STATUS_EXAME.map((s) => (
-            <option key={s.id} value={s.id}>{s.label}</option>
-          ))}
-        </select>
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="sm:col-span-2">
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Colaborador</label>
-          <input
-            type="text"
-            value={form.colaborador_nome}
-            onChange={(e) => setForm((p) => ({ ...p, colaborador_nome: e.target.value }))}
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Tipo de exame</label>
-          <select
-            value={form.tipo_exame}
-            onChange={(e) => setForm((p) => ({ ...p, tipo_exame: e.target.value }))}
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          >
-            {TIPOS_EXAME.map((t) => (
-              <option key={t} value={t}>{t}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Cliente / Empresa</label>
-          <input
-            type="text"
-            value={form.empresa_nome}
-            onChange={(e) => setForm((p) => ({ ...p, empresa_nome: e.target.value }))}
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">CPF</label>
-          <input
-            type="text"
-            value={form.cpf}
-            onChange={(e) => setForm((p) => ({ ...p, cpf: e.target.value }))}
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Telefone / WhatsApp</label>
-          <input
-            type="text"
-            value={form.telefone}
-            onChange={(e) => setForm((p) => ({ ...p, telefone: e.target.value }))}
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          />
-        </div>
-        <div className="sm:col-span-2">
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Clínica</label>
-          <input
-            type="text"
-            value={form.clinica_nome}
-            onChange={(e) => setForm((p) => ({ ...p, clinica_nome: e.target.value }))}
-            placeholder="Nome da clínica credenciada"
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          />
-        </div>
-        <div className="sm:col-span-2">
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Endereço da clínica</label>
-          <input
-            type="text"
-            value={form.clinica_endereco}
-            onChange={(e) => setForm((p) => ({ ...p, clinica_endereco: e.target.value }))}
-            placeholder="Rua, número, bairro"
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Data agendada</label>
-          <InputDataBr
-            value={form.data_agendamento}
-            onChange={(iso) => setForm((p) => ({ ...p, data_agendamento: iso }))}
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Horário</label>
-          <input
-            type="text"
-            value={form.horario}
-            onChange={(e) => setForm((p) => ({ ...p, horario: e.target.value }))}
-            placeholder="Ex.: 08:30"
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink tabular-nums"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Data de realização</label>
-          <InputDataBr
-            value={form.data_realizacao}
-            onChange={(iso) => setForm((p) => ({ ...p, data_realizacao: iso }))}
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Resultado</label>
-          <select
-            value={form.resultado}
-            onChange={(e) => setForm((p) => ({ ...p, resultado: e.target.value }))}
-            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
-          >
-            <option value="">Não informado</option>
-            <option value="Apto">Apto</option>
-            <option value="Apto com restrições">Apto com restrições</option>
-            <option value="Inapto">Inapto</option>
-          </select>
-        </div>
-        <div className="sm:col-span-2">
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">Observações</label>
-          <textarea
-            rows={2}
-            value={form.observacoes}
-            onChange={(e) => setForm((p) => ({ ...p, observacoes: e.target.value }))}
-            className="w-full rounded-lg border border-line bg-white p-2.5 text-xs text-ink"
-          />
-        </div>
-      </div>
-
-      {exame.email_origem && (
-        <p className="rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
-          Origem: {exame.email_origem}
-        </p>
-      )}
-
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
-        <div className="flex items-center gap-1.5">
-          <Button size="sm" variant="secondary" onClick={() => onWhatsApp({ ...exame, ...form })}>
-            <Copy className="h-3.5 w-3.5" />
-            WhatsApp
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => onEmail({ ...exame, ...form })}>
-            <Send className="h-3.5 w-3.5" />
-            E-mail
-          </Button>
-          <button
-            type="button"
-            onClick={() => onExcluir(exame)}
-            className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-            title="Excluir exame"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
-        </div>
-        <Button size="sm" onClick={salvar} disabled={salvando}>
-          <Save className="h-3.5 w-3.5" />
-          {salvando ? 'Salvando...' : 'Salvar exame'}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export default function Contratacoes() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [lista, setLista] = useState([]);
   const [exames, setExames] = useState([]);
   const [emailsMonitorados, setEmailsMonitorados] = useState([]);
@@ -554,11 +367,19 @@ export default function Contratacoes() {
   const [avisoOutlook, setAvisoOutlook] = useState(false);
 
   const [busca, setBusca] = useState('');
-  const [abaLista, setAbaLista] = useState('todas');
+  const [abaLista, setAbaLista] = useState('atencao');
   const [filaAtiva, setFilaAtiva] = useState('todos');
   const [categoriaEmailFiltro, setCategoriaEmailFiltro] = useState('todas');
+  const [filtroMonitorEmail, setFiltroMonitorEmail] = useState('todos');
+  const [filtroStatusExame, setFiltroStatusExame] = useState('abertos');
   const [filtroCliente, setFiltroCliente] = useState('todos');
-  const [filtroFluxo, setFiltroFluxo] = useState('todos');
+  const [filtroPeriodo, setFiltroPeriodo] = useState('todos');
+  const [somenteUrgentes, setSomenteUrgentes] = useState(false);
+  const [somenteHojeAmanha, setSomenteHojeAmanha] = useState(false);
+  const [selecionadosLote, setSelecionadosLote] = useState([]);
+  const [dataLote, setDataLote] = useState('');
+  const [localLote, setLocalLote] = useState('');
+  const [aplicandoLote, setAplicandoLote] = useState(false);
   const [resultadoAssunto, setResultadoAssunto] = useState(null);
   const [mostrarOpcoesEmail, setMostrarOpcoesEmail] = useState(false);
   const [forcarReanalise, setForcarReanalise] = useState(false);
@@ -610,8 +431,75 @@ export default function Contratacoes() {
 
   // Sinalizador ao vivo da busca de e-mails (SSE)
   const [buscaProgresso, setBuscaProgresso] = useState(null);
-  const [emailsNaoExtraidos, setEmailsNaoExtraidos] = useState([]);
-  const [triagemAberta, setTriagemAberta] = useState(true);
+  const [qtdTriagemRecente, setQtdTriagemRecente] = useState(0);
+
+  useEffect(() => {
+    const filaUrl = searchParams.get('fila');
+    const abaUrl = searchParams.get('aba');
+    const urgenteUrl = searchParams.get('urgente');
+    const proxUrl = searchParams.get('proximas');
+    const examesStUrl = searchParams.get('examesStatus');
+    const abrirUrl = searchParams.get('abrir');
+    const exameUrl = searchParams.get('exame');
+    if (!filaUrl && !abaUrl && !urgenteUrl && !proxUrl && !examesStUrl && !abrirUrl && !exameUrl) {
+      return undefined;
+    }
+
+    let cancelado = false;
+    queueMicrotask(() => {
+      if (cancelado) return;
+      let limpou = false;
+      const next = new URLSearchParams(searchParams);
+
+      if (filaUrl && ['todos', 'pd', 'desligamento', 'exames', 'admissao', 'emails'].includes(filaUrl)) {
+        setFilaAtiva(filaUrl);
+        next.delete('fila');
+        limpou = true;
+      }
+      if (abaUrl && ['atencao', 'concluidas', 'todas'].includes(abaUrl)) {
+        setAbaLista(abaUrl);
+        next.delete('aba');
+        limpou = true;
+      }
+      if (urgenteUrl === '1') {
+        setSomenteUrgentes(true);
+        setSomenteHojeAmanha(false);
+        setAbaLista('atencao');
+        next.delete('urgente');
+        limpou = true;
+      }
+      if (proxUrl === '1') {
+        setSomenteHojeAmanha(true);
+        setSomenteUrgentes(false);
+        setAbaLista('atencao');
+        next.delete('proximas');
+        limpou = true;
+      }
+      if (examesStUrl && ['abertos', 'concluidos', 'todos'].includes(examesStUrl)) {
+        setFiltroStatusExame(examesStUrl);
+        next.delete('examesStatus');
+        limpou = true;
+      }
+      if (abrirUrl && lista.some((x) => x.id === abrirUrl)) {
+        setExameSelecionadoId(null);
+        setSelecionadoId(abrirUrl);
+        setAbaDetalhe('checklist');
+        next.delete('abrir');
+        limpou = true;
+      }
+      if (exameUrl && exames.some((x) => x.id === exameUrl)) {
+        setFilaAtiva('exames');
+        setSelecionadoId(null);
+        setExameSelecionadoId(exameUrl);
+        next.delete('exame');
+        limpou = true;
+      }
+      if (limpou) {
+        setSearchParams(next, { replace: true });
+      }
+    });
+    return () => { cancelado = true; };
+  }, [searchParams, lista, exames, setSearchParams]);
 
   useEffect(() => {
     if (!menuMaisAberto) return undefined;
@@ -918,8 +806,16 @@ export default function Contratacoes() {
 
   function copiarWhatsAppExame(exame) {
     const msg = gerarMensagemWhatsAppExame(exame);
+    const contMatch = exame.contratacao_id ? lista.find((x) => x.id === exame.contratacao_id) : null;
+    const tel = exame.telefone || (contMatch ? obterTelefoneColaborador(contMatch, funcionarios) : '');
+    const link = montarLinkWhatsApp(tel, msg);
+    if (link) {
+      window.open(link, '_blank', 'noopener,noreferrer');
+      toast.success('WhatsApp aberto com lembrete de ASO!');
+      return;
+    }
     navigator.clipboard.writeText(msg).then(
-      () => toast.success('Lembrete de ASO copiado para WhatsApp!'),
+      () => toast.success('Sem telefone cadastrado — lembrete copiado para WhatsApp!'),
       () => toast.error('Não consegui copiar.'),
     );
   }
@@ -1002,7 +898,8 @@ export default function Contratacoes() {
     setAtalhoAtivo(id);
   }
 
-  async function consultarEmailsOutlook() {
+  async function consultarEmailsOutlook(opcoes = {}) {
+    const syncRapido = opcoes?.syncRapido === true;
     const data_inicial = dataBrParaIso(startDateBr);
     const data_final = dataBrParaIso(endDateBr);
     if (!data_inicial || !data_final) {
@@ -1015,7 +912,7 @@ export default function Contratacoes() {
     }
     setConsultandoEmail(true);
     setAvisoOutlook(false);
-    const assuntoBusca = filtroAssunto.trim();
+    const assuntoBusca = syncRapido ? '' : filtroAssunto.trim();
     if (!assuntoBusca) {
       setResultadoAssunto(null);
     }
@@ -1117,7 +1014,6 @@ export default function Contratacoes() {
           if (assuntoBusca) {
             setResultadoAssunto({ termo: assuntoBusca, ids: idsAfetados });
             setAbaLista('todas');
-            setFiltroFluxo('todos');
             setFilaAtiva('todos');
             setBusca('');
           } else {
@@ -1127,8 +1023,18 @@ export default function Contratacoes() {
         const naoExt = Array.isArray(resultadoFinal.emails_nao_extraidos)
           ? resultadoFinal.emails_nao_extraidos
           : [];
-        setEmailsNaoExtraidos(naoExt);
-        if (naoExt.length > 0) setTriagemAberta(true);
+        setQtdTriagemRecente(naoExt.length);
+        if (naoExt.length > 0) {
+          toast.info(`${naoExt.length} e-mail(s) enviado(s) para E-mails · Triagem.`, {
+            action: {
+              label: 'Abrir Triagem',
+              onClick: () => {
+                setFilaAtiva('emails');
+                setCategoriaEmailFiltro('triagem');
+              },
+            },
+          });
+        }
         listarEmailsMonitoradosBanco()
           .then((ems) => setEmailsMonitorados(ems || []))
           .catch(() => {});
@@ -1237,10 +1143,112 @@ export default function Contratacoes() {
 
   function copiarCobranca(item) {
     const msg = gerarMensagemCobrancaDocs(item);
+    const tel = obterTelefoneColaborador(item, funcionarios);
+    const link = montarLinkWhatsApp(tel, msg);
+    if (link) {
+      window.open(link, '_blank', 'noopener,noreferrer');
+      toast.success('WhatsApp aberto com a mensagem pronta!');
+      return;
+    }
     navigator.clipboard.writeText(msg).then(
-      () => toast.success('Mensagem com documentos faltantes copiada!'),
+      () => toast.success('Sem telefone cadastrado — mensagem copiada para WhatsApp!'),
       () => toast.error('Não consegui copiar.'),
     );
+  }
+
+  async function alternarMonitoramentoItem(item) {
+    const novoValor = item.monitorando === false;
+    await atualizarItem(item, { monitorando: novoValor });
+    if (!novoValor) {
+      await desligarMonitoramentoDaContratacao(item).catch(() => {});
+      if (item.email_message_id) {
+        setEmailsMonitorados((prev) =>
+          prev.map((e) => (e.email_message_id === item.email_message_id ? { ...e, monitorando: false } : e)),
+        );
+      }
+    } else if (item.email_message_id) {
+      const alvo = emailsMonitorados.find((e) => e.email_message_id === item.email_message_id);
+      if (alvo) {
+        await alternarMonitoramentoEmailBanco(alvo.id, true).catch(() => {});
+        setEmailsMonitorados((prev) =>
+          prev.map((e) => (e.id === alvo.id ? { ...e, monitorando: true } : e)),
+        );
+      }
+    }
+    toast.success(novoValor ? 'Monitoramento reativado!' : 'Monitoramento desligado para este processo.');
+  }
+
+  function toggleSelecaoLote(id) {
+    setSelecionadosLote((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  }
+
+  function alternarTodosLote(idsVisiveis) {
+    const todosMarcados = idsVisiveis.length > 0 && idsVisiveis.every((id) => selecionadosLote.includes(id));
+    setSelecionadosLote(todosMarcados ? [] : idsVisiveis);
+  }
+
+  async function aplicarDataEmLote() {
+    if (!dataLote || selecionadosLote.length === 0) return;
+    setAplicandoLote(true);
+    try {
+      const alvos = lista.filter((x) => selecionadosLote.includes(x.id));
+      for (const it of alvos) {
+        await atualizarItem(it, { data_homologacao: dataLote });
+      }
+      toast.success(`Data ${formatarDataBr(dataLote)} aplicada em ${alvos.length} registro(s)!`);
+      setDataLote('');
+    } finally {
+      setAplicandoLote(false);
+    }
+  }
+
+  async function aplicarLocalEmLote(localOverride) {
+    const loc = String(localOverride ?? localLote).trim();
+    if (!loc || selecionadosLote.length === 0) return;
+    setAplicandoLote(true);
+    try {
+      const alvos = lista.filter((x) => selecionadosLote.includes(x.id));
+      for (const it of alvos) {
+        await atualizarItem(it, { local_homologacao: loc });
+      }
+      toast.success(`Local "${loc}" aplicado em ${alvos.length} registro(s)!`);
+      setLocalLote('');
+    } finally {
+      setAplicandoLote(false);
+    }
+  }
+
+  async function concluirOuRemotoEmLote(statusAlvo) {
+    if (selecionadosLote.length === 0) return;
+    const label = statusAlvo === 'remoto' ? 'Remota' : 'Concluída (Feita)';
+    if (!window.confirm(`Marcar ${selecionadosLote.length} registro(s) como ${label}, desligar monitoramento e atualizar Funcionários vinculados?`)) {
+      return;
+    }
+    setAplicandoLote(true);
+    try {
+      const alvos = lista.filter((x) => selecionadosLote.includes(x.id));
+      for (const it of alvos) {
+        await atualizarItem(it, { status: statusAlvo, monitorando: false });
+        await desligarMonitoramentoDaContratacao(it).catch(() => {});
+        const { funcionario: funcCad, dadosFuncionario: dFunc } = cruzarComCadastro(it, funcionarios);
+        if (funcCad && !dFunc.desligado) {
+          const atual = await marcarFuncionarioDesligado(funcCad, it).catch(() => null);
+          if (atual) {
+            setFuncionarios((prev) => prev.map((f) => (f.id === atual.id ? atual : f)));
+          }
+        }
+      }
+      setEmailsMonitorados((prev) => {
+        const idsMsg = new Set(alvos.map((x) => x.email_message_id).filter(Boolean));
+        return prev.map((e) => (idsMsg.has(e.email_message_id) ? { ...e, monitorando: false } : e));
+      });
+      toast.success(`${alvos.length} registro(s) marcados como ${label} em lote!`);
+      setSelecionadosLote([]);
+    } finally {
+      setAplicandoLote(false);
+    }
   }
 
   function abrirModalEmail(item, abaInicial = 'cobranca') {
@@ -1480,7 +1488,7 @@ export default function Contratacoes() {
 
   function abrirModalDiretoria() {
     const itensBase = filaAtiva === 'exames' || filaAtiva === 'emails'
-      ? lista.filter((item) => filtroCliente === 'todos' || String(item.empresa_nome || '').trim() === filtroCliente)
+      ? listaNoPeriodo.filter((item) => filtroCliente === 'todos' || String(item.empresa_nome || '').trim() === filtroCliente)
       : filtrados;
     const rotuloFila =
       filaAtiva === 'pd'
@@ -1490,9 +1498,15 @@ export default function Contratacoes() {
           : filaAtiva === 'admissao'
             ? 'Admissões'
             : 'Homologações & Desligamentos';
-    const titulo = filtroCliente !== 'todos'
-      ? `${rotuloFila} — ${filtroCliente}`
-      : rotuloFila;
+    const sufPeriodo = filtroPeriodo === 'mes_atual'
+      ? 'Mês atual'
+      : filtroPeriodo === '30d'
+        ? 'Últimos 30d'
+        : filtroPeriodo !== 'todos'
+          ? rotuloMesCompetencia(filtroPeriodo)
+          : '';
+    const partesTitulo = [rotuloFila, filtroCliente !== 'todos' ? filtroCliente : '', sufPeriodo].filter(Boolean);
+    const titulo = partesTitulo.join(' — ');
     const examesBase = filtroCliente !== 'todos'
       ? exames.filter((e) => String(e.empresa_nome || '').trim() === filtroCliente)
       : exames;
@@ -1671,17 +1685,21 @@ export default function Contratacoes() {
   }, [cobrancasPorSetor, setorAtivoId]);
 
   const qBusca = normalizarTexto(busca);
-  const temAdmissao = lista.some((i) => categoriaProcesso(i.tipo_contratacao) === 'admissao');
+  const listaNoPeriodo = filtrarPorPeriodoCompetencia(lista, filtroPeriodo);
+  const periodosDisponiveis = [...new Set(
+    lista.map((i) => extrairMesCompetencia(i)).filter(Boolean),
+  )].sort((a, b) => b.localeCompare(a));
   const hojeAmanha = proximasHomologacoes.filter((p) => p.diasAte <= 1);
+  const idsHojeAmanha = new Set(hojeAmanha.map((p) => p.id));
   const itemSelecionado = selecionadoId ? lista.find((x) => x.id === selecionadoId) || null : null;
 
   const contagens = {
-    todas: lista.length,
+    todas: listaNoPeriodo.length,
     atencao: 0,
     urgentes: 0,
     concluidas: 0,
   };
-  for (const item of lista) {
+  for (const item of listaNoPeriodo) {
     const av = avaliarSemaforoHomologacao(item);
     const temRes = Boolean(String(item.ressalva_pos_homologacao || '').trim());
     const encerrado = item.status === 'homologado' || item.status === 'remoto';
@@ -1694,37 +1712,40 @@ export default function Contratacoes() {
   }
 
   const empresasDisponiveis = [...new Set(
-    lista.map((i) => String(i.empresa_nome || '').trim()).filter(Boolean),
+    [...lista.map((i) => i.empresa_nome), ...exames.map((e) => e.empresa_nome)]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean),
   )].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
-  const contagensFila = useMemo(() => {
-    const c = {
-      todos: lista.length,
-      pd: 0,
-      desligamento: 0,
-      admissao: 0,
-      exames: exames.length,
-      examesAbertos: 0,
-      emails: emailsMonitorados.length,
-      emailsMonitorando: 0,
-    };
-    for (const it of lista) {
-      const f = filaDoProcesso(it);
-      c[f] += 1;
+  const contagensFila = {
+    todos: listaNoPeriodo.length,
+    pd: 0,
+    desligamento: 0,
+    admissao: 0,
+    exames: exames.length,
+    examesAbertos: 0,
+    emails: emailsMonitorados.length,
+    emailsMonitorando: 0,
+    emailsTriagem: 0,
+  };
+  for (const it of listaNoPeriodo) {
+    const f = filaDoProcesso(it);
+    contagensFila[f] += 1;
+  }
+  for (const ex of exames) {
+    if (['solicitar', 'encaminhado', 'agendado', 'faltou'].includes(ex.status)) {
+      contagensFila.examesAbertos += 1;
     }
-    for (const ex of exames) {
-      if (['solicitar', 'encaminhado', 'agendado', 'faltou'].includes(ex.status)) {
-        c.examesAbertos += 1;
-      }
+  }
+  for (const em of emailsMonitorados) {
+    if (em.monitorando) {
+      contagensFila.emailsMonitorando += 1;
+      if (em.categoria === 'triagem') contagensFila.emailsTriagem += 1;
     }
-    for (const em of emailsMonitorados) {
-      if (em.monitorando) c.emailsMonitorando += 1;
-    }
-    return c;
-  }, [lista, exames, emailsMonitorados]);
+  }
 
   const filtrados = ordenarPorUrgencia(
-    lista.filter((item) => {
+    listaNoPeriodo.filter((item) => {
       if (resultadoAssunto && !resultadoAssunto.ids.includes(item.id)) {
         return false;
       }
@@ -1734,11 +1755,15 @@ export default function Contratacoes() {
       if (filtroCliente !== 'todos' && String(item.empresa_nome || '').trim() !== filtroCliente) {
         return false;
       }
-      if (filtroFluxo !== 'todos' && categoriaProcesso(item.tipo_contratacao) !== filtroFluxo) {
-        return false;
-      }
       const temRes = Boolean(String(item.ressalva_pos_homologacao || '').trim());
       const encerrado = item.status === 'homologado' || item.status === 'remoto';
+      if (somenteUrgentes) {
+        const av = avaliarSemaforoHomologacao(item);
+        if (encerrado || item.status === 'cancelado' || av.nivel !== 'vermelho') return false;
+      }
+      if (somenteHojeAmanha && !idsHojeAmanha.has(item.id)) {
+        return false;
+      }
       if (abaLista === 'atencao') {
         if (item.status === 'cancelado' || (encerrado && !temRes)) return false;
       } else if (abaLista === 'concluidas') {
@@ -1751,6 +1776,8 @@ export default function Contratacoes() {
 
   const emailsFiltrados = emailsMonitorados.filter((em) => {
     if (categoriaEmailFiltro !== 'todas' && em.categoria !== categoriaEmailFiltro) return false;
+    if (filtroMonitorEmail === 'on' && !em.monitorando) return false;
+    if (filtroMonitorEmail === 'off' && em.monitorando) return false;
     if (!qBusca) return true;
     return normalizarTexto([em.assunto, em.remetente, em.empresa_nome, em.trecho].join(' ')).includes(qBusca);
   });
@@ -1758,6 +1785,9 @@ export default function Contratacoes() {
   const examesFiltrados = ordenarExamesPorUrgencia(
     exames.filter((ex) => {
       if (filtroCliente !== 'todos' && String(ex.empresa_nome || '').trim() !== filtroCliente) return false;
+      const ehAberto = ['solicitar', 'encaminhado', 'agendado', 'faltou'].includes(ex.status);
+      if (filtroStatusExame === 'abertos' && !ehAberto) return false;
+      if (filtroStatusExame === 'concluidos' && ehAberto) return false;
       if (!qBusca) return true;
       return normalizarTexto([ex.colaborador_nome, ex.cpf, ex.empresa_nome, ex.clinica_nome, ex.tipo_exame].join(' ')).includes(qBusca);
     }),
@@ -1774,14 +1804,19 @@ export default function Contratacoes() {
 
   function limparFiltros({ focarAssunto = false } = {}) {
     setBusca('');
-    setAbaLista('todas');
+    setAbaLista('atencao');
     setFilaAtiva('todos');
     setCategoriaEmailFiltro('todas');
+    setFiltroMonitorEmail('todos');
+    setFiltroStatusExame('abertos');
     setFiltroCliente('todos');
-    setFiltroFluxo('todos');
+    setFiltroPeriodo('todos');
+    setSomenteUrgentes(false);
+    setSomenteHojeAmanha(false);
+    setSelecionadosLote([]);
     setFiltroAssunto('');
     setResultadoAssunto(null);
-    setEmailsNaoExtraidos([]);
+    setQtdTriagemRecente(0);
     if (!consultandoEmail) setBuscaProgresso(null);
     if (focarAssunto) {
       setPainelSyncAberto(true);
@@ -1791,11 +1826,14 @@ export default function Contratacoes() {
 
   const temFiltroAtivo = Boolean(
     busca.trim() ||
-      abaLista !== 'todas' ||
+      abaLista !== 'atencao' ||
       filaAtiva !== 'todos' ||
       categoriaEmailFiltro !== 'todas' ||
+      filtroMonitorEmail !== 'todos' ||
       filtroCliente !== 'todos' ||
-      filtroFluxo !== 'todos' ||
+      filtroPeriodo !== 'todos' ||
+      somenteUrgentes ||
+      somenteHojeAmanha ||
       filtroAssunto.trim() ||
       resultadoAssunto ||
       (!consultandoEmail && buscaProgresso),
@@ -1816,18 +1854,30 @@ export default function Contratacoes() {
                 Novo exame
               </Button>
             ) : (
-              <Button
-                onClick={() => {
-                  setPainelSyncAberto((v) => {
-                    const proximo = !v;
-                    if (proximo) setTimeout(() => assuntoInputRef.current?.focus(), 0);
-                    return proximo;
-                  });
-                }}
-              >
-                <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
-                {consultandoEmail ? 'Sincronizando...' : 'Sincronizar E-mails'}
-              </Button>
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  disabled={consultandoEmail}
+                  onClick={() => consultarEmailsOutlook({ syncRapido: true })}
+                  title="Sincronizar novos e-mails agora (incremental)"
+                >
+                  <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
+                  {consultandoEmail ? 'Sincronizando...' : 'Sincronizar E-mails'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setPainelSyncAberto((v) => {
+                      const proximo = !v;
+                      if (proximo) setTimeout(() => assuntoInputRef.current?.focus(), 0);
+                      return proximo;
+                    });
+                  }}
+                  title="Busca avançada por assunto, período ou reanálise"
+                  aria-label="Busca avançada de e-mails"
+                >
+                  <Search className="h-4 w-4" />
+                </Button>
+              </div>
             )}
             <Button
               variant="secondary"
@@ -2302,26 +2352,101 @@ export default function Contratacoes() {
       </div>
       )}
 
-      {/* Radar do Dia + Resumo Diretoria */}
+      {/* Radar do Dia clicável + Resumo Diretoria */}
       {!carregando && (lista.length > 0 || exames.length > 0 || emailsMonitorados.length > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line-soft bg-slate-50/70 px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-slate-600">
-            <span className="inline-flex items-center gap-1.5">
-              <span className={`h-2 w-2 rounded-full ${contagens.urgentes > 0 ? 'bg-rose-500' : 'bg-emerald-500'}`} />
-              CLT crítico: <strong className="text-ink tabular-nums">{contagens.urgentes}</strong>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Calendar className="h-3.5 w-3.5 text-slate-400" />
-              Hoje/Amanhã: <strong className="text-ink tabular-nums">{hojeAmanha.length}</strong>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Stethoscope className="h-3.5 w-3.5 text-sky-500" />
-              ASOs abertos: <strong className="text-ink tabular-nums">{contagensFila.examesAbertos}</strong>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Bell className="h-3.5 w-3.5 text-slate-400" />
-              Monitorando: <strong className="text-ink tabular-nums">{contagensFila.emailsMonitorando}</strong>
-            </span>
+          <div className="flex flex-wrap items-center gap-2 text-slate-600">
+            <button
+              type="button"
+              onClick={() => {
+                setFilaAtiva('todos');
+                setAbaLista('atencao');
+                setSomenteHojeAmanha(false);
+                setSomenteUrgentes((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition-colors ${
+                somenteUrgentes
+                  ? 'bg-rose-600 text-white'
+                  : 'hover:bg-slate-200/70'
+              }`}
+              title="Filtrar apenas processos com prazo CLT crítico ou vencido"
+            >
+              <span className={`h-2 w-2 rounded-full ${somenteUrgentes ? 'bg-white' : contagens.urgentes > 0 ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+              CLT crítico: <strong className={`${somenteUrgentes ? 'text-white' : 'text-ink'} tabular-nums`}>{contagens.urgentes}</strong>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFilaAtiva('todos');
+                setAbaLista('atencao');
+                setSomenteUrgentes(false);
+                setSomenteHojeAmanha((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition-colors ${
+                somenteHojeAmanha
+                  ? 'bg-ink text-white'
+                  : 'hover:bg-slate-200/70'
+              }`}
+              title="Filtrar homologações de hoje e amanhã"
+            >
+              <Calendar className={`h-3.5 w-3.5 ${somenteHojeAmanha ? 'text-slate-300' : 'text-slate-400'}`} />
+              Hoje/Amanhã: <strong className={`${somenteHojeAmanha ? 'text-white' : 'text-ink'} tabular-nums`}>{hojeAmanha.length}</strong>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSomenteUrgentes(false);
+                setSomenteHojeAmanha(false);
+                setFilaAtiva('exames');
+                setFiltroStatusExame('abertos');
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition-colors ${
+                filaAtiva === 'exames' && filtroStatusExame === 'abertos'
+                  ? 'bg-sky-600 text-white'
+                  : 'hover:bg-slate-200/70'
+              }`}
+              title="Ir para exames ASO em aberto"
+            >
+              <Stethoscope className={`h-3.5 w-3.5 ${filaAtiva === 'exames' && filtroStatusExame === 'abertos' ? 'text-sky-100' : 'text-sky-500'}`} />
+              ASOs abertos: <strong className={`${filaAtiva === 'exames' && filtroStatusExame === 'abertos' ? 'text-white' : 'text-ink'} tabular-nums`}>{contagensFila.examesAbertos}</strong>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSomenteUrgentes(false);
+                setSomenteHojeAmanha(false);
+                setFilaAtiva('emails');
+                setCategoriaEmailFiltro('todas');
+                setFiltroMonitorEmail('on');
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition-colors ${
+                filaAtiva === 'emails' && filtroMonitorEmail === 'on' && categoriaEmailFiltro === 'todas'
+                  ? 'bg-emerald-600 text-white'
+                  : 'hover:bg-slate-200/70'
+              }`}
+              title="Ver conversas monitoradas (ON)"
+            >
+              <Bell className={`h-3.5 w-3.5 ${filaAtiva === 'emails' && filtroMonitorEmail === 'on' && categoriaEmailFiltro === 'todas' ? 'text-emerald-100' : 'text-slate-400'}`} />
+              Monitorando: <strong className={`${filaAtiva === 'emails' && filtroMonitorEmail === 'on' && categoriaEmailFiltro === 'todas' ? 'text-white' : 'text-ink'} tabular-nums`}>{contagensFila.emailsMonitorando}</strong>
+            </button>
+            {(contagensFila.emailsTriagem > 0 || qtdTriagemRecente > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSomenteUrgentes(false);
+                  setSomenteHojeAmanha(false);
+                  setFilaAtiva('emails');
+                  setCategoriaEmailFiltro('triagem');
+                  setFiltroMonitorEmail('todos');
+                  setQtdTriagemRecente(0);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-200/80"
+                title="Revisar e-mails classificados como Triagem"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
+                Triagem: <strong className="tabular-nums">{contagensFila.emailsTriagem || qtdTriagemRecente}</strong>
+              </button>
+            )}
           </div>
           <Button size="sm" variant="secondary" onClick={abrirModalDiretoria}>
             <BarChart3 className="h-3.5 w-3.5 text-brand-700" />
@@ -2400,431 +2525,70 @@ export default function Contratacoes() {
         })}
       </div>
 
-      {/* Triagem de e-mails relevantes sem extração automática */}
-      {emailsNaoExtraidos.length > 0 && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/50">
-          <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-            <button
-              type="button"
-              onClick={() => setTriagemAberta((v) => !v)}
-              className="flex items-center gap-2 text-left text-xs font-semibold text-amber-900"
-            >
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-              <span>
-                E-mails relevantes sem extração automática ({emailsNaoExtraidos.length})
-              </span>
-              <span className="font-normal text-amber-700">
-                {triagemAberta ? '· recolher' : '· expandir'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setEmailsNaoExtraidos([])}
-              className="rounded p-1 text-amber-700 hover:bg-amber-100"
-              title="Dispensar todos"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          {triagemAberta && (
-            <ul className="divide-y divide-amber-200/70 border-t border-amber-200/70 bg-white/80 rounded-b-xl">
-              {emailsNaoExtraidos.map((em, idx) => {
-                const dtMatch = /(\d{2})\/(\d{2})\/(\d{4})/.exec(em.assunto || '');
-                const dtIso = dtMatch ? `${dtMatch[3]}-${dtMatch[2]}-${dtMatch[1]}` : '';
-                return (
-                  <li key={`${em.assunto}-${idx}`} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3 text-xs">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <p className="font-medium text-ink">{em.assunto || 'Sem assunto'}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {[em.remetente || null, em.data ? formatarDataHoraCurta(em.data) || em.data : null]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
-                      {Array.isArray(em.anexos) && em.anexos.length > 0 && (
-                        <p className="text-[11px] text-slate-600">
-                          Anexos: {em.anexos.join(', ')}
-                        </p>
-                      )}
-                      {em.trecho && (
-                        <p className="line-clamp-2 whitespace-pre-line text-[11px] text-slate-500">
-                          {em.trecho}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setTextoEmail(
-                            `Assunto: ${em.assunto || ''}\n${
-                              em.anexos?.length ? `Anexos: ${em.anexos.join(', ')}\n` : ''
-                            }\n${em.trecho || ''}`,
-                          );
-                          setModalTexto(true);
-                        }}
-                      >
-                        <ClipboardPaste className="h-3.5 w-3.5" />
-                        Colar / analisar
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setNovoForm({
-                            ...candidatoEmBranco(),
-                            data_desligamento: dtIso,
-                            observacoes: em.assunto || '',
-                          });
-                          setModalNovo(true);
-                        }}
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Cadastrar manual
-                      </Button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEmailsNaoExtraidos((prev) => prev.filter((_, i) => i !== idx))
-                        }
-                        className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
-                        title="Dispensar"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
-
       {/* Lista minimalista com 3 abas underline */}
       <Panel bodyClassName="p-0">
         {filaAtiva === 'emails' ? (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft px-5 py-2.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {[
-                  { id: 'todas', label: 'Todas' },
-                  ...CATEGORIAS_ASSUNTO,
-                ].map((cat) => {
-                  const ativa = categoriaEmailFiltro === cat.id;
-                  const qtd = cat.id === 'todas'
-                    ? emailsMonitorados.length
-                    : emailsMonitorados.filter((e) => e.categoria === cat.id).length;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setCategoriaEmailFiltro(cat.id)}
-                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                        ativa
-                          ? 'bg-ink text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
-                      }`}
-                    >
-                      {cat.label} <span className="tabular-nums opacity-70">{qtd}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="relative w-52 sm:w-64">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-                <input
-                  type="text"
-                  value={busca}
-                  onChange={(e) => setBusca(e.target.value)}
-                  placeholder="Filtrar assunto ou remetente..."
-                  className="h-8 w-full rounded-lg border border-transparent bg-slate-100/80 pl-8 pr-7 text-xs text-ink placeholder:text-slate-400 focus:border-line focus:bg-white focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {emailsFiltrados.length === 0 ? (
-              <div className="p-8 text-sm text-slate-500">
-                Nenhum e-mail classificado nesta categoria ainda. Clique em <strong>Sincronizar E-mails</strong> para atualizar.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b border-line-soft text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                    <tr>
-                      <th className="px-5 py-2.5">Assunto &amp; Categoria</th>
-                      <th className="px-5 py-2.5">Data / Anexos</th>
-                      <th className="px-5 py-2.5">Monitorar</th>
-                      <th className="px-5 py-2.5 text-right"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line-soft">
-                    {emailsFiltrados.map((em) => {
-                      const cat = CATEGORIAS_ASSUNTO.find((c) => c.id === em.categoria) || CATEGORIAS_ASSUNTO[CATEGORIAS_ASSUNTO.length - 1];
-                      const anexosArr = Array.isArray(em.anexos) ? em.anexos : [];
-                      const dtMatch = /(\d{2})\/(\d{2})\/(\d{4})/.exec(em.assunto || '');
-                      const dtIso = dtMatch ? `${dtMatch[3]}-${dtMatch[2]}-${dtMatch[1]}` : '';
-                      return (
-                        <tr key={em.id} className="hover:bg-slate-50/70">
-                          <td className="px-5 py-3 align-middle">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${cat.badgeClass}`}>
-                                {cat.label}
-                              </span>
-                              <span className="font-medium text-ink">{em.assunto}</span>
-                              {em.total_extraidos > 0 && (
-                                <span className="text-[11px] text-emerald-700">
-                                  · {em.total_extraidos} extraído(s)
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-0.5 truncate text-xs text-slate-500 max-w-xl">
-                              {[em.empresa_nome || null, em.remetente || null].filter(Boolean).join(' · ') || '—'}
-                            </p>
-                          </td>
-                          <td className="px-5 py-3 align-middle text-xs text-slate-500 tabular-nums">
-                            <div>{em.ultima_data ? formatarDataHoraCurta(em.ultima_data) : '—'}</div>
-                            {anexosArr.length > 0 && (
-                              <div className="mt-0.5 text-[11px] text-slate-400">
-                                {anexosArr.length} anexo(s)
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-5 py-3 align-middle">
-                            <button
-                              type="button"
-                              onClick={() => alternarMonitoramentoEmail(em)}
-                              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition-colors ${
-                                em.monitorando
-                                  ? 'bg-emerald-50 text-emerald-700 ring-emerald-200 hover:bg-emerald-100'
-                                  : 'bg-slate-100 text-slate-500 ring-slate-200 hover:bg-slate-200/70'
-                              }`}
-                              title={em.monitorando ? 'Clique para parar de monitorar nas próximas leituras' : 'Clique para voltar a monitorar'}
-                            >
-                              {em.monitorando ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
-                              {em.monitorando ? 'ON' : 'OFF'}
-                            </button>
-                          </td>
-                          <td className="px-5 py-3 text-right align-middle">
-                            <div className="inline-flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTextoEmail(`Assunto: ${em.assunto || ''}\n${anexosArr.length ? `Anexos: ${anexosArr.join(', ')}\n` : ''}\n${em.trecho || ''}`);
-                                  setModalTexto(true);
-                                }}
-                                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
-                                title="Reanalisar texto com IA"
-                              >
-                                <ClipboardPaste className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setNovoForm({
-                                    ...candidatoEmBranco(),
-                                    empresa_nome: em.empresa_nome || '',
-                                    data_desligamento: dtIso,
-                                    observacoes: em.assunto || '',
-                                  });
-                                  setModalNovo(true);
-                                }}
-                                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
-                                title="Cadastrar manual"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => removerEmailMonitorado(em)}
-                                className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                                title="Excluir"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </>
+          <TabelaEmailsMonitorados
+            emailsMonitorados={emailsMonitorados}
+            emailsFiltrados={emailsFiltrados}
+            categoriaEmailFiltro={categoriaEmailFiltro}
+            setCategoriaEmailFiltro={setCategoriaEmailFiltro}
+            filtroMonitorEmail={filtroMonitorEmail}
+            setFiltroMonitorEmail={setFiltroMonitorEmail}
+            busca={busca}
+            setBusca={setBusca}
+            onLimpar={() => {
+              setBusca('');
+              setCategoriaEmailFiltro('todas');
+              setFiltroMonitorEmail('todos');
+            }}
+            onAlternarMonitoramento={alternarMonitoramentoEmail}
+            onReanalisar={(em) => {
+              const anexosArr = Array.isArray(em.anexos) ? em.anexos : [];
+              setTextoEmail(`Assunto: ${em.assunto || ''}\n${anexosArr.length ? `Anexos: ${anexosArr.join(', ')}\n` : ''}\n${em.trecho || ''}`);
+              setModalTexto(true);
+            }}
+            onCadastrarManual={(em) => {
+              const dtMatch = /(\d{2})\/(\d{2})\/(\d{4})/.exec(em.assunto || '');
+              const dtIso = dtMatch ? `${dtMatch[3]}-${dtMatch[2]}-${dtMatch[1]}` : '';
+              setNovoForm({
+                ...candidatoEmBranco(),
+                empresa_nome: em.empresa_nome || '',
+                data_desligamento: dtIso,
+                observacoes: em.assunto || '',
+              });
+              setModalNovo(true);
+            }}
+            onRemover={removerEmailMonitorado}
+          />
         ) : filaAtiva === 'exames' ? (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft px-5 py-2.5">
-              <span className="inline-flex items-center gap-2 text-sm font-medium text-ink">
-                <Stethoscope className="h-4 w-4 text-sky-600" />
-                Exames Médicos (ASO)
-                <span className="text-xs font-normal text-slate-400 tabular-nums">
-                  {examesFiltrados.length}
-                </span>
-              </span>
-              <div className="flex items-center gap-2">
-                <div className="relative w-52 sm:w-64">
-                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-                  <input
-                    type="text"
-                    value={busca}
-                    onChange={(e) => setBusca(e.target.value)}
-                    placeholder="Buscar colaborador, clínica ou CPF..."
-                    className="h-8 w-full rounded-lg border border-transparent bg-slate-100/80 pl-8 pr-7 text-xs text-ink placeholder:text-slate-400 focus:border-line focus:bg-white focus:outline-none"
-                  />
-                  {busca && (
-                    <button
-                      type="button"
-                      onClick={() => setBusca('')}
-                      className="absolute right-2 top-2 rounded text-slate-400 hover:text-ink"
-                      title="Limpar busca"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-                <Button size="sm" variant="secondary" onClick={() => setModalNovoExame(true)}>
-                  <Plus className="h-3.5 w-3.5" />
-                  Novo
-                </Button>
-              </div>
-            </div>
-
-            {carregando ? (
-              <p className="p-8 text-sm text-slate-400">Carregando...</p>
-            ) : examesFiltrados.length === 0 ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 p-8 text-sm text-slate-500">
-                <span>Nenhum exame médico (ASO) registrado nesta visualização.</span>
-                <Button size="sm" variant="secondary" onClick={() => setModalNovoExame(true)}>
-                  <Plus className="h-3.5 w-3.5" />
-                  Cadastrar exame
-                </Button>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b border-line-soft text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                    <tr>
-                      <th className="px-5 py-2.5">Colaborador</th>
-                      <th className="px-5 py-2.5">Clínica &amp; Data</th>
-                      <th className="px-5 py-2.5">Situação</th>
-                      <th className="px-5 py-2.5 text-right"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line-soft">
-                    {examesFiltrados.map((ex) => {
-                      const st = STATUS_EXAME.find((s) => s.id === ex.status) || STATUS_EXAME[0];
-                      const menuAberto = statusExameMenuId === ex.id;
-                      const dataFmt = ex.status === 'realizado' && ex.data_realizacao
-                        ? formatarDataBr(ex.data_realizacao)
-                        : ex.data_agendamento
-                          ? `${formatarDataBr(ex.data_agendamento)}${ex.horario ? ` · ${ex.horario}` : ''}`
-                          : 'A agendar';
-                      return (
-                        <tr
-                          key={ex.id}
-                          onClick={() => {
-                            setSelecionadoId(null);
-                            setExameSelecionadoId(ex.id);
-                          }}
-                          className={`group cursor-pointer transition-colors ${
-                            exameSelecionadoId === ex.id ? 'bg-slate-50' : 'hover:bg-slate-50/70'
-                          }`}
-                        >
-                          <td className="px-5 py-3.5 align-middle">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-medium text-ink">{ex.colaborador_nome}</span>
-                              {ex.resultado && (
-                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
-                                  {ex.resultado}
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-0.5 text-xs text-slate-500">
-                              {[ex.empresa_nome || null, ex.tipo_exame].filter(Boolean).join(' · ')}
-                            </p>
-                          </td>
-                          <td className="px-5 py-3.5 align-middle">
-                            <div className={`text-xs tabular-nums ${ex.data_agendamento || ex.data_realizacao ? 'text-slate-700' : 'text-slate-400'}`}>
-                              {dataFmt}
-                            </div>
-                            {ex.clinica_nome && (
-                              <div className="mt-0.5 truncate text-[11px] text-slate-500 max-w-[220px]">
-                                {ex.clinica_nome}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-5 py-3.5 align-middle">
-                            <div className="relative inline-block" onClick={(e) => e.stopPropagation()}>
-                              <button
-                                type="button"
-                                onClick={() => setStatusExameMenuId(menuAberto ? null : ex.id)}
-                                className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-inset ring-line transition-colors hover:bg-slate-50"
-                                aria-haspopup="menu"
-                                aria-expanded={menuAberto}
-                              >
-                                <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
-                                {st.label}
-                              </button>
-                              {menuAberto && (
-                                <div className="absolute left-0 top-full z-30 mt-1 w-40 overflow-hidden rounded-lg border border-line bg-white p-1 shadow-lg">
-                                  {STATUS_EXAME.map((opt) => (
-                                    <button
-                                      key={opt.id}
-                                      type="button"
-                                      onClick={() => {
-                                        setStatusExameMenuId(null);
-                                        salvarExameEditado({ ...ex, status: opt.id });
-                                      }}
-                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
-                                    >
-                                      <span className={`h-1.5 w-1.5 rounded-full ${opt.dot}`} />
-                                      {opt.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-5 py-3.5 text-right align-middle" onClick={(e) => e.stopPropagation()}>
-                            <div className="inline-flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => copiarWhatsAppExame(ex)}
-                                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
-                                title="Copiar lembrete WhatsApp"
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => abrirModalEmailExame(ex)}
-                                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
-                                title="Enviar e-mail"
-                              >
-                                <Send className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelecionadoId(null);
-                                  setExameSelecionadoId(ex.id);
-                                }}
-                                className="rounded-md p-1 text-slate-300 group-hover:text-slate-500"
-                                title="Abrir detalhes"
-                              >
-                                <ChevronRight className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </>
+          <TabelaExamesAso
+            carregando={carregando}
+            examesFiltrados={examesFiltrados}
+            exameSelecionadoId={exameSelecionadoId}
+            statusExameMenuId={statusExameMenuId}
+            setStatusExameMenuId={setStatusExameMenuId}
+            filtroStatusExame={filtroStatusExame}
+            setFiltroStatusExame={setFiltroStatusExame}
+            filtroCliente={filtroCliente}
+            setFiltroCliente={setFiltroCliente}
+            clientesDisponiveis={empresasDisponiveis}
+            busca={busca}
+            setBusca={setBusca}
+            onLimpar={() => {
+              setBusca('');
+              setFiltroStatusExame('abertos');
+              setFiltroCliente('todos');
+            }}
+            onNovoExame={() => setModalNovoExame(true)}
+            onSelecionarExame={(id) => {
+              setSelecionadoId(null);
+              setExameSelecionadoId(id);
+            }}
+            onSalvarExame={salvarExameEditado}
+            onWhatsAppExame={copiarWhatsAppExame}
+            onEmailExame={abrirModalEmailExame}
+          />
         ) : (
         <>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft px-5">
@@ -2876,15 +2640,19 @@ export default function Contratacoes() {
                 ))}
               </select>
             )}
-            {temAdmissao && (
+            {periodosDisponiveis.length > 0 && (
               <select
-                value={filtroFluxo}
-                onChange={(e) => setFiltroFluxo(e.target.value)}
+                value={filtroPeriodo}
+                onChange={(e) => setFiltroPeriodo(e.target.value)}
                 className="h-8 rounded-lg border border-line bg-white px-2 text-xs text-slate-600"
+                aria-label="Filtrar por mês ou período"
               >
-                <option value="todos">Todos</option>
-                <option value="homologacao">Homologações</option>
-                <option value="admissao">Admissões</option>
+                <option value="todos">Todos os períodos</option>
+                <option value="mes_atual">Mês atual</option>
+                <option value="30d">Últimos 30 dias</option>
+                {periodosDisponiveis.map((ym) => (
+                  <option key={ym} value={ym}>{rotuloMesCompetencia(ym)}</option>
+                ))}
               </select>
             )}
             <div className="relative w-52 sm:w-64">
@@ -2955,12 +2723,86 @@ export default function Contratacoes() {
           </div>
         ) : (
           <div className="overflow-x-auto">
+            {selecionadosLote.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-brand-200 bg-brand-50/70 px-5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-ink tabular-nums">
+                    {selecionadosLote.length} selecionado(s)
+                  </span>
+                  <div className="inline-flex items-center gap-1">
+                    <InputDataBr
+                      value={dataLote}
+                      onChange={setDataLote}
+                      placeholder="DD/MM/AAAA"
+                      className="h-7 w-28 rounded-md border border-line bg-white px-2 text-xs text-ink"
+                    />
+                    <Button size="sm" variant="secondary" disabled={!dataLote || aplicandoLote} onClick={aplicarDataEmLote}>
+                      Data
+                    </Button>
+                  </div>
+                  <div className="inline-flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={localLote}
+                      onChange={(e) => setLocalLote(e.target.value)}
+                      placeholder="Local (ex.: TEAMS)"
+                      className="h-7 w-32 rounded-md border border-line bg-white px-2 text-xs text-ink"
+                    />
+                    <Button size="sm" variant="secondary" disabled={!localLote.trim() || aplicandoLote} onClick={() => aplicarLocalEmLote()}>
+                      Local
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={aplicandoLote}
+                      onClick={() => aplicarLocalEmLote('TEAMS')}
+                      className="rounded-md bg-white px-2 py-1 text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200 hover:bg-indigo-50"
+                    >
+                      TEAMS
+                    </button>
+                    <button
+                      type="button"
+                      disabled={aplicandoLote}
+                      onClick={() => aplicarLocalEmLote('TARHGET')}
+                      className="rounded-md bg-white px-2 py-1 text-[11px] font-medium text-slate-700 ring-1 ring-inset ring-line hover:bg-slate-50"
+                    >
+                      TARHGET
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button size="sm" variant="secondary" disabled={aplicandoLote} onClick={() => concluirOuRemotoEmLote('remoto')}>
+                    <Laptop className="h-3.5 w-3.5 text-indigo-600" />
+                    Marcar Remota
+                  </Button>
+                  <Button size="sm" disabled={aplicandoLote} onClick={() => concluirOuRemotoEmLote('homologado')}>
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Concluir em lote
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => setSelecionadosLote([])}
+                    className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-white hover:text-ink"
+                  >
+                    Limpar
+                  </button>
+                </div>
+              </div>
+            )}
             <table className="w-full text-left text-sm">
               <thead className="border-b border-line-soft text-[11px] font-medium uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="px-5 py-2.5">Colaborador</th>
-                  <th className="px-5 py-2.5">Homologação</th>
-                  <th className="px-5 py-2.5">Situação</th>
+                  <th className="w-10 pl-5 pr-2 py-2.5">
+                    <input
+                      type="checkbox"
+                      aria-label="Selecionar todos visíveis"
+                      checked={filtrados.length > 0 && filtrados.every((x) => selecionadosLote.includes(x.id))}
+                      onChange={() => alternarTodosLote(filtrados.map((x) => x.id))}
+                      className="rounded border-line"
+                    />
+                  </th>
+                  <th className="px-4 py-2.5">Colaborador</th>
+                  <th className="px-4 py-2.5">Homologação</th>
+                  <th className="px-4 py-2.5">Situação</th>
                   <th className="px-5 py-2.5 text-right"></th>
                 </tr>
               </thead>
@@ -2969,6 +2811,7 @@ export default function Contratacoes() {
                   const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao, item);
                   const prazoClt = calcularPrazoClt10Dias(item);
                   const statusCob = avaliarStatusCobranca(item, cobrancas);
+                  const exameVinc = encontrarExameVinculado(item, exames);
                   const feita = item.status === 'homologado';
                   const remoto = item.status === 'remoto';
                   const cancelado = item.status === 'cancelado';
@@ -2976,6 +2819,7 @@ export default function Contratacoes() {
                   const temRessalva = Boolean(String(item.ressalva_pos_homologacao || '').trim());
                   const tipoCurto = String(item.tipo_contratacao || '').replace(/^Homologação \((.*)\)$/, '$1');
                   const menuAberto = statusMenuId === item.id;
+                  const marcadoLote = selecionadosLote.includes(item.id);
                   const statusDot = feita
                     ? 'bg-emerald-500'
                     : remoto
@@ -2990,19 +2834,49 @@ export default function Contratacoes() {
                       : cancelado
                         ? 'Cancelado'
                         : 'Pendente';
+                  const asoBadge = exameVinc
+                    ? exameVinc.status === 'realizado' || exameVinc.status === 'dispensado'
+                      ? { label: exameVinc.status === 'dispensado' ? 'ASO NR-7' : 'ASO OK', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-200' }
+                      : exameVinc.status === 'agendado'
+                        ? { label: 'ASO Agendado', cls: 'bg-sky-50 text-sky-700 ring-sky-200' }
+                        : { label: 'ASO Pendente', cls: 'bg-amber-50 text-amber-800 ring-amber-200' }
+                    : null;
 
                   return (
                     <tr
                       key={item.id}
                       onClick={() => abrirGaveta(item.id, 'checklist')}
                       className={`group cursor-pointer transition-colors ${
-                        selecionadoId === item.id ? 'bg-slate-50' : 'hover:bg-slate-50/70'
+                        marcadoLote ? 'bg-brand-50/40' : selecionadoId === item.id ? 'bg-slate-50' : 'hover:bg-slate-50/70'
                       }`}
                     >
+                      <td className="w-10 pl-5 pr-2 py-3.5 align-middle" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Selecionar ${item.candidato_nome}`}
+                          checked={marcadoLote}
+                          onChange={() => toggleSelecaoLote(item.id)}
+                          className="rounded border-line"
+                        />
+                      </td>
                       {/* Colaborador */}
-                      <td className="px-5 py-3.5 align-middle">
+                      <td className="px-4 py-3.5 align-middle">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium text-ink">{item.candidato_nome}</span>
+                          {asoBadge && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelecionadoId(null);
+                                setExameSelecionadoId(exameVinc.id);
+                              }}
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset hover:opacity-80 ${asoBadge.cls}`}
+                              title="Abrir exame ASO vinculado"
+                            >
+                              {asoBadge.label}
+                            </button>
+                          )}
                           {temRessalva && (
                             <span
                               className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200"
@@ -3023,7 +2897,7 @@ export default function Contratacoes() {
                       </td>
 
                       {/* Data como texto limpo */}
-                      <td className="px-5 py-3.5 align-middle">
+                      <td className="px-4 py-3.5 align-middle">
                         <div className={`text-xs tabular-nums ${item.data_homologacao ? 'text-slate-700' : 'text-slate-400'}`}>
                           {item.data_homologacao ? formatarDataBr(item.data_homologacao) : 'A agendar'}
                         </div>
@@ -3037,7 +2911,7 @@ export default function Contratacoes() {
                       </td>
 
                       {/* 1 pílula minimalista de status + contagem */}
-                      <td className="px-5 py-3.5 align-middle">
+                      <td className="px-4 py-3.5 align-middle">
                         <div className="flex items-center gap-2.5">
                           <div className="relative" onClick={(e) => e.stopPropagation()}>
                             <button
@@ -3051,18 +2925,22 @@ export default function Contratacoes() {
                               {statusTexto}
                             </button>
                             {menuAberto && (
-                              <div className="absolute left-0 top-full z-30 mt-1 w-36 overflow-hidden rounded-lg border border-line bg-white p-1 shadow-lg">
+                              <div className="absolute left-0 top-full z-30 mt-1 w-40 overflow-hidden rounded-lg border border-line bg-white p-1 shadow-lg">
                                 {[
                                   { val: conf.conforme ? 'apto' : 'pendente', label: 'Pendente', dot: 'bg-amber-500' },
-                                  { val: 'homologado', label: 'Feita', dot: 'bg-emerald-500' },
-                                  { val: 'remoto', label: 'Remota', dot: 'bg-indigo-500' },
+                                  { val: 'homologado', label: 'Feita (cascata)', dot: 'bg-emerald-500' },
+                                  { val: 'remoto', label: 'Remota (cascata)', dot: 'bg-indigo-500' },
                                 ].map((opt) => (
                                   <button
                                     key={opt.label}
                                     type="button"
                                     onClick={() => {
                                       setStatusMenuId(null);
-                                      atualizarItem(item, { status: opt.val });
+                                      if (opt.val === 'homologado' || opt.val === 'remoto') {
+                                        abrirEncerramentoCascata(item, opt.val);
+                                      } else {
+                                        atualizarItem(item, { status: opt.val });
+                                      }
                                     }}
                                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
                                   >
@@ -3084,10 +2962,30 @@ export default function Contratacoes() {
                         </div>
                       </td>
 
-                      {/* Ação discreta: Cobrar em pendentes + seta para abrir gaveta */}
+                      {/* Ação discreta: Monitorar + WhatsApp + Cobrar + seta para abrir gaveta */}
                       <td className="px-5 py-3.5 text-right align-middle" onClick={(e) => e.stopPropagation()}>
                         {pendenteStatus ? (
                           <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => alternarMonitoramentoItem(item)}
+                              className={`rounded-md p-1.5 transition-colors ${
+                                item.monitorando === false
+                                  ? 'text-slate-300 hover:bg-slate-100 hover:text-slate-600'
+                                  : 'text-emerald-600 hover:bg-emerald-50'
+                              }`}
+                              title={item.monitorando === false ? 'Monitoramento OFF — clique para reativar' : 'Monitoramento ON — clique para pausar'}
+                            >
+                              {item.monitorando === false ? <BellOff className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copiarCobranca(item)}
+                              className="rounded-md p-1.5 text-slate-400 hover:bg-emerald-50 hover:text-emerald-700"
+                              title="Abrir WhatsApp (ou copiar resumo)"
+                            >
+                              <MessageCircle className="h-3.5 w-3.5" />
+                            </button>
                             <Button size="sm" onClick={() => abrirModalEmail(item)}>
                               Cobrar
                             </Button>
@@ -3104,6 +3002,18 @@ export default function Contratacoes() {
                           <div className="inline-flex items-center justify-end gap-1">
                             <button
                               type="button"
+                              onClick={() => alternarMonitoramentoItem(item)}
+                              className={`rounded-md p-1.5 transition-opacity ${
+                                item.monitorando === false
+                                  ? 'text-slate-300 opacity-0 group-hover:opacity-100 hover:bg-slate-100'
+                                  : 'text-emerald-600 hover:bg-emerald-50'
+                              }`}
+                              title={item.monitorando === false ? 'Monitoramento OFF' : 'Monitoramento ON — clique para desligar'}
+                            >
+                              {item.monitorando === false ? <BellOff className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => abrirModalEmail(item)}
                               className="rounded-md p-1.5 text-slate-400 opacity-0 transition-opacity hover:bg-slate-100 hover:text-ink group-hover:opacity-100"
                               title="Enviar e-mail"
@@ -3114,9 +3024,9 @@ export default function Contratacoes() {
                               type="button"
                               onClick={() => copiarCobranca(item)}
                               className="rounded-md p-1.5 text-slate-400 opacity-0 transition-opacity hover:bg-slate-100 hover:text-ink group-hover:opacity-100"
-                              title="Copiar resumo WhatsApp"
+                              title="Abrir WhatsApp (ou copiar resumo)"
                             >
-                              <Copy className="h-3.5 w-3.5" />
+                              <MessageCircle className="h-3.5 w-3.5" />
                             </button>
                             <button
                               type="button"
@@ -3480,45 +3390,15 @@ export default function Contratacoes() {
       })()}
 
       {/* Gaveta Lateral Exame ASO */}
-      {exameSelecionado && (
-        <div className="fixed inset-0 z-50 flex justify-end">
-          <div
-            className="fixed inset-0 bg-slate-950/25 backdrop-blur-[1px]"
-            onClick={() => setExameSelecionadoId(null)}
-          />
-          <aside className="relative z-10 flex h-full w-full max-w-xl flex-col bg-white shadow-2xl">
-            <div className="flex items-start justify-between gap-4 border-b border-line-soft px-6 py-5">
-              <div className="min-w-0">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-700">
-                  <Stethoscope className="h-3.5 w-3.5" />
-                  Exame ASO · {exameSelecionado.tipo_exame}
-                </span>
-                <h2 className="mt-0.5 truncate text-lg font-semibold text-ink">
-                  {exameSelecionado.colaborador_nome}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setExameSelecionadoId(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
-                title="Fechar (Esc)"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto px-6 py-5">
-              <PainelExameAso
-                key={exameSelecionado.id}
-                exame={exameSelecionado}
-                onSalvar={salvarExameEditado}
-                onExcluir={excluirExame}
-                onWhatsApp={copiarWhatsAppExame}
-                onEmail={abrirModalEmailExame}
-              />
-            </div>
-          </aside>
-        </div>
-      )}
+      <GavetaExameAso
+        exame={exameSelecionado}
+        InputDataBr={InputDataBr}
+        onClose={() => setExameSelecionadoId(null)}
+        onSalvar={salvarExameEditado}
+        onExcluir={excluirExame}
+        onWhatsApp={copiarWhatsAppExame}
+        onEmail={abrirModalEmailExame}
+      />
 
       {/* Modal Novo Exame ASO */}
       {modalNovoExame && (
@@ -3928,184 +3808,23 @@ export default function Contratacoes() {
       )}
 
       {/* Modal Cobrança em Lote por Setor */}
-      {modalSetores && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-line bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
-              <div className="flex items-center gap-2">
-                <Users className="h-5 w-5 text-brand-600" />
-                <h3 className="text-base font-semibold text-ink">Cobrança em Lote por Setor</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalSetores(false)}
-                className="text-slate-400 hover:text-ink"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="space-y-4 p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={incluirRemotosLote}
-                    onChange={(e) => {
-                      setIncluirRemotosLote(e.target.checked);
-                      setRascunhosSetor({});
-                    }}
-                    className="rounded border-line"
-                  />
-                  Incluir homologações marcadas como <strong>Remota</strong> na cobrança
-                </label>
-                {(() => {
-                  const elegiveis = cobrancasPorSetor.filter((s) => {
-                    const ed = rascunhosSetor[s.id];
-                    const paraSetor = (ed?.para ?? s.email ?? '').trim();
-                    const temRecente = s.itens.some((it) => avaliarStatusCobranca(it, cobrancas).recente24h);
-                    return Boolean(paraSetor) && !temRecente;
-                  });
-                  if (elegiveis.length < 2) return null;
-                  return (
-                    <Button
-                      size="sm"
-                      disabled={enviandoTodosSetores || enviandoSetor}
-                      onClick={() => enviarTodosSetoresElegiveis(elegiveis)}
-                    >
-                      {enviandoTodosSetores ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                      {enviandoTodosSetores ? 'Enviando...' : `Enviar todos elegíveis (${elegiveis.length})`}
-                    </Button>
-                  );
-                })()}
-              </div>
-
-              {!setorSelecionado ? (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
-                  Nenhuma pendência de setor em aberto no momento!
-                </div>
-              ) : (
-                <>
-                  <div className="flex flex-wrap gap-2">
-                    {cobrancasPorSetor.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => setSetorAtivoId(s.id)}
-                        className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                          setorSelecionado.id === s.id
-                            ? 'border-brand-600 bg-brand-600 text-white'
-                            : 'border-line bg-white text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        {s.nome} ({s.totalItens})
-                      </button>
-                    ))}
-                  </div>
-
-                  {(() => {
-                    const edit = rascunhosSetor[setorSelecionado.id] || {
-                      para: setorSelecionado.email,
-                      cc: configHomolog.cc_padrao || CC_PADRAO_HOMOLOGACAO,
-                      assunto: setorSelecionado.assunto,
-                      corpo: setorSelecionado.corpo,
-                    };
-                    const recentesSetor = setorSelecionado.itens.filter(
-                      (it) => avaliarStatusCobranca(it, cobrancas).recente24h,
-                    );
-                    const atualizarCampo = (campo, valor) =>
-                      setRascunhosSetor((prev) => ({
-                        ...prev,
-                        [setorSelecionado.id]: { ...edit, [campo]: valor },
-                      }));
-                    return (
-                      <div className="space-y-3">
-                        {recentesSetor.length > 0 && (
-                          <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                            <span>
-                              Atenção: <strong>{recentesSetor.length}</strong> colaborador(es) deste lote já receberam cobrança nas últimas 24h. Confirme antes de reenviar.
-                            </span>
-                          </div>
-                        )}
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-600">Para (e-mail do setor)</label>
-                            <input
-                              type="text"
-                              value={edit.para}
-                              onChange={(e) => atualizarCampo('para', e.target.value)}
-                              placeholder="setor@empresa.com.br"
-                              className="h-9 w-full rounded-lg border border-line px-3 text-sm"
-                            />
-                          </div>
-                          <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-600">CC (opcional)</label>
-                            <input
-                              type="text"
-                              value={edit.cc || ''}
-                              onChange={(e) => atualizarCampo('cc', e.target.value)}
-                              placeholder="copia@tarhgetfortaleza.com.br"
-                              className="h-9 w-full rounded-lg border border-line px-3 text-sm"
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-xs font-medium text-slate-600">Assunto</label>
-                          <input
-                            type="text"
-                            value={edit.assunto}
-                            onChange={(e) => atualizarCampo('assunto', e.target.value)}
-                            className="h-9 w-full rounded-lg border border-line px-3 text-sm"
-                          />
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-xs font-medium text-slate-600">Corpo do E-mail</label>
-                          <textarea
-                            rows={11}
-                            value={edit.corpo}
-                            onChange={(e) => atualizarCampo('corpo', e.target.value)}
-                            className="w-full rounded-lg border border-line p-3 text-sm focus:border-brand focus:outline-none"
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-3">
-                          <Button variant="secondary" onClick={() => setModalSetores(false)}>Fechar</Button>
-                          <Button
-                            variant="secondary"
-                            onClick={() => {
-                              const texto = `Assunto: ${edit.assunto}\n\n${edit.corpo}`;
-                              navigator.clipboard.writeText(texto).then(
-                                () => toast.success(`E-mail de ${setorSelecionado.nome} copiado!`),
-                                () => toast.error('Não consegui copiar.'),
-                              );
-                            }}
-                          >
-                            <Copy className="h-4 w-4" />
-                            Copiar
-                          </Button>
-                          <a
-                            href={`mailto:${encodeURIComponent(edit.para || '')}?${edit.cc ? `cc=${encodeURIComponent(edit.cc)}&` : ''}subject=${encodeURIComponent(edit.assunto)}&body=${encodeURIComponent(edit.corpo)}`}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                          >
-                            <ExternalLink className="h-4 w-4" />
-                            Abrir no E-mail
-                          </a>
-                          <Button
-                            disabled={enviandoSetor}
-                            onClick={() => enviarEmailSetorDireto(setorSelecionado, edit)}
-                          >
-                            {enviandoSetor ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                            {enviandoSetor ? 'Enviando...' : 'Enviar Agora'}
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <ModalCobrancaSetores
+        aberto={modalSetores}
+        onClose={() => setModalSetores(false)}
+        incluirRemotosLote={incluirRemotosLote}
+        setIncluirRemotosLote={setIncluirRemotosLote}
+        cobrancasPorSetor={cobrancasPorSetor}
+        setorSelecionado={setorSelecionado}
+        setSetorAtivoId={setSetorAtivoId}
+        rascunhosSetor={rascunhosSetor}
+        setRascunhosSetor={setRascunhosSetor}
+        configHomolog={configHomolog}
+        cobrancas={cobrancas}
+        enviandoSetor={enviandoSetor}
+        enviandoTodosSetores={enviandoTodosSetores}
+        onEnviarSetor={enviarEmailSetorDireto}
+        onEnviarTodos={enviarTodosSetoresElegiveis}
+      />
 
       {/* Modal Devolução de Ativos ao Estoque */}
       {modalEstoque && (
@@ -4222,200 +3941,20 @@ export default function Contratacoes() {
       )}
 
       {/* Modal Resumo & Infográfico p/ Diretoria */}
-      {modalDiretoria && (() => {
-        const d = modalDiretoria.dados;
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]">
-            <div className="max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-line bg-[#f8f9fb] shadow-2xl">
-              <div className="sticky top-0 z-10 flex items-center justify-between border-b border-line-soft bg-white/95 px-6 py-3.5 backdrop-blur">
-                <div className="flex items-center gap-2.5">
-                  <BarChart3 className="h-4 w-4 text-[#6b1822]" />
-                  <span className="text-sm font-semibold text-ink">
-                    Prévia do Infográfico Executivo
-                  </span>
-                  <span className="hidden rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200 sm:inline-flex">
-                    Padrão Diretoria
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setModalDiretoria(null)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              <div className="space-y-5 p-6">
-                <InfograficoDiretoriaPreview dados={d} />
-
-                {/* Envio por e-mail SMTP */}
-                <div className="space-y-3 rounded-xl border border-line-soft bg-slate-50/70 p-4">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-600">Para (Diretoria)</label>
-                      <input
-                        type="text"
-                        value={modalDiretoria.para}
-                        onChange={(e) => setModalDiretoria((p) => ({ ...p, para: e.target.value }))}
-                        className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-600">CC</label>
-                      <input
-                        type="text"
-                        value={modalDiretoria.cc}
-                        onChange={(e) => setModalDiretoria((p) => ({ ...p, cc: e.target.value }))}
-                        className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-600">Assunto</label>
-                    <input
-                      type="text"
-                      value={modalDiretoria.assunto}
-                      onChange={(e) => setModalDiretoria((p) => ({ ...p, assunto: e.target.value }))}
-                      className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-600">Mensagem executiva</label>
-                    <textarea
-                      rows={6}
-                      value={modalDiretoria.corpo}
-                      onChange={(e) => setModalDiretoria((p) => ({ ...p, corpo: e.target.value }))}
-                      className="w-full rounded-lg border border-line bg-white p-3 text-xs"
-                    />
-                  </div>
-                </div>
-
-                {/* Ações 1 clique */}
-                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-4">
-                  <Button
-                    variant="secondary"
-                    onClick={async () => {
-                      await baixarInfograficoPdf(d);
-                      toast.success('Infográfico PDF baixado!');
-                    }}
-                  >
-                    <FileDown className="h-4 w-4" />
-                    Baixar PDF
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={async () => {
-                      await baixarInfograficoPng(d);
-                      toast.success('Infográfico PNG (WhatsApp) baixado!');
-                    }}
-                  >
-                    <ImageDown className="h-4 w-4" />
-                    Baixar PNG
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => {
-                      navigator.clipboard.writeText(modalDiretoria.resumoWhatsApp).then(
-                        () => toast.success('Resumo executivo copiado para WhatsApp!'),
-                        () => toast.error('Não consegui copiar.'),
-                      );
-                    }}
-                  >
-                    <Copy className="h-4 w-4" />
-                    Copiar WhatsApp
-                  </Button>
-                  <Button disabled={enviandoDiretoria} onClick={enviarResumoDiretoriaEmail}>
-                    {enviandoDiretoria ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                    {enviandoDiretoria ? 'Gerando PDF e enviando...' : 'Enviar E-mail c/ PDF'}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      <ModalDiretoria
+        modalDiretoria={modalDiretoria}
+        setModalDiretoria={setModalDiretoria}
+        enviandoDiretoria={enviandoDiretoria}
+        onEnviarEmail={enviarResumoDiretoriaEmail}
+      />
 
       {/* Modal Encerramento em Cascata (1 clique) */}
-      {modalEncerramento && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-line bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
-              <h3 className="text-base font-semibold text-ink">
-                Concluir em 1 clique — {modalEncerramento.item.candidato_nome}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setModalEncerramento(null)}
-                className="text-slate-400 hover:text-ink"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="space-y-3 p-5 text-xs text-slate-700">
-              <div className="flex gap-2">
-                {['homologado', 'remoto'].map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setModalEncerramento((p) => ({ ...p, statusAlvo: st }))}
-                    className={`flex-1 rounded-lg border px-3 py-2 font-medium ${
-                      modalEncerramento.statusAlvo === st
-                        ? 'border-ink bg-ink text-white'
-                        : 'border-line bg-white text-slate-600'
-                    }`}
-                  >
-                    {st === 'homologado' ? 'Concluída (Feita)' : 'Homologação Remota'}
-                  </button>
-                ))}
-              </div>
-              {modalEncerramento.funcCad && (
-                <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
-                  <input
-                    type="checkbox"
-                    checked={modalEncerramento.desligarFunc}
-                    onChange={(e) => setModalEncerramento((p) => ({ ...p, desligarFunc: e.target.checked }))}
-                  />
-                  Marcar como <strong>Desligado</strong> em Funcionários
-                </label>
-              )}
-              <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
-                <input
-                  type="checkbox"
-                  checked={modalEncerramento.desligarMonitor}
-                  onChange={(e) => setModalEncerramento((p) => ({ ...p, desligarMonitor: e.target.checked }))}
-                />
-                Desligar monitoramento desta conversa nas próximas leituras
-              </label>
-              {String(modalEncerramento.item.ativos_info || '').trim() && (
-                <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
-                  <input
-                    type="checkbox"
-                    checked={modalEncerramento.abrirEstoque}
-                    onChange={(e) => setModalEncerramento((p) => ({ ...p, abrirEstoque: e.target.checked }))}
-                  />
-                  Abrir devolução de ativos ao Estoque
-                </label>
-              )}
-              <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
-                <input
-                  type="checkbox"
-                  checked={modalEncerramento.abrirEmailKit}
-                  onChange={(e) => setModalEncerramento((p) => ({ ...p, abrirEmailKit: e.target.checked }))}
-                />
-                Abrir E-mail de Entrega de Kit pronto para envio
-              </label>
-            </div>
-            <div className="flex justify-end gap-2 border-t border-line-soft px-5 py-4">
-              <Button variant="secondary" onClick={() => setModalEncerramento(null)}>Cancelar</Button>
-              <Button disabled={executandoEncerramento} onClick={confirmarEncerramentoCascata}>
-                {executandoEncerramento ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                {executandoEncerramento ? 'Executando...' : 'Confirmar tudo'}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ModalEncerramentoCascata
+        modalEncerramento={modalEncerramento}
+        setModalEncerramento={setModalEncerramento}
+        executandoEncerramento={executandoEncerramento}
+        onConfirmar={confirmarEncerramentoCascata}
+      />
 
       {/* Modal Guia Legal de Homologação (CLT / eSocial / Lei 6.019) */}
       {modalGuiaLegal && (

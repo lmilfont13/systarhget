@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   FileText, Users, Building2, Search, BarChart3, CalendarDays,
-  FileSignature, ArrowUpRight, AlertTriangle, ClipboardCheck, Clock,
+  FileSignature, ArrowUpRight, AlertTriangle, ClipboardCheck, Clock, Wallet,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { listarFuncionarios, listarEmpresas } from '../lib/dados';
@@ -12,7 +12,8 @@ import {
   listarContratacoesBanco,
   listarExamesBanco,
 } from '../lib/homologacao';
-import { formatarDataBr } from '../lib/mandabem';
+import { calcularResumoDespesas, listarDespesasBanco } from '../lib/despesas';
+import { formatarDataBr, formatarMoeda } from '../lib/mandabem';
 import { teclaMod, abrirBuscaRapida } from '../lib/atalhos';
 import { cn } from '../lib/cn';
 import { useContagem } from '../lib/useContagem';
@@ -75,6 +76,7 @@ function Bar({ label, value, total, muted, ordem = 0 }) {
 const ATALHOS = [
   { to: '/documentos', icon: FileText, label: 'Gerar documentos', desc: 'Cartas e notas em PDF, uma a uma ou em lote' },
   { to: '/contratacoes', icon: ClipboardCheck, label: 'Contratações / Homologações', desc: 'E-mails IMAP, prazos CLT 10d e cobranças' },
+  { to: '/despesas', icon: Wallet, label: 'Controle de Despesas', desc: 'Lançados, programados, recebidos e cobrança de atrasos' },
   { to: '/funcionarios', icon: Users, label: 'Funcionários', desc: 'Cadastro e vínculo com empresas' },
   { to: '/templates', icon: FileSignature, label: 'Templates', desc: 'Modelos de PDF e posição dos campos' },
   { to: '/empresas', icon: Building2, label: 'Empresas', desc: 'Agências, clientes e carimbos' },
@@ -91,6 +93,7 @@ export default function Dashboard() {
   const [cartasRecentes, setCartasRecentes] = useState([]);
   const [homologacoes, setHomologacoes] = useState([]);
   const [exames, setExames] = useState([]);
+  const [despesas, setDespesas] = useState([]);
   const [dashSearch, setDashSearch] = useState('');
   const deferredSearch = useDeferredValue(dashSearch);
 
@@ -100,7 +103,7 @@ export default function Dashboard() {
       try {
         const inicio = new Date();
         inicio.setDate(inicio.getDate() - DIAS_GRAFICO);
-        const [fData, pData, eData, cData, rData, hData, exData] = await Promise.all([
+        const [fData, pData, eData, cData, rData, hData, exData, despData] = await Promise.all([
           // Mesmo cache das outras telas: voltar ao Painel é imediato
           listarFuncionarios().then((data) => ({ data })),
           supabase.from('pdf_templates').select('id', { count: 'exact', head: true }),
@@ -109,6 +112,7 @@ export default function Dashboard() {
           supabase.from('cartas_geradas').select('criado_em').gte('criado_em', inicio.toISOString()),
           listarContratacoesBanco().catch(() => []),
           listarExamesBanco().catch(() => []),
+          listarDespesasBanco().catch(() => []),
         ]);
         if (cancelled) return;
         const firstError = [fData, pData, eData, cData, rData].find((r) => r.error)?.error;
@@ -120,6 +124,7 @@ export default function Dashboard() {
         setCartasRecentes(rData.data || []);
         setHomologacoes(hData || []);
         setExames(exData || []);
+        setDespesas(despData || []);
       } catch (error) {
         console.error('Erro ao carregar dashboard:', error);
         if (!cancelled) setLoadError('Não foi possível carregar os dados. Verifique a conexão e recarregue a página.');
@@ -192,6 +197,8 @@ export default function Dashboard() {
     return { proximas, pendentes: pendentes.length, ressalvas: ressalvas.length, alertasClt, examesAbertos };
   }, [homologacoes, exames]);
 
+  const resumoDespesas = calcularResumoDespesas(despesas.filter((d) => d.direcao !== 'a_pagar'));
+
   return (
     <div>
       <PageHeader
@@ -240,14 +247,14 @@ export default function Dashboard() {
             <div className="flex items-center gap-2">
               {resumoHomolog.examesAbertos > 0 && (
                 <Link
-                  to="/contratacoes"
+                  to="/contratacoes?fila=exames&examesStatus=abertos"
                   className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800 ring-1 ring-inset ring-sky-200 hover:bg-sky-100"
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
                   {resumoHomolog.examesAbertos} ASO em aberto
                 </Link>
               )}
-              <Button as={Link} to="/contratacoes" size="sm" variant="secondary">
+              <Button as={Link} to="/contratacoes?aba=atencao" size="sm" variant="secondary">
                 Abrir módulo
                 <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
@@ -256,19 +263,19 @@ export default function Dashboard() {
           bodyClassName="p-5"
         >
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Link to="/contratacoes" className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 hover:border-indigo-300">
+            <Link to="/contratacoes?aba=atencao&proximas=1" className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 hover:border-indigo-300">
               <p className="text-xs font-medium text-indigo-800">Próximas (7d)</p>
               <p className="mt-1 text-2xl font-semibold text-indigo-950 tabular-nums">{resumoHomolog.proximas.length}</p>
             </Link>
-            <Link to="/contratacoes" className="rounded-lg border border-rose-200 bg-rose-50/70 p-3 hover:border-rose-300">
+            <Link to="/contratacoes?aba=atencao&urgente=1" className="rounded-lg border border-rose-200 bg-rose-50/70 p-3 hover:border-rose-300">
               <p className="text-xs font-medium text-rose-800">CLT 10d urgente/vencido</p>
               <p className="mt-1 text-2xl font-semibold text-rose-900 tabular-nums">{resumoHomolog.alertasClt.length}</p>
             </Link>
-            <Link to="/contratacoes" className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 hover:border-amber-300">
+            <Link to="/contratacoes?aba=atencao" className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 hover:border-amber-300">
               <p className="text-xs font-medium text-amber-800">Pendências abertas</p>
               <p className="mt-1 text-2xl font-semibold text-amber-900 tabular-nums">{resumoHomolog.pendentes}</p>
             </Link>
-            <Link to="/contratacoes" className="rounded-lg border border-slate-200 bg-slate-50 p-3 hover:border-slate-300">
+            <Link to="/contratacoes?aba=atencao" className="rounded-lg border border-slate-200 bg-slate-50 p-3 hover:border-slate-300">
               <p className="text-xs font-medium text-slate-700">Ressalvas abertas</p>
               <p className="mt-1 text-2xl font-semibold text-ink tabular-nums">{resumoHomolog.ressalvas}</p>
             </Link>
@@ -279,7 +286,7 @@ export default function Dashboard() {
               {resumoHomolog.alertasClt.slice(0, 4).map(({ item, prazo }) => (
                 <Link
                   key={`clt-${item.id}`}
-                  to="/contratacoes"
+                  to={`/contratacoes?abrir=${encodeURIComponent(item.id)}`}
                   className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs hover:bg-slate-50"
                 >
                   <span className="inline-flex items-center gap-2 font-medium text-ink">
@@ -297,7 +304,7 @@ export default function Dashboard() {
               {resumoHomolog.proximas.slice(0, 4).map((h) => (
                 <Link
                   key={`prox-${h.id}`}
-                  to="/contratacoes"
+                  to={`/contratacoes?abrir=${encodeURIComponent(h.id)}`}
                   className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs hover:bg-slate-50"
                 >
                   <span className="inline-flex items-center gap-2 font-medium text-ink">
@@ -312,6 +319,63 @@ export default function Dashboard() {
               ))}
             </div>
           )}
+        </Panel>
+      )}
+
+      {/* Controle de Despesas */}
+      {!isLoading && (
+        <Panel
+          title="Controle de Despesas (A receber)"
+          icon={Wallet}
+          className="mt-6"
+          actions={
+            <Button as={Link} to="/despesas" size="sm" variant="secondary">
+              Abrir Despesas
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          }
+          bodyClassName="p-5"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <Link
+              to="/despesas?filtro=vencidas"
+              className="rounded-lg border border-rose-200 bg-rose-50/70 p-3.5 hover:border-rose-300"
+            >
+              <p className="text-xs font-medium text-rose-800">Em atraso</p>
+              <p className="mt-1 text-2xl font-semibold text-rose-900 tabular-nums">
+                {formatarMoeda(resumoDespesas.vencido)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-rose-700 tabular-nums">
+                {resumoDespesas.qtdVencido} item(ns)
+              </p>
+            </Link>
+            <Link
+              to="/despesas?filtro=vence_7d"
+              className="rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 hover:border-amber-300"
+            >
+              <p className="text-xs font-medium text-amber-800">A vencer (7d)</p>
+              <p className="mt-1 text-2xl font-semibold text-amber-900 tabular-nums">
+                {formatarMoeda(resumoDespesas.vence7d)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-amber-700 tabular-nums">
+                {resumoDespesas.qtdVence7d} item(ns)
+              </p>
+            </Link>
+            <Link
+              to="/despesas?filtro=recebido"
+              className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3.5 hover:border-emerald-300"
+            >
+              <p className="text-xs font-medium text-emerald-800">
+                Recebido ({resumoDespesas.taxaRecebimentoPct}%)
+              </p>
+              <p className="mt-1 text-2xl font-semibold text-emerald-950 tabular-nums">
+                {formatarMoeda(resumoDespesas.recebido)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-emerald-700 tabular-nums">
+                {resumoDespesas.qtdRecebido} item(ns)
+              </p>
+            </Link>
+          </div>
         </Panel>
       )}
 

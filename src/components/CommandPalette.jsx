@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, CornerDownLeft, FilePlus2, UserPlus, ExternalLink, FileSignature } from 'lucide-react';
+import {
+  Search, CornerDownLeft, FilePlus2, UserPlus, ExternalLink, FileSignature,
+  ClipboardCheck, Stethoscope, Wallet,
+} from 'lucide-react';
 import { listarFuncionarios } from '../lib/dados';
+import { listarContratacoesBanco, listarExamesBanco } from '../lib/homologacao';
+import { listarDespesasBanco } from '../lib/despesas';
 import { NAV_ITEMS } from '../lib/navigation';
 import { cn } from '../lib/cn';
 
@@ -9,8 +14,9 @@ const normalize = (s) =>
   String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 
 const ACTIONS = [
-  { id: 'a-doc',   name: 'Gerar documento',      hint: 'Ações', icon: FilePlus2,    href: '/documentos',   keywords: 'carta nova emitir pdf' },
-  { id: 'a-func',  name: 'Cadastrar funcionário', hint: 'Ações', icon: UserPlus,     href: '/funcionarios', keywords: 'novo promotor pessoa' },
+  { id: 'a-doc',    name: 'Gerar documento',       hint: 'Ações', icon: FilePlus2,    href: '/documentos',    keywords: 'carta nova emitir pdf' },
+  { id: 'a-desp',   name: 'Nova despesa',          hint: 'Ações', icon: Wallet,       href: '/despesas?novo=1', keywords: 'lancar despesa reembolso cobrar financeiro' },
+  { id: 'a-func',   name: 'Cadastrar funcionário', hint: 'Ações', icon: UserPlus,     href: '/funcionarios',  keywords: 'novo promotor pessoa' },
   { id: 'a-portal', name: 'Abrir portal do promotor', hint: 'Ações', icon: ExternalLink, href: '/promotores', keywords: 'portal externo promotor' },
 ];
 
@@ -19,20 +25,38 @@ export default function CommandPalette({ onClose }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const [pessoas, setPessoas] = useState([]);
+  const [homologacoes, setHomologacoes] = useState([]);
+  const [exames, setExames] = useState([]);
+  const [despesas, setDespesas] = useState([]);
   const listRef = useRef(null);
 
-  // Lista de promotores (vem do cache compartilhado: normalmente instantâneo)
+  // Lista de promotores, homologações, ASOs e despesas (silencioso em caso de erro)
   useEffect(() => {
     let ativo = true;
-    listarFuncionarios()
-      .then((lista) => {
-        if (!ativo) return;
-        setPessoas(lista.map((f) => ({
-          f,
-          busca: normalize(`${f.nome} ${f.dados_extras?.CPF ?? ''} ${String(f.dados_extras?.CPF ?? '').replace(/\D/g, '')} ${f.cargo ?? ''}`),
-        })));
-      })
-      .catch(() => {});
+    Promise.all([
+      listarFuncionarios().catch(() => []),
+      listarContratacoesBanco().catch(() => []),
+      listarExamesBanco().catch(() => []),
+      listarDespesasBanco().catch(() => []),
+    ]).then(([listaP, listaH, listaEx, listaD]) => {
+      if (!ativo) return;
+      setPessoas(listaP.map((f) => ({
+        f,
+        busca: normalize(`${f.nome} ${f.dados_extras?.CPF ?? ''} ${String(f.dados_extras?.CPF ?? '').replace(/\D/g, '')} ${f.cargo ?? ''}`),
+      })));
+      setHomologacoes(listaH.map((h) => ({
+        h,
+        busca: normalize(`${h.candidato_nome} ${h.cpf ?? ''} ${String(h.cpf ?? '').replace(/\D/g, '')} ${h.empresa_nome ?? ''}`),
+      })));
+      setExames(listaEx.map((ex) => ({
+        ex,
+        busca: normalize(`${ex.colaborador_nome} ${ex.cpf ?? ''} ${String(ex.cpf ?? '').replace(/\D/g, '')} ${ex.empresa_nome ?? ''} ${ex.clinica_nome ?? ''}`),
+      })));
+      setDespesas(listaD.map((d) => ({
+        d,
+        busca: normalize(`${d.titulo} ${d.empresa_nome ?? ''} ${d.tomador_razao ?? ''} ${d.numero_documento ?? ''} ${d.competencia ?? ''}`),
+      })));
+    });
     return () => { ativo = false; };
   }, []);
 
@@ -44,11 +68,10 @@ export default function CommandPalette({ onClose }) {
     const q = normalize(query);
     if (!q) return all;
 
-    // Promotores: a partir de 2 letras (ou 3 dígitos de CPF), com atalho para gerar a carta
     const encontrados = q.length >= 2
       ? pessoas
           .filter((p) => p.busca.includes(q))
-          .slice(0, 6)
+          .slice(0, 5)
           .map(({ f }) => ({
             id: `p-${f.id}`,
             name: f.nome,
@@ -56,6 +79,48 @@ export default function CommandPalette({ onClose }) {
             icon: FileSignature,
             href: `/documentos?func=${encodeURIComponent(f.id)}`,
             acao: 'Gerar carta',
+          }))
+      : [];
+
+    const homologEncontradas = q.length >= 2
+      ? homologacoes
+          .filter((x) => x.busca.includes(q))
+          .slice(0, 4)
+          .map(({ h }) => ({
+            id: `h-${h.id}`,
+            name: h.candidato_nome,
+            hint: [h.empresa_nome || null, h.tipo_contratacao || 'Homologação'].filter(Boolean).join(' · '),
+            icon: ClipboardCheck,
+            href: `/contratacoes?abrir=${encodeURIComponent(h.id)}`,
+            acao: 'Abrir homologação',
+          }))
+      : [];
+
+    const examesEncontrados = q.length >= 2
+      ? exames
+          .filter((x) => x.busca.includes(q))
+          .slice(0, 4)
+          .map(({ ex }) => ({
+            id: `ex-${ex.id}`,
+            name: ex.colaborador_nome,
+            hint: [`ASO ${ex.tipo_exame || ''}`.trim(), ex.empresa_nome || null].filter(Boolean).join(' · '),
+            icon: Stethoscope,
+            href: `/contratacoes?fila=exames&exame=${encodeURIComponent(ex.id)}`,
+            acao: 'Abrir ASO',
+          }))
+      : [];
+
+    const despesasEncontradas = q.length >= 2
+      ? despesas
+          .filter((x) => x.busca.includes(q))
+          .slice(0, 4)
+          .map(({ d }) => ({
+            id: `d-${d.id}`,
+            name: d.titulo,
+            hint: [d.empresa_nome || null, d.numero_documento ? `#${d.numero_documento}` : null].filter(Boolean).join(' · ') || 'Despesa',
+            icon: Wallet,
+            href: `/despesas?abrir=${encodeURIComponent(d.id)}`,
+            acao: 'Abrir despesa',
           }))
       : [];
 
@@ -69,8 +134,8 @@ export default function CommandPalette({ onClose }) {
       .sort((a, b) => b.score - a.score)
       .map((r) => r.item);
 
-    return [...encontrados, ...telas];
-  }, [query, pessoas]);
+    return [...encontrados, ...homologEncontradas, ...examesEncontrados, ...despesasEncontradas, ...telas];
+  }, [query, pessoas, homologacoes, exames, despesas]);
 
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });

@@ -22,6 +22,8 @@ const TABELAS = {
   homologacao_config: { singular: 'configuração de homologação', label: 'Config. Homologações' },
   solicitacoes_correios: { singular: 'solicitação de correios', label: 'Logística Reversa / Correios' },
   reembolsos_emitidos: { singular: 'reembolso', label: 'Reembolsos Emitidos' },
+  controle_despesas: { singular: 'despesa', label: 'Controle de Despesas' },
+  despesa_cobrancas: { singular: 'cobrança de despesa', label: 'Cobranças de Despesas' },
   tomadores_reembolso: { singular: 'tomador', label: 'Tomadores de Reembolso' },
 };
 
@@ -40,6 +42,7 @@ function nomeDoRegistro(evento) {
   const r = evento.depois || evento.antes || {};
   return (
     r.nome ||
+    r.titulo ||
     r.candidato_nome ||
     r.colaborador_nome ||
     r.assunto ||

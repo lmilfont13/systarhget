@@ -24,12 +24,40 @@ export interface ConfigAviso {
   token?: string;
   phoneId?: string;
   destino?: string;
+  telegramToken?: string;
+  telegramChatId?: string;
   fone?: string;
   chave?: string;
 }
 
-export function canalDeAviso(c: ConfigAviso): 'cloud' | 'callmebot' | 'nenhum' {
+export interface DespesasResumoBoletim {
+  qtdVencidas: number;
+  totalVencido: number;
+  qtdVence7d: number;
+  totalVence7d: number;
+  qtdRecebidasMes?: number;
+  totalRecebidoMes?: number;
+  qtdProgramadas?: number;
+  totalProgramado?: number;
+}
+
+export interface ExameResumoDiretoria {
+  status?: string | null;
+}
+
+export interface DespesaResumoDiretoria {
+  direcao?: string | null;
+  status?: string | null;
+  valor?: number | string | null;
+  valor_recebido?: number | string | null;
+  data_vencimento?: string | null;
+  data_programada?: string | null;
+  data_recebimento?: string | null;
+}
+
+export function canalDeAviso(c: ConfigAviso): 'cloud' | 'telegram' | 'callmebot' | 'nenhum' {
   if (c.token && c.phoneId && c.destino) return 'cloud';
+  if (c.telegramToken && c.telegramChatId) return 'telegram';
   if (c.fone && c.chave) return 'callmebot';
   return 'nenhum';
 }
@@ -39,9 +67,15 @@ function configDoAmbiente(): ConfigAviso {
     token: Deno.env.get('WHATSAPP_TOKEN')?.trim(),
     phoneId: Deno.env.get('WHATSAPP_PHONE_ID')?.trim(),
     destino: Deno.env.get('WHATSAPP_DESTINO')?.trim(),
+    telegramToken: Deno.env.get('TELEGRAM_BOT_TOKEN')?.trim(),
+    telegramChatId: Deno.env.get('TELEGRAM_CHAT_ID')?.trim(),
     fone: Deno.env.get('CALLMEBOT_PHONE')?.trim(),
     chave: Deno.env.get('CALLMEBOT_APIKEY')?.trim(),
   };
+}
+
+function fmtMoeda(valor: number): string {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(valor) || 0);
 }
 
 function dataHojeBrt(): string {
@@ -67,7 +101,11 @@ function formatarDataBr(iso: string): string {
   return `${d}/${m}/${y}`;
 }
 
-export function montarBoletimHomologacoes(registros: RegistroHomologacao[], syncInfo?: InfoSync): string {
+export function montarBoletimHomologacoes(
+  registros: RegistroHomologacao[],
+  syncInfo?: InfoSync,
+  despesasResumo?: DespesasResumoBoletim,
+): string {
   const hoje = dataHojeBrt();
   const amanha = somarDiasIso(hoje, 1);
 
@@ -147,11 +185,148 @@ export function montarBoletimHomologacoes(registros: RegistroHomologacao[], sync
     }
   }
 
+  if (despesasResumo && (despesasResumo.qtdVencidas > 0 || despesasResumo.qtdVence7d > 0)) {
+    linhas.push('', '💰 *DESPESAS / COBRANÇA*');
+    if (despesasResumo.qtdVencidas > 0) {
+      linhas.push(`• Em atraso: *${despesasResumo.qtdVencidas}* (${fmtMoeda(despesasResumo.totalVencido)})`);
+    }
+    if (despesasResumo.qtdVence7d > 0) {
+      linhas.push(`• A vencer (7d): *${despesasResumo.qtdVence7d}* (${fmtMoeda(despesasResumo.totalVence7d)})`);
+    }
+  }
+
   const site = Deno.env.get('SITE_URL')?.trim();
   if (site) {
     linhas.push('', separador, `🔗 Painel: ${site.replace(/\/$/, '')}/contratacoes`);
   }
 
+  return linhas.join('\n');
+}
+
+export function resumirDespesasParaBoletim(despesas: DespesaResumoDiretoria[]): DespesasResumoBoletim {
+  const hoje = dataHojeBrt();
+  const mesAtual = hoje.slice(0, 7);
+  let qtdVencidas = 0;
+  let totalVencido = 0;
+  let qtdVence7d = 0;
+  let totalVence7d = 0;
+  let qtdRecebidasMes = 0;
+  let totalRecebidoMes = 0;
+  let qtdProgramadas = 0;
+  let totalProgramado = 0;
+
+  for (const d of despesas) {
+    if (d.status === 'cancelado') continue;
+    const valor = Number(d.valor) || 0;
+    const valorRecebido = Number(d.valor_recebido) || valor;
+    if (d.status === 'recebido') {
+      if (String(d.data_recebimento || '').startsWith(mesAtual)) {
+        qtdRecebidasMes += 1;
+        totalRecebidoMes += valorRecebido;
+      }
+      continue;
+    }
+    if (d.direcao === 'a_pagar') continue;
+    if (d.status === 'programado') {
+      qtdProgramadas += 1;
+      totalProgramado += valor;
+    }
+    const refData = d.status === 'programado'
+      ? (d.data_programada || d.data_vencimento || '')
+      : (d.data_vencimento || '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(refData)) {
+      const diff = diffDiasIso(hoje, refData);
+      if (diff < 0) {
+        qtdVencidas += 1;
+        totalVencido += valor;
+      } else if (diff <= 7) {
+        qtdVence7d += 1;
+        totalVence7d += valor;
+      }
+    }
+  }
+
+  return {
+    qtdVencidas,
+    totalVencido,
+    qtdVence7d,
+    totalVence7d,
+    qtdRecebidasMes,
+    totalRecebidoMes,
+    qtdProgramadas,
+    totalProgramado,
+  };
+}
+
+export function montarBoletimDiretoriaSemanal(
+  registros: RegistroHomologacao[],
+  exames: ExameResumoDiretoria[],
+  despesas: DespesaResumoDiretoria[],
+): string {
+  const hoje = dataHojeBrt();
+  const ativos = registros.filter((r) => r.status !== 'cancelado');
+  const concluidos = ativos.filter((r) => r.status === 'homologado' || r.status === 'remoto');
+  const pendentes = ativos.filter((r) => r.status === 'pendente' || r.status === 'apto');
+  const remotos = ativos.filter((r) => r.status === 'remoto');
+  const comRessalva = ativos.filter((r) => String(r.ressalva_pos_homologacao || '').trim().length > 0);
+  const taxaPct = ativos.length > 0 ? Math.round((concluidos.length / ativos.length) * 100) : 0;
+
+  const alertasClt = pendentes
+    .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(String(r.data_desligamento || '')))
+    .map((r) => {
+      const limite = somarDiasIso(String(r.data_desligamento), 10);
+      return { r, limite, restante: diffDiasIso(hoje, limite) };
+    })
+    .filter((x) => x.restante <= 2)
+    .sort((a, b) => a.restante - b.restante);
+
+  const examesAbertos = exames.filter((e) =>
+    ['solicitar', 'encaminhado', 'agendado', 'faltou'].includes(String(e.status || '')),
+  ).length;
+  const fin = resumirDespesasParaBoletim(despesas);
+
+  const separador = '────────────────────────────';
+  const linhas: string[] = [
+    `📊 *Resumo Executivo Semanal — Tarhget Log*`,
+    `Data: ${formatarDataBr(hoje)}`,
+    separador,
+    '',
+    `👥 *HOMOLOGAÇÕES & DESLIGAMENTOS*`,
+    `• Taxa de conclusão: *${taxaPct}%* (${concluidos.length}/${ativos.length})`,
+    `• Concluídas presenciais: ${concluidos.length - remotos.length} | Remotas: ${remotos.length}`,
+    `• Pendentes abertas: ${pendentes.length}`,
+    `• Ressalvas pós-homologação: ${comRessalva.length}`,
+    `• Exames médicos (ASO) em aberto: ${examesAbertos}`,
+  ];
+
+  if (alertasClt.length > 0) {
+    linhas.push('', `⚠️ *ALERTAS CLT (10 DIAS) — ${alertasClt.length}*`);
+    for (const a of alertasClt.slice(0, 8)) {
+      const st = a.restante < 0
+        ? `Vencido há ${Math.abs(a.restante)}d`
+        : a.restante === 0
+          ? 'Vence HOJE'
+          : `Vence em ${a.restante}d`;
+      linhas.push(`• ${a.r.candidato_nome} (${a.r.empresa_nome || '—'}) — ${st}`);
+    }
+  }
+
+  linhas.push(
+    '',
+    `💰 *CONTROLE DE DESPESAS (A RECEBER)*`,
+    `• Recebido no mês: *${fmtMoeda(fin.totalRecebidoMes || 0)}* (${fin.qtdRecebidasMes || 0} item(ns))`,
+    `• Programado: *${fmtMoeda(fin.totalProgramado || 0)}* (${fin.qtdProgramadas || 0} item(ns))`,
+    `• A vencer (7d): *${fmtMoeda(fin.totalVence7d)}* (${fin.qtdVence7d} item(ns))`,
+    `• Em atraso: *${fmtMoeda(fin.totalVencido)}* (${fin.qtdVencidas} item(ns))`,
+  );
+
+  const site = Deno.env.get('SITE_URL')?.trim();
+  if (site) {
+    const base = site.replace(/\/$/, '');
+    linhas.push('', separador, `Painel Homologações: ${base}/contratacoes`, `Painel Despesas: ${base}/despesas`);
+  }
+
+  linhas.push('', 'Atenciosamente,', 'Tarhget Log Consultoria e Serviços LTDA — Fortaleza/CE');
   return linhas.join('\n');
 }
 
@@ -206,17 +381,37 @@ async function enviarPeloCallMeBot(c: ConfigAviso, mensagem: string): Promise<st
   return trechoStatus;
 }
 
+async function enviarPeloTelegram(c: ConfigAviso, mensagem: string): Promise<string> {
+  const texto = String(mensagem || '').replace(/\*/g, '').slice(0, 4000);
+  const url = `https://api.telegram.org/bot${encodeURIComponent(c.telegramToken!)}/sendMessage`;
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: c.telegramChatId,
+      text: texto,
+      disable_web_page_preview: true,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!r.ok) {
+    throw new Error(`telegram ${r.status}: ${(await r.text()).slice(0, 300)}`);
+  }
+  return 'telegram ok';
+}
+
 export async function enviarBoletimWhatsApp(
   mensagem: string,
-): Promise<{ enviado: boolean; canal: 'cloud' | 'callmebot' | 'nenhum'; erro?: string; detalhe?: string }> {
+): Promise<{ enviado: boolean; canal: 'cloud' | 'telegram' | 'callmebot' | 'nenhum'; erro?: string; detalhe?: string }> {
   const c = configDoAmbiente();
   const canal = canalDeAviso(c);
   if (canal === 'nenhum') {
-    return { enviado: false, canal, erro: 'Nenhum canal de WhatsApp configurado.' };
+    return { enviado: false, canal, erro: 'Nenhum canal de alerta (WhatsApp/Telegram) configurado.' };
   }
   try {
     let detalhe = 'ok';
     if (canal === 'cloud') await enviarPelaCloudApi(c, mensagem);
+    else if (canal === 'telegram') detalhe = await enviarPeloTelegram(c, mensagem);
     else detalhe = await enviarPeloCallMeBot(c, mensagem);
     return { enviado: true, canal, detalhe };
   } catch (e) {

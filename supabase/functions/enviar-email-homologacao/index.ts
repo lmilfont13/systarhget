@@ -3,7 +3,7 @@
 import { clienteServico, CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 import { enviarEmailSmtp, parsearEmails } from './smtp.ts';
 
-const TIPOS_VALIDOS = ['cobranca', 'entrega', 'lote_setor', 'diretoria'] as const;
+const TIPOS_VALIDOS = ['cobranca', 'entrega', 'lote_setor', 'diretoria', 'cobranca_despesa'] as const;
 type TipoCobranca = (typeof TIPOS_VALIDOS)[number];
 
 const REGEX_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

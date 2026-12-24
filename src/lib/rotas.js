@@ -11,6 +11,7 @@ export const telas = {
   '/estoque': () => import('../pages/Estoque'),
   '/envios': () => import('../pages/Envios'),
   '/reembolsos': () => import('../pages/Reembolsos'),
+  '/despesas': () => import('../pages/Despesas'),
   '/contratacoes': () => import('../pages/Contratacoes'),
   '/funcionarios': () => import('../pages/Funcionarios'),
   '/empresas': () => import('../pages/Empresas'),

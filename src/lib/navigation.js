@@ -1,5 +1,5 @@
 import {
-  LayoutDashboard, FileText, History, Package, Truck, Receipt, ClipboardCheck, Users, Building2,
+  LayoutDashboard, FileText, History, Package, Truck, Receipt, Wallet, ClipboardCheck, Users, Building2,
   Store, FileSignature, Download, ShieldCheck, Settings, Inbox, UserCheck,
 } from 'lucide-react';
 
@@ -15,6 +15,7 @@ export const NAV_GROUPS = [
       { href: '/estoque',    name: 'Estoque',          icon: Package,         keywords: 'materiais uniforme produtos' },
       { href: '/envios',     name: 'Envios (Manda Bem)', icon: Truck,         keywords: 'mandabem correios frete rastreio fatura' },
       { href: '/reembolsos', name: 'Reembolsos / Recibos', icon: Receipt,       keywords: 'recibo spar reembolso despesa prestacao contas' },
+      { href: '/despesas',   name: 'Controle de Despesas', icon: Wallet,        keywords: 'despesas financeiro cobrar vencido programado recebido contas receber pagar' },
       { href: '/contratacoes', name: 'Contratações / Docs', icon: ClipboardCheck, keywords: 'contratacao homologacao outlook email documentos candidato' },
     ],
   },

@@ -2244,3 +2244,74 @@ export function gerarTextoResumoDiretoria(dados) {
 
   return { assunto, corpoEmail, resumoWhatsApp };
 }
+
+export function montarLinkWhatsApp(telefone, texto) {
+  let num = soDigitos(telefone);
+  if (num.length < 10) return null;
+  if (num.length === 10 || num.length === 11) {
+    num = `55${num}`;
+  }
+  return `https://wa.me/${num}?text=${encodeURIComponent(String(texto || ''))}`;
+}
+
+export function extrairMesCompetencia(item) {
+  const ref = item?.data_homologacao || item?.data_desligamento || item?.criado_em || '';
+  const m = /^(\d{4}-\d{2})/.exec(String(ref));
+  return m ? m[1] : '';
+}
+
+export function filtrarPorPeriodoCompetencia(lista, periodo = 'todos', referencia = new Date()) {
+  if (!periodo || periodo === 'todos') return [...(lista || [])];
+  if (periodo === 'mes_atual') {
+    const mesAtual = `${referencia.getFullYear()}-${String(referencia.getMonth() + 1).padStart(2, '0')}`;
+    return (lista || []).filter((item) => extrairMesCompetencia(item) === mesAtual);
+  }
+  if (periodo === '30d') {
+    const limite = referencia.getTime() - 30 * 86400_000;
+    return (lista || []).filter((item) => {
+      const ref = item?.data_homologacao || item?.data_desligamento || item?.criado_em || '';
+      if (!ref) return false;
+      const ms = Date.parse(String(ref).length === 10 ? `${ref}T12:00:00` : String(ref));
+      if (Number.isNaN(ms)) return false;
+      return ms >= limite;
+    });
+  }
+  return (lista || []).filter((item) => extrairMesCompetencia(item) === periodo);
+}
+
+export function encontrarExameVinculado(item, exames = []) {
+  if (!item || !Array.isArray(exames) || exames.length === 0) return null;
+  if (item.id) {
+    const porId = exames.find((ex) => ex.contratacao_id && ex.contratacao_id === item.id);
+    if (porId) return porId;
+  }
+  const cpfItem = soDigitos(item.cpf);
+  if (cpfItem.length === 11) {
+    const porCpf = exames.find((ex) => soDigitos(ex.cpf) === cpfItem);
+    if (porCpf) return porCpf;
+  }
+  const nomeItem = normalizarTexto(item.candidato_nome);
+  if (nomeItem.length >= 6) {
+    const porNome = exames.find((ex) => normalizarTexto(ex.colaborador_nome) === nomeItem);
+    if (porNome) return porNome;
+  }
+  return null;
+}
+
+export function obterTelefoneColaborador(item, funcionarios = []) {
+  const direto = String(item?.telefone || '').trim();
+  if (soDigitos(direto).length >= 10) return direto;
+  const { funcionario } = cruzarComCadastro(item, funcionarios);
+  if (!funcionario) return '';
+  const extras = funcionario.dados_extras || {};
+  const candidato =
+    funcionario.telefone ||
+    extras.Telefone ||
+    extras.Celular ||
+    extras.WhatsApp ||
+    extras.Whatsapp ||
+    extras.telefone ||
+    extras.celular ||
+    '';
+  return String(candidato || '').trim();
+}

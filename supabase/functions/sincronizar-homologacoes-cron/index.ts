@@ -4,7 +4,14 @@
 import { clienteServico, CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 import { buscarEmailsImap, type AnexoBinario, type MensagemImap } from './imap.ts';
 import { enviarEmailSmtp, parsearEmails } from './smtp.ts';
-import { enviarBoletimWhatsApp, montarBoletimHomologacoes } from './whatsapp.ts';
+import {
+  enviarBoletimWhatsApp,
+  montarBoletimDiretoriaSemanal,
+  montarBoletimHomologacoes,
+  resumirDespesasParaBoletim,
+  type DespesaResumoDiretoria,
+  type ExameResumoDiretoria,
+} from './whatsapp.ts';
 
 const MODELO_IA_RAPIDO = 'claude-haiku-5-5';
 const MODELO_IA_COMPLEXO = 'claude-sonnet-5-5';
@@ -1068,12 +1075,14 @@ Deno.serve(async (req) => {
   }
 
   const modoRaw = String(body.modo || 'sync_e_boletim');
-  const modo = ['sync_e_boletim', 'apenas_sync', 'apenas_boletim'].includes(modoRaw)
+  const modo = ['sync_e_boletim', 'apenas_sync', 'apenas_boletim', 'boletim_diretoria'].includes(modoRaw)
     ? modoRaw
     : 'sync_e_boletim';
   const dias = Math.min(30, Math.max(1, Number(body.dias) || 15));
   const forcar = body.forcar === true;
-  const origem = autenticadoViaCron ? 'cron' : (modo === 'apenas_boletim' ? 'boletim' : 'manual');
+  const origem = autenticadoViaCron
+    ? 'cron'
+    : (modo === 'boletim_diretoria' ? 'diretoria' : (modo === 'apenas_boletim' ? 'boletim' : 'manual'));
 
   const db = clienteServico();
   let novos = 0;
@@ -1089,7 +1098,7 @@ Deno.serve(async (req) => {
   let avisoErro = '';
 
   try {
-    if (modo !== 'apenas_boletim') {
+    if (modo !== 'apenas_boletim' && modo !== 'boletim_diretoria') {
       const anthropicKey = Deno.env.get('ANTHROPIC_API_KEY')?.trim();
       const imapHost = Deno.env.get('IMAP_HOST')?.trim() || 'imap.hostinger.com';
       const imapPort = Number(Deno.env.get('IMAP_PORT') || 993);
@@ -1179,29 +1188,46 @@ Deno.serve(async (req) => {
       examesAtualizados = mergeExames.atualizados;
     }
 
-    if (modo === 'sync_e_boletim' || modo === 'apenas_boletim') {
-      const { data: registros, error: errReg } = await db
-        .from('contratacoes_homologacao')
-        .select('*')
-        .order('data_homologacao', { ascending: true });
+    if (modo === 'sync_e_boletim' || modo === 'apenas_boletim' || modo === 'boletim_diretoria') {
+      const [{ data: registros, error: errReg }, { data: cfg }, { data: despesasRows }, { data: examesRows }] =
+        await Promise.all([
+          db
+            .from('contratacoes_homologacao')
+            .select('*')
+            .order('data_homologacao', { ascending: true }),
+          db
+            .from('homologacao_config')
+            .select('*')
+            .eq('id', 'padrao')
+            .maybeSingle(),
+          db
+            .from('controle_despesas')
+            .select('direcao, status, valor, valor_recebido, data_vencimento, data_programada, data_recebimento'),
+          modo === 'boletim_diretoria'
+            ? db.from('exames_medicos').select('status')
+            : Promise.resolve({ data: [] }),
+        ]);
       if (errReg) throw errReg;
 
-      const { data: cfg } = await db
-        .from('homologacao_config')
-        .select('*')
-        .eq('id', 'padrao')
-        .maybeSingle();
+      const despesasResumo = resumirDespesasParaBoletim((despesasRows || []) as DespesaResumoDiretoria[]);
 
-      previa = montarBoletimHomologacoes(
-        (registros || []) as Record<string, unknown>[] as never[],
-        modo === 'apenas_boletim' ? undefined : { novos, atualizados, total_emails: totalEmails },
-      );
+      previa = modo === 'boletim_diretoria'
+        ? montarBoletimDiretoriaSemanal(
+            (registros || []) as Record<string, unknown>[] as never[],
+            (examesRows || []) as ExameResumoDiretoria[],
+            (despesasRows || []) as DespesaResumoDiretoria[],
+          )
+        : montarBoletimHomologacoes(
+            (registros || []) as Record<string, unknown>[] as never[],
+            modo === 'apenas_boletim' ? undefined : { novos, atualizados, total_emails: totalEmails },
+            despesasResumo,
+          );
 
       const avisos: string[] = [];
       const envioWa = await enviarBoletimWhatsApp(previa);
       whatsappEnviado = envioWa.enviado;
       canalWhatsapp = envioWa.canal;
-      if (envioWa.erro) avisos.push(`WhatsApp: ${envioWa.erro}`);
+      if (envioWa.erro) avisos.push(`Alerta (${envioWa.canal}): ${envioWa.erro}`);
 
       const enviarPorEmail = cfg?.boletim_por_email !== false;
       const destinatariosRaw = String(cfg?.boletim_emails || 'vanessa.freitas@tarhgetfortaleza.com.br').trim();
@@ -1216,13 +1242,16 @@ Deno.serve(async (req) => {
             if (paraBoletim.length > 0) {
               const agoraBrt = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
               const [y, m, d] = agoraBrt.split('-');
+              const assuntoEmail = modo === 'boletim_diretoria'
+                ? `Resumo Executivo Semanal — Homologações & Despesas Tarhget (${d}/${m}/${y})`
+                : `Boletim Diário de Homologações Tarhget — ${d}/${m}/${y}`;
               await enviarEmailSmtp({
                 host: smtpHost,
                 port: smtpPort,
                 user: smtpUser,
                 pass: smtpPass,
                 para: paraBoletim,
-                assunto: `Boletim Diário de Homologações Tarhget — ${d}/${m}/${y}`,
+                assunto: assuntoEmail,
                 corpo: previa,
               });
               emailBoletimEnviado = true;
@@ -1240,21 +1269,25 @@ Deno.serve(async (req) => {
       if (avisos.length > 0) avisoErro = avisos.join(' | ');
     }
 
-    const resumo = modo === 'apenas_boletim'
-      ? `Boletim: ${whatsappEnviado ? `WhatsApp (${canalWhatsapp}) OK` : 'WhatsApp não enviado'} • ${
+    const resumo = modo === 'boletim_diretoria'
+      ? `Diretoria semanal: ${whatsappEnviado ? `Alerta (${canalWhatsapp}) OK` : 'Alerta não enviado'} • ${
           emailBoletimEnviado ? 'E-mail SMTP OK' : 'E-mail não enviado'
         }.`
-      : `${novos} novo(s), ${atualizados} atualizado(s)${
-          examesNovos + examesAtualizados > 0
-            ? `, ${examesNovos} exame(s) novo(s)/${examesAtualizados} atual.`
-            : ''
-        } de ${totalEmails} e-mail(s)${
-          modo === 'sync_e_boletim'
-            ? ` • ${whatsappEnviado ? `WhatsApp (${canalWhatsapp}) OK` : 'WhatsApp não enviado'} • ${
-                emailBoletimEnviado ? 'E-mail SMTP OK' : 'E-mail não enviado'
-              }`
-            : ''
-        }.`;
+      : modo === 'apenas_boletim'
+        ? `Boletim: ${whatsappEnviado ? `Alerta (${canalWhatsapp}) OK` : 'Alerta não enviado'} • ${
+            emailBoletimEnviado ? 'E-mail SMTP OK' : 'E-mail não enviado'
+          }.`
+        : `${novos} novo(s), ${atualizados} atualizado(s)${
+            examesNovos + examesAtualizados > 0
+              ? `, ${examesNovos} exame(s) novo(s)/${examesAtualizados} atual.`
+              : ''
+          } de ${totalEmails} e-mail(s)${
+            modo === 'sync_e_boletim'
+              ? ` • ${whatsappEnviado ? `Alerta (${canalWhatsapp}) OK` : 'Alerta não enviado'} • ${
+                  emailBoletimEnviado ? 'E-mail SMTP OK' : 'E-mail não enviado'
+                }`
+              : ''
+          }.`;
 
     const { data: log } = await db
       .from('homologacao_sync_logs')

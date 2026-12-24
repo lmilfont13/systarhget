@@ -8,9 +8,12 @@ import {
   documentosFaltantes,
   documentosObrigatorios,
   ehHomologacao,
+  encontrarExameVinculado,
   enriquecerComCadastro,
   extrairDadosFuncionario,
+  extrairMesCompetencia,
   filaDoProcesso,
+  filtrarPorPeriodoCompetencia,
   filtrarProximasHomologacoes,
   gerarCobrancasPorSetor,
   gerarCsvHomologacoes,
@@ -21,6 +24,8 @@ import {
   gerarMensagemWhatsAppExame,
   gerarTextoResumoDiretoria,
   montarDadosInfograficoDiretoria,
+  montarLinkWhatsApp,
+  obterTelefoneColaborador,
   ordenarExamesPorUrgencia,
   ordenarPorUrgencia,
   parsearAtivosParaEstoque,
@@ -660,5 +665,29 @@ describe('homologacao', () => {
     expect(txt.corpoEmail).toContain('INDICADORES PRINCIPAIS');
     expect(txt.corpoEmail).toContain('Tarhget Log Consultoria e Serviços LTDA');
     expect(txt.resumoWhatsApp).toContain('Total: *2*');
+  });
+
+  it('filtra por mês/competência, vincula exame ASO e extrai telefone/wa.me', () => {
+    const ref = new Date(2026, 11, 24);
+    const items = [
+      { id: '1', candidato_nome: 'MARIA SILVA', cpf: '123.456.789-01', data_homologacao: '2026-12-15' },
+      { id: '2', candidato_nome: 'JOSE SOUZA', cpf: '999.888.777-66', data_desligamento: '2026-11-05' },
+    ];
+    expect(extrairMesCompetencia(items[0])).toBe('2026-12');
+    expect(filtrarPorPeriodoCompetencia(items, 'mes_atual', ref).map((x) => x.id)).toEqual(['1']);
+    expect(filtrarPorPeriodoCompetencia(items, '2026-11', ref).map((x) => x.id)).toEqual(['2']);
+    expect(filtrarPorPeriodoCompetencia(items, '30d', ref).map((x) => x.id)).toEqual(['1']);
+    expect(filtrarPorPeriodoCompetencia(items, 'todos', ref)).toHaveLength(2);
+
+    const exames = [
+      { id: 'ex1', contratacao_id: '99', cpf: '12345678901', colaborador_nome: 'OUTRO NOME', status: 'agendado' },
+      { id: 'ex2', contratacao_id: null, cpf: '', colaborador_nome: 'jose souza', status: 'realizado' },
+    ];
+    expect(encontrarExameVinculado(items[0], exames)?.id).toBe('ex1');
+    expect(encontrarExameVinculado(items[1], exames)?.id).toBe('ex2');
+
+    const funcs = [{ id: 'f1', nome: 'MARIA SILVA', dados_extras: { CPF: '123.456.789-01', Celular: '(85) 98888-1234' } }];
+    expect(obterTelefoneColaborador(items[0], funcs)).toBe('(85) 98888-1234');
+    expect(montarLinkWhatsApp('(85) 98888-1234', 'Teste')).toBe('https://wa.me/5585988881234?text=Teste');
   });
 });
