@@ -76,18 +76,20 @@ Se a conversa NÃO tratar de valor/cobrança/despesa/reembolso/pagamento concret
 - "valor": número decimal (ex.: "R$ 1.234,56" -> 1234.56). Se houver valor apenas no comprovante, use esse valor.
 - "valor_recebido": número decimal se já foi pago/recebido; senão 0.
 - "data_lancamento": YYYY-MM-DD (data do envio/emissão).
-- "data_vencimento": YYYY-MM-DD (vencimento informado).
-- "data_programada": YYYY-MM-DD (se o cliente disser "programado para DD/MM", "previsto dia X", "agendado para").
+- "data_vencimento": YYYY-MM-DD (vencimento informado no boleto/fatura/recibo).
+- "data_programada": YYYY-MM-DD (OBRIGATÓRIO preencher sempre que o e-mail/thread disser "programado para DD/MM", "reembolso programado para DD/MM", "pagamento programado", "previsão de pagamento", "previsto para DD/MM", "agendado para DD/MM" ou janela de datas — nesse caso use a data final da janela. NUNCA deixe data_programada vazio quando houver data programada no texto nem coloque essa data apenas em observacoes ou data_vencimento!).
 - "data_recebimento": YYYY-MM-DD (se pago/comprovante anexado/confirmado PIX ou TED).
 - "status":
   * "recebido" quando houver comprovante de pagamento, confirmação de PIX/TED/depósito ou "pago/liquidado".
-  * "programado" quando houver data confirmada de pagamento futuro ("programado", "agendado", "previsão confirmada").
+  * "programado" quando houver data confirmada ou prevista de pagamento futuro ("programado", "agendado", "previsão confirmada", "pagamento programado para...").
   * "contestada" quando o cliente pedir correção, recusar ou questionar o valor/documento.
   * "lancado" quando o recibo/ND/cobrança foi enviado ou recebido e ainda aguarda programação/pagamento.
 - "forma_pagamento": "PIX" | "Boleto" | "TED / Transferência" | "Depósito" | "Cartão" | "Outro" (ou "").
-- "observacoes": detalhes úteis curtos (ex.: banco, linha digitável parcial, motivo de conferência).
+- "observacoes": detalhes úteis curtos (ex.: banco, linha digitável parcial, divergência entre corpo e anexo).
 
-3. Converta datas DD/MM/AAAA para YYYY-MM-DD. Se faltar o ano, assuma o ano da data do e-mail.`;
+3. LEIA SEMPRE OS PDFs/IMAGENS ANEXADOS (Recibo, ND, Base de Reembolso, Boleto, Comprovante) para extrair o "valor", "numero_documento", "competencia" e "data_vencimento".
+4. Se a conversa misturar duas NDs ou dois meses/competências diferentes (ex.: uma de NOVEMBRO-26 e outra de DEZEMBRO-26), retorne como itens SEPARADOS no array "despesas". Se for a mesma ND e mesma competência, use sempre a data programada MAIS RECENTE.
+5. Converta datas DD/MM/AAAA para YYYY-MM-DD. Se faltar o ano, assuma o ano da data do e-mail (se o e-mail for de nov/dez e a data programada for jan/fev, avance para o ano seguinte).`;
 
 function normalizarTextoLocal(s: string): string {
   return String(s || '')
@@ -113,6 +115,35 @@ function normalizarNumero(v: unknown): number {
     return Math.max(0, Number(raw.replace(',', '.')) || 0);
   }
   return Math.max(0, Number(raw) || 0);
+}
+
+function escolherDataMaisRecente(a: string, b: string): string {
+  const da = /^\d{4}-\d{2}-\d{2}$/.test(String(a || '')) ? String(a) : '';
+  const db = /^\d{4}-\d{2}-\d{2}$/.test(String(b || '')) ? String(b) : '';
+  if (!da) return db;
+  if (!db) return da;
+  return da >= db ? da : db;
+}
+
+function extrairDataProgramadaDeTexto(texto: string, refIso = ''): string {
+  const ref = /^\d{4}-\d{2}-\d{2}$/.test(refIso)
+    ? refIso
+    : new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+  const anoRef = Number(ref.slice(0, 4)) || new Date().getFullYear();
+  const mesRef = Number(ref.slice(5, 7)) || 1;
+  const re = /(?:programad[oa]|previst[oa]|previs[aã]o\s+de\s+(?:pagamento|pgto)|agendad[oa]|reembolso\s+programado)\s*(?:para|em|:)?\s*(?:o\s+dia\s+)?(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/gi;
+  let melhor = '';
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(String(texto || ''))) !== null) {
+    const dia = Number(m[1]);
+    const mes = Number(m[2]);
+    if (dia < 1 || dia > 31 || mes < 1 || mes > 12) continue;
+    let ano = m[3] ? Number(m[3].length === 2 ? `20${m[3]}` : m[3]) : anoRef;
+    if (!m[3] && mesRef >= 11 && mes <= 2) ano += 1;
+    const iso = `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+    melhor = escolherDataMaisRecente(melhor, iso);
+  }
+  return melhor;
 }
 
 function normalizarDataIso(v: unknown): string {
@@ -203,6 +234,9 @@ export async function extrairDespesasComIA(
 
   if (!r.ok) {
     const errTxt = (await r.text()).slice(0, 280);
+    if (r.status === 400 && anexosBinarios.length > 1) {
+      return await extrairDespesasComIA(texto, apiKey, [anexosBinarios[0]], { ...opcoes, complexo: true });
+    }
     if (anexosBinarios.length > 0 && r.status === 400) {
       return await extrairDespesasComIA(texto, apiKey, [], { ...opcoes, complexo: true });
     }
@@ -248,6 +282,19 @@ export async function extrairDespesasComIA(
         : 'lancado';
       const valor = normalizarNumero(d.valor);
       const valorRecebidoBruto = normalizarNumero(d.valor_recebido);
+      const dataLanc = normalizarDataIso(d.data_lancamento);
+      const dataVenc = normalizarDataIso(d.data_vencimento);
+      const obsStr = String(d.observacoes || '').trim().slice(0, 400);
+      let dataProg = normalizarDataIso(d.data_programada);
+      const dataRec = normalizarDataIso(d.data_recebimento);
+      const dataProgObs = extrairDataProgramadaDeTexto(obsStr, dataLanc || dataVenc);
+      dataProg = escolherDataMaisRecente(dataProg, dataProgObs);
+      if (!dataProg && status === 'programado' && dataVenc) {
+        dataProg = dataVenc;
+      }
+      const statusFinal: DespesaExtraida['status'] =
+        dataProg && status === 'lancado' ? 'programado' : status;
+
       return {
         titulo: String(d.titulo || '').trim().slice(0, 140),
         categoria,
@@ -260,14 +307,14 @@ export async function extrairDespesasComIA(
         competencia: String(d.competencia || '').trim().toUpperCase().slice(0, 30),
         numero_documento: String(d.numero_documento || '').trim().slice(0, 40),
         valor,
-        valor_recebido: status === 'recebido' ? (valorRecebidoBruto > 0 ? valorRecebidoBruto : valor) : valorRecebidoBruto,
-        data_lancamento: normalizarDataIso(d.data_lancamento),
-        data_vencimento: normalizarDataIso(d.data_vencimento),
-        data_programada: normalizarDataIso(d.data_programada),
-        data_recebimento: normalizarDataIso(d.data_recebimento),
-        status,
+        valor_recebido: statusFinal === 'recebido' ? (valorRecebidoBruto > 0 ? valorRecebidoBruto : valor) : valorRecebidoBruto,
+        data_lancamento: dataLanc,
+        data_vencimento: dataVenc,
+        data_programada: dataProg,
+        data_recebimento: dataRec,
+        status: statusFinal,
         forma_pagamento: String(d.forma_pagamento || '').trim().slice(0, 40),
-        observacoes: String(d.observacoes || '').trim().slice(0, 400),
+        observacoes: obsStr,
       };
     });
 }
@@ -280,7 +327,7 @@ export function consolidarDespesas(lista: DespesaExtraida[]): DespesaExtraida[] 
     const empNorm = normalizarTextoLocal(d.empresa_nome);
     const compNorm = normalizarTextoLocal(d.competencia);
     const chave = docDig.length >= 3
-      ? `doc-${docDig}-${empNorm}`
+      ? `doc-${docDig}-${empNorm}-${compNorm || 'semcomp'}`
       : `val-${empNorm}-${Math.round(d.valor * 100)}-${compNorm || normalizarTextoLocal(d.titulo).slice(0, 24)}`;
 
     const ex = mapa.get(chave);
@@ -293,6 +340,8 @@ export function consolidarDespesas(lista: DespesaExtraida[]): DespesaExtraida[] 
       ? d.status
       : ex.status;
     const obsPartes = [...new Set([ex.observacoes, d.observacoes].map((s) => s.trim()).filter(Boolean))];
+    const dataProgFinal = escolherDataMaisRecente(ex.data_programada, d.data_programada);
+    const dataRecFinal = escolherDataMaisRecente(ex.data_recebimento, d.data_recebimento);
     mapa.set(chave, {
       ...ex,
       titulo: ex.titulo.length >= d.titulo.length ? ex.titulo : d.titulo,
@@ -306,9 +355,9 @@ export function consolidarDespesas(lista: DespesaExtraida[]): DespesaExtraida[] 
       valor_recebido: Math.max(ex.valor_recebido, d.valor_recebido),
       data_lancamento: ex.data_lancamento || d.data_lancamento,
       data_vencimento: ex.data_vencimento || d.data_vencimento,
-      data_programada: d.data_programada || ex.data_programada,
-      data_recebimento: d.data_recebimento || ex.data_recebimento,
-      status: statusFinal,
+      data_programada: dataProgFinal,
+      data_recebimento: dataRecFinal,
+      status: dataProgFinal && statusFinal === 'lancado' ? 'programado' : statusFinal,
       forma_pagamento: d.forma_pagamento || ex.forma_pagamento,
       observacoes: obsPartes.join(' | ').slice(0, 450),
       email_message_id: d.email_message_id || ex.email_message_id,

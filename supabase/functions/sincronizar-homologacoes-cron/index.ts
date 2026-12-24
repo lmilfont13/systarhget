@@ -1104,6 +1104,8 @@ async function salvarMergeDespesasNoBanco(despesas: DespesaExtraida[]): Promise<
     const compNorm = normalizarTexto(d.competencia);
 
     const encontrada = atuais.find((row) => {
+      const rCompNorm = normalizarTexto(String(row.competencia || ''));
+      if (compNorm && rCompNorm && compNorm !== rCompNorm) return false;
       if (d.email_message_id && row.email_message_id && row.email_message_id === d.email_message_id) {
         if (Math.abs((Number(row.valor) || 0) - d.valor) <= 0.05 || !d.valor) return true;
       }
@@ -1115,7 +1117,6 @@ async function salvarMergeDespesasNoBanco(despesas: DespesaExtraida[]): Promise<
         }
       }
       if (empNorm && rEmpNorm && empNorm === rEmpNorm && d.valor > 0 && Math.abs((Number(row.valor) || 0) - d.valor) <= 0.05) {
-        const rCompNorm = normalizarTexto(String(row.competencia || ''));
         if (compNorm && rCompNorm && compNorm === rCompNorm) return true;
       }
       return false;
@@ -1134,8 +1135,6 @@ async function salvarMergeDespesasNoBanco(despesas: DespesaExtraida[]): Promise<
         'competencia',
         'numero_documento',
         'data_vencimento',
-        'data_programada',
-        'data_recebimento',
         'forma_pagamento',
         'email_message_id',
         'email_origem',
@@ -1143,6 +1142,17 @@ async function salvarMergeDespesasNoBanco(despesas: DespesaExtraida[]): Promise<
         const atualVal = String(encontrada[campo] || '').trim();
         const novoVal = String(d[campo] || '').trim();
         if (!atualVal && novoVal) patch[campo] = novoVal;
+      }
+      const progAtual = String(encontrada.data_programada || '').trim();
+      const progNova = String(d.data_programada || '').trim();
+      if (progNova && (!progAtual || progNova > progAtual)) {
+        patch.data_programada = progNova;
+        if (String(patch.status || encontrada.status) === 'lancado') patch.status = 'programado';
+      }
+      const recAtual = String(encontrada.data_recebimento || '').trim();
+      const recNova = String(d.data_recebimento || '').trim();
+      if (recNova && (!recAtual || recNova > recAtual)) {
+        patch.data_recebimento = recNova;
       }
       if ((Number(encontrada.valor_recebido) || 0) === 0 && d.valor_recebido > 0) {
         patch.valor_recebido = d.valor_recebido;

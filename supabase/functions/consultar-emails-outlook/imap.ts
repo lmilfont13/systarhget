@@ -39,6 +39,9 @@ const REGEX_ASSUNTO_LISTA_LOTE = /\b(blitz|equipe|lote|lista|rela[cç][aã]o|enc
 const REGEX_PDF_KIT_CONHECIDO =
   /(trct|rescis|seguro[\s_-]*desemprego|folha[\s_-]*de[\s_-]*ponto|ponto|comprovante|boleto|espelho|aviso[\s_-]*pr[eé]vio|\bpd[\s_-]|\bctps\b)/i;
 
+const REGEX_PDF_PRIORIDADE_DESPESA =
+  /(recibo|comprovante|\bpix\b|\bted\b|boleto|fatura|nf[\s_-]?\d|nd[\s_-]?\d|nota[\s_-]*de[\s_-]*debito)/i;
+
 const REGEX_ASSUNTO_RUIDO =
   /(\bnd\s*\d|\bnd5|nota\s+de\s+d[eé]bito|reserva\s+de\s+sala|armazenamento|taxa\s+de\s+comiss|undelivered|n[aã]o\s+[eé]\s+poss[ií]vel\s+entregar|atacad[aã]o|instagram|riachuelo|portal\s+gps360|open\s+house\s+coworking|fastrh|fechamento\s+correio|verbas\s+iniciais|cota[cç][aã]o|fatura\s+cart[aã]o|nova\s+candidatura:\s*banco\s+de\s+talentos|reforma\s+tribut)/i;
 
@@ -520,7 +523,7 @@ function buscarParamSexp(node: SexpNode | undefined, chave: string): string {
   return '';
 }
 
-function coletarPartes(node: SexpNode, partNum: string, out: PartesMapeadas) {
+function coletarPartes(node: SexpNode, partNum: string, out: PartesMapeadas, maxPdfBytes = 900_000) {
   if (!Array.isArray(node) || node.length === 0) return;
   if (Array.isArray(node[0])) {
     let idx = 0;
@@ -528,7 +531,7 @@ function coletarPartes(node: SexpNode, partNum: string, out: PartesMapeadas) {
       if (!Array.isArray(child)) break;
       idx += 1;
       const nextPart = partNum ? `${partNum}.${idx}` : `${idx}`;
-      coletarPartes(child, nextPart, out);
+      coletarPartes(child, nextPart, out, maxPdfBytes);
     }
     return;
   }
@@ -591,7 +594,7 @@ function coletarPartes(node: SexpNode, partNum: string, out: PartesMapeadas) {
     (filename && /\.pdf$/i.test(filename)) ||
     mediaType === 'application/pdf'
   ) {
-    if (size === 0 || size <= 900_000) {
+    if (size === 0 || size <= maxPdfBytes) {
       out.binaryParts.push({
         partNum: num,
         filename: filename || `anexo-${num}.pdf`,
@@ -619,7 +622,7 @@ function coletarPartes(node: SexpNode, partNum: string, out: PartesMapeadas) {
   }
 }
 
-function mapearPartesDeBodyStructure(raw: string): PartesMapeadas {
+function mapearPartesDeBodyStructure(raw: string, escopo: 'rh' | 'despesas' = 'rh'): PartesMapeadas {
   const vazio: PartesMapeadas = {
     textParts: [],
     docxParts: [],
@@ -633,13 +636,25 @@ function mapearPartesDeBodyStructure(raw: string): PartesMapeadas {
   if (openIdx < 0) return vazio;
   try {
     const [tree] = parsearSexp(raw, openIdx);
-    coletarPartes(tree, '', vazio);
+    const maxPdfBytes = escopo === 'despesas' ? 2_000_000 : 900_000;
+    coletarPartes(tree, '', vazio, maxPdfBytes);
+    const bins = escopo === 'despesas'
+      ? [...vazio.binaryParts].sort((a, b) => {
+          const rank = (bp: typeof a) =>
+            bp.mediaType === 'application/pdf' && REGEX_PDF_PRIORIDADE_DESPESA.test(bp.filename)
+              ? 0
+              : bp.mediaType === 'application/pdf'
+                ? 1
+                : 2;
+          return rank(a) - rank(b);
+        }).slice(0, 2)
+      : vazio.binaryParts.slice(0, 1);
     return {
       textParts: vazio.textParts,
       docxParts: vazio.docxParts.slice(0, 3),
       xlsxParts: vazio.xlsxParts.slice(0, 2),
       csvParts: vazio.csvParts.slice(0, 2),
-      binaryParts: vazio.binaryParts.slice(0, 1),
+      binaryParts: bins,
     };
   } catch {
     return vazio;
@@ -1078,7 +1093,7 @@ export async function buscarEmailsImap({
             const h = itemPorUid.get(uid);
             if (!h) continue;
             const attachments = extrairAnexosDeBodyStructure(bloco);
-            const partes = mapearPartesDeBodyStructure(bloco);
+            const partes = mapearPartesDeBodyStructure(bloco, escopo);
             const plain = partes.textParts.find((p) => p.subtype === 'PLAIN') || null;
             const html = partes.textParts.find((p) => p.subtype === 'HTML') || null;
             metaPorUid.set(uid, {
@@ -1225,9 +1240,11 @@ export async function buscarEmailsImap({
           }
         }
 
-        // Download cirúrgico de PDF / print (máx. 1 por mensagem)
+        // Download cirúrgico de PDF / print (até 2 para despesas, máx. 1 para RH)
         const anexosBinarios: AnexoBinario[] = [];
         const ehListaOuBusca = REGEX_ASSUNTO_LISTA_LOTE.test(h.subject) || termosAssunto.length > 0;
+        const maxBins = escopo === 'despesas' ? 2 : 1;
+        const maxBase64Len = escopo === 'despesas' ? 2_750_000 : 1_250_000;
         const precisaBinario =
           escopo === 'despesas'
             ? partes.binaryParts.length > 0
@@ -1238,13 +1255,13 @@ export async function buscarEmailsImap({
             : partes.binaryParts.filter(
                 (bp) => bp.mediaType !== 'application/pdf' || !REGEX_PDF_KIT_CONHECIDO.test(bp.filename),
               );
-          for (const bp of candidatosBin.slice(0, 1)) {
+          for (const bp of candidatosBin.slice(0, maxBins)) {
             try {
               const partRaw = await imap.comando(`UID FETCH ${h.uid} (BODY.PEEK[${bp.partNum}])`);
               const payload = extrairPayloadImap(partRaw);
               if (bp.encoding === 'BASE64') {
                 const dataBase64 = payload.replace(/[^A-Za-z0-9+/=]/g, '');
-                if (dataBase64.length >= 100 && dataBase64.length <= 1_250_000) {
+                if (dataBase64.length >= 100 && dataBase64.length <= maxBase64Len) {
                   anexosBinarios.push({
                     filename: bp.filename,
                     mediaType: bp.mediaType as AnexoBinario['mediaType'],

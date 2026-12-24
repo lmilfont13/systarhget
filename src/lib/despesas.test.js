@@ -192,4 +192,51 @@ describe('merge inteligente de despesas vindas de e-mail', () => {
     expect(merged.valor_recebido).toBe(450);
     expect(merged.data_recebimento).toBe('2026-12-20');
   });
+
+  it('mantém sempre a data_programada mais recente e não mescla competências diferentes', () => {
+    const atual = {
+      id: 'd3',
+      empresa_nome: 'EVER (IRWIN)',
+      numero_documento: '0005392',
+      competencia: 'DEZEMBRO-26',
+      valor: 0,
+      status: 'programado',
+      data_programada: '2026-12-28',
+    };
+    const antiga = {
+      empresa_nome: 'EVER (IRWIN)',
+      numero_documento: '0005392',
+      competencia: 'DEZEMBRO-26',
+      valor: 600,
+      status: 'programado',
+      data_programada: '2026-11-30',
+    };
+    const merged = mesclarDespesaExtraida(atual, antiga);
+    expect(merged.data_programada).toBe('2026-12-28');
+    expect(merged.valor).toBe(600);
+
+    const outroMes = {
+      empresa_nome: 'EVER (IRWIN)',
+      numero_documento: '0005392',
+      competencia: 'NOVEMBRO-26',
+      valor: 600,
+      status: 'programado',
+      data_programada: '2026-11-30',
+    };
+    expect(encontrarDespesaCorrespondente(outroMes, [atual])).toBeNull();
+
+    const lancada = {
+      id: 'd4',
+      empresa_nome: 'WELLA',
+      valor: 380,
+      status: 'lancado',
+      data_programada: null,
+    };
+    const prog = mesclarDespesaExtraida(lancada, {
+      status: 'lancado',
+      data_programada: '2027-01-05',
+    });
+    expect(prog.status).toBe('programado');
+    expect(prog.data_programada).toBe('2027-01-05');
+  });
 });

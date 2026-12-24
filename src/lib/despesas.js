@@ -673,6 +673,14 @@ function normalizarNumeroDoc(num) {
   return dig.replace(/^0+/, '') || dig;
 }
 
+function escolherDataMaisRecente(a, b) {
+  const da = /^\d{4}-\d{2}-\d{2}/.test(String(a || '')) ? String(a).slice(0, 10) : '';
+  const db = /^\d{4}-\d{2}-\d{2}/.test(String(b || '')) ? String(b).slice(0, 10) : '';
+  if (!da) return db || null;
+  if (!db) return da || null;
+  return da >= db ? da : db;
+}
+
 export function encontrarDespesaCorrespondente(extraida, existentes = []) {
   if (!extraida || !Array.isArray(existentes) || existentes.length === 0) return null;
   const docExt = normalizarNumeroDoc(extraida.numero_documento);
@@ -681,19 +689,26 @@ export function encontrarDespesaCorrespondente(extraida, existentes = []) {
   const compExt = normalizarTexto(extraida.competencia);
   const valExt = Number(extraida.valor) || 0;
 
-  // 1) Mesmo e-mail thread e valor compatível
+  const competenciasCompativeis = (row) => {
+    const rComp = normalizarTexto(row.competencia);
+    return !compExt || !rComp || compExt === rComp;
+  };
+
+  // 1) Mesmo e-mail thread e valor/competência compatível
   if (extraida.email_message_id) {
     const porEmail = existentes.find((row) => {
       if (!row.email_message_id || row.email_message_id !== extraida.email_message_id) return false;
+      if (!competenciasCompativeis(row)) return false;
       const valRow = Number(row.valor) || 0;
       return valExt === 0 || valRow === 0 || Math.abs(valRow - valExt) <= 0.05;
     });
     if (porEmail) return porEmail;
   }
 
-  // 2) Mesmo número de documento / recibo / ND
+  // 2) Mesmo número de documento / recibo / ND (mesma competência quando ambas informadas)
   if (docExtDig.length >= 3) {
     const porDoc = existentes.find((row) => {
+      if (!competenciasCompativeis(row)) return false;
       const rDig = soDigitos(row.numero_documento);
       if (rDig.length < 3) return false;
       const rDoc = normalizarNumeroDoc(row.numero_documento);
@@ -708,6 +723,7 @@ export function encontrarDespesaCorrespondente(extraida, existentes = []) {
   // 3) Mesmo cliente + valor aproximado + mesma competência ou vencimento próximo (<= 35d)
   if (empExt && valExt > 0) {
     const porClienteValor = existentes.find((row) => {
+      if (!competenciasCompativeis(row)) return false;
       if (normalizarTexto(row.empresa_nome) !== empExt) return false;
       const valRow = Number(row.valor) || 0;
       if (Math.abs(valRow - valExt) > 0.05) return false;
@@ -727,7 +743,13 @@ export function encontrarDespesaCorrespondente(extraida, existentes = []) {
 export function mesclarDespesaExtraida(atual, extraida) {
   const rankAtual = RANK_MERGE_DESPESA[atual?.status || 'lancado'] || 1;
   const rankNovo = RANK_MERGE_DESPESA[extraida?.status || 'lancado'] || 1;
-  const statusFinal = rankNovo > rankAtual ? extraida.status : atual.status;
+  let statusFinal = rankNovo > rankAtual ? extraida.status : atual.status;
+
+  const dataProgFinal = escolherDataMaisRecente(atual?.data_programada, extraida?.data_programada);
+  const dataRecFinal = escolherDataMaisRecente(atual?.data_recebimento, extraida?.data_recebimento);
+  if (dataProgFinal && statusFinal === 'lancado') {
+    statusFinal = 'programado';
+  }
 
   const obsAtual = String(atual?.observacoes || '').trim();
   const obsNova = String(extraida?.observacoes || '').trim();
@@ -752,8 +774,8 @@ export function mesclarDespesaExtraida(atual, extraida) {
       ? valRecAtual
       : (valRecNovo > 0 ? valRecNovo : (statusFinal === 'recebido' ? (valAtual || valNovo) : 0)),
     data_vencimento: atual.data_vencimento || extraida.data_vencimento || null,
-    data_programada: extraida.data_programada || atual.data_programada || null,
-    data_recebimento: extraida.data_recebimento || atual.data_recebimento || null,
+    data_programada: dataProgFinal,
+    data_recebimento: dataRecFinal,
     forma_pagamento: atual.forma_pagamento || extraida.forma_pagamento || '',
     observacoes: obsUnidas,
     email_message_id: extraida.email_message_id || atual.email_message_id || null,
@@ -773,11 +795,13 @@ export async function importarDespesasExtraidasBanco(extraidas = [], existentes 
       const merged = mesclarDespesaExtraida(match, ext);
       const mudou =
         merged.status !== match.status ||
+        (Number(merged.valor) || 0) !== (Number(match.valor) || 0) ||
         merged.data_programada !== match.data_programada ||
         merged.data_recebimento !== match.data_recebimento ||
         merged.valor_recebido !== match.valor_recebido ||
         merged.contato_email !== match.contato_email ||
         merged.data_vencimento !== match.data_vencimento ||
+        merged.observacoes !== match.observacoes ||
         merged.email_message_id !== match.email_message_id;
       if (mudou) {
         const salvo = await salvarDespesaBanco(merged);
