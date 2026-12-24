@@ -17,7 +17,7 @@ export interface MensagemImap {
 }
 
 const REGEX_ASSUNTO_RELEVANTE =
-  /(homolog|deslig|rescis|demiss|kit\s+rescis|kits\s+rescis|documentos?\s+rescis|\bpd\b|\bapt\b|\btc\b|\bdsjc\b|\bdm\b|trct|aviso\s+pr[eé]vio|folha\s+de\s+ponto|espelho\s+de\s+saldo|novos?\s+admitid|admiss|contrata|candidat|promotor|\baso\b)/i;
+  /(homolog|deslig|rescis|demiss|kit\s+rescis|kits\s+rescis|documentos?\s+rescis|\bpd\b|\bapt\b|\btc\b|\bdsjc\b|\bdm\b|trct|aviso\s+pr[eé]vio|folha\s+de\s+ponto|espelho\s+de\s+saldo|novos?\s+admitid|admiss|contrata|candidat|promotor|\baso\b|exame|cl[ií]nica|encaminhamento|peri[oó]dico|admissional|demissional|retorno\s+ao\s+trabalho|mudan[cç]a\s+de\s+fun[cç][aã]o|medicina\s+do\s+trabalho|\bsst\b)/i;
 
 const REGEX_ASSUNTO_RUIDO =
   /(\bnd\s*\d|\bnd5|nota\s+de\s+d[eé]bito|reserva\s+de\s+sala|armazenamento|taxa\s+de\s+comiss|undelivered|n[aã]o\s+[eé]\s+poss[ií]vel\s+entregar|atacad[aã]o|instagram|riachuelo|portal\s+gps360|open\s+house\s+coworking|fastrh|fechamento\s+correio|verbas\s+iniciais|cota[cç][aã]o|fatura\s+cart[aã]o|nova\s+candidatura:\s*banco\s+de\s+talentos|reforma\s+tribut)/i;

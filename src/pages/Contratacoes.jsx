@@ -5,6 +5,7 @@ import {
   Search, Sparkles, X, Save, Calendar, ChevronRight, ExternalLink, Send,
   Scale, ShieldCheck, Loader2, Laptop, FileDown, FileSpreadsheet, Users, Package,
   History, MessageCircle, RefreshCw, UserPlus, UserX, FileText, Truck, MoreHorizontal, SlidersHorizontal,
+  Stethoscope,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -37,23 +38,33 @@ import {
   enriquecerComCadastro,
   enviarEmailHomologacaoDireto,
   excluirContratacaoBanco,
+  excluirExameBanco,
   executarAutomacaoHomologacao,
+  filaDoProcesso,
   filtrarProximasHomologacoes,
   gerarCobrancasPorSetor,
   gerarCsvHomologacoes,
   gerarEmailCobrancaDocs,
+  gerarEmailCobrancaExame,
   gerarEmailEntregaTarhget,
   gerarMensagemCobrancaDocs,
+  gerarMensagemWhatsAppExame,
   listarCobrancasBanco,
   listarContratacoesBanco,
+  listarExamesBanco,
   listarSyncLogsBanco,
   listarTomadoresReembolsoBanco,
   marcarFuncionarioDesligado,
+  ordenarExamesPorUrgencia,
+  ordenarPorUrgencia,
   parsearAtivosParaEstoque,
   PROIBICOES_LEGAIS_ADMISSAO,
   salvarContratacaoBanco,
+  salvarExameBanco,
+  STATUS_EXAME,
   sugerirDestinatariosEmail,
   TIPOS_ADMISSAO,
+  TIPOS_EXAME,
   TIPOS_HOMOLOGACAO,
 } from '../lib/homologacao';
 import { baixarPdfHomologacoes } from '../pdf/homologacoesPdf';
@@ -274,8 +285,237 @@ function candidatoEmBranco() {
   };
 }
 
+function exameEmBranco() {
+  return {
+    colaborador_nome: '',
+    cpf: '',
+    telefone: '',
+    empresa_nome: '',
+    tipo_exame: 'Demissional',
+    status: 'solicitar',
+    clinica_nome: '',
+    clinica_endereco: '',
+    data_agendamento: '',
+    horario: '',
+    data_realizacao: '',
+    resultado: '',
+    observacoes: '',
+  };
+}
+
+const RANK_STATUS_EXAME = {
+  solicitar: 1,
+  encaminhado: 2,
+  agendado: 3,
+  faltou: 4,
+  realizado: 5,
+  dispensado: 6,
+  cancelado: 7,
+};
+
+function PainelExameAso({ exame, onSalvar, onExcluir, onWhatsApp, onEmail }) {
+  const [form, setForm] = useState({
+    colaborador_nome: exame.colaborador_nome || '',
+    cpf: exame.cpf || '',
+    telefone: exame.telefone || '',
+    empresa_nome: exame.empresa_nome || '',
+    tipo_exame: exame.tipo_exame || 'Demissional',
+    status: exame.status || 'solicitar',
+    clinica_nome: exame.clinica_nome || '',
+    clinica_endereco: exame.clinica_endereco || '',
+    data_agendamento: exame.data_agendamento || '',
+    horario: exame.horario || '',
+    data_realizacao: exame.data_realizacao || '',
+    resultado: exame.resultado || '',
+    observacoes: exame.observacoes || '',
+  });
+  const [salvando, setSalvando] = useState(false);
+
+  async function salvar() {
+    if (!form.colaborador_nome.trim()) {
+      toast.error('Informe o nome do colaborador.');
+      return;
+    }
+    setSalvando(true);
+    try {
+      await onSalvar({ ...exame, ...form });
+      toast.success('Exame ASO salvo!');
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3.5 py-2.5">
+        <span className="text-xs font-medium text-slate-600">Situação do ASO</span>
+        <select
+          value={form.status}
+          onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}
+          className="h-8 rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink"
+        >
+          {STATUS_EXAME.map((s) => (
+            <option key={s.id} value={s.id}>{s.label}</option>
+          ))}
+        </select>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Colaborador</label>
+          <input
+            type="text"
+            value={form.colaborador_nome}
+            onChange={(e) => setForm((p) => ({ ...p, colaborador_nome: e.target.value }))}
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Tipo de exame</label>
+          <select
+            value={form.tipo_exame}
+            onChange={(e) => setForm((p) => ({ ...p, tipo_exame: e.target.value }))}
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          >
+            {TIPOS_EXAME.map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Cliente / Empresa</label>
+          <input
+            type="text"
+            value={form.empresa_nome}
+            onChange={(e) => setForm((p) => ({ ...p, empresa_nome: e.target.value }))}
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">CPF</label>
+          <input
+            type="text"
+            value={form.cpf}
+            onChange={(e) => setForm((p) => ({ ...p, cpf: e.target.value }))}
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Telefone / WhatsApp</label>
+          <input
+            type="text"
+            value={form.telefone}
+            onChange={(e) => setForm((p) => ({ ...p, telefone: e.target.value }))}
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Clínica</label>
+          <input
+            type="text"
+            value={form.clinica_nome}
+            onChange={(e) => setForm((p) => ({ ...p, clinica_nome: e.target.value }))}
+            placeholder="Nome da clínica credenciada"
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Endereço da clínica</label>
+          <input
+            type="text"
+            value={form.clinica_endereco}
+            onChange={(e) => setForm((p) => ({ ...p, clinica_endereco: e.target.value }))}
+            placeholder="Rua, número, bairro"
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Data agendada</label>
+          <InputDataBr
+            value={form.data_agendamento}
+            onChange={(iso) => setForm((p) => ({ ...p, data_agendamento: iso }))}
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Horário</label>
+          <input
+            type="text"
+            value={form.horario}
+            onChange={(e) => setForm((p) => ({ ...p, horario: e.target.value }))}
+            placeholder="Ex.: 08:30"
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink tabular-nums"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Data de realização</label>
+          <InputDataBr
+            value={form.data_realizacao}
+            onChange={(iso) => setForm((p) => ({ ...p, data_realizacao: iso }))}
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Resultado</label>
+          <select
+            value={form.resultado}
+            onChange={(e) => setForm((p) => ({ ...p, resultado: e.target.value }))}
+            className="h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"
+          >
+            <option value="">Não informado</option>
+            <option value="Apto">Apto</option>
+            <option value="Apto com restrições">Apto com restrições</option>
+            <option value="Inapto">Inapto</option>
+          </select>
+        </div>
+        <div className="sm:col-span-2">
+          <label className="mb-1 block text-[11px] font-medium text-slate-600">Observações</label>
+          <textarea
+            rows={2}
+            value={form.observacoes}
+            onChange={(e) => setForm((p) => ({ ...p, observacoes: e.target.value }))}
+            className="w-full rounded-lg border border-line bg-white p-2.5 text-xs text-ink"
+          />
+        </div>
+      </div>
+
+      {exame.email_origem && (
+        <p className="rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
+          Origem: {exame.email_origem}
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="secondary" onClick={() => onWhatsApp({ ...exame, ...form })}>
+            <Copy className="h-3.5 w-3.5" />
+            WhatsApp
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => onEmail({ ...exame, ...form })}>
+            <Send className="h-3.5 w-3.5" />
+            E-mail
+          </Button>
+          <button
+            type="button"
+            onClick={() => onExcluir(exame)}
+            className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+            title="Excluir exame"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+        <Button size="sm" onClick={salvar} disabled={salvando}>
+          <Save className="h-3.5 w-3.5" />
+          {salvando ? 'Salvando...' : 'Salvar exame'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default function Contratacoes() {
   const [lista, setLista] = useState([]);
+  const [exames, setExames] = useState([]);
   const [funcionarios, setFuncionarios] = useState([]);
   const [empresas, setEmpresas] = useState([]);
   const [tomadores, setTomadores] = useState([]);
@@ -301,12 +541,14 @@ export default function Contratacoes() {
 
   const [busca, setBusca] = useState('');
   const [abaLista, setAbaLista] = useState('todas');
+  const [filaAtiva, setFilaAtiva] = useState('todos');
   const [filtroFluxo, setFiltroFluxo] = useState('todos');
   const [resultadoAssunto, setResultadoAssunto] = useState(null);
   const [mostrarOpcoesEmail, setMostrarOpcoesEmail] = useState(false);
   const [painelSyncAberto, setPainelSyncAberto] = useState(false);
   const [menuMaisAberto, setMenuMaisAberto] = useState(false);
   const [statusMenuId, setStatusMenuId] = useState(null);
+  const [statusExameMenuId, setStatusExameMenuId] = useState(null);
   const menuMaisRef = useRef(null);
   const assuntoInputRef = useRef(null);
 
@@ -319,8 +561,13 @@ export default function Contratacoes() {
   const [modalNovo, setModalNovo] = useState(false);
   const [novoForm, setNovoForm] = useState(candidatoEmBranco);
 
+  // Modal novo exame ASO manual
+  const [modalNovoExame, setModalNovoExame] = useState(false);
+  const [novoExameForm, setNovoExameForm] = useState(exameEmBranco);
+
   // Gaveta lateral de detalhes
   const [selecionadoId, setSelecionadoId] = useState(null);
+  const [exameSelecionadoId, setExameSelecionadoId] = useState(null);
   const [abaDetalhe, setAbaDetalhe] = useState('checklist');
 
   // Modal e-mail modelado de cobrança
@@ -348,24 +595,31 @@ export default function Contratacoes() {
   }, [menuMaisAberto]);
 
   useEffect(() => {
-    if (!statusMenuId) return undefined;
-    const fecharStatus = () => setStatusMenuId(null);
+    if (!statusMenuId && !statusExameMenuId) return undefined;
+    const fecharStatus = () => {
+      setStatusMenuId(null);
+      setStatusExameMenuId(null);
+    };
     document.addEventListener('click', fecharStatus);
     return () => document.removeEventListener('click', fecharStatus);
-  }, [statusMenuId]);
+  }, [statusMenuId, statusExameMenuId]);
 
   useEffect(() => {
-    if (!selecionadoId) return undefined;
+    if (!selecionadoId && !exameSelecionadoId) return undefined;
     const onKeyDown = (ev) => {
-      if (ev.key === 'Escape') setSelecionadoId(null);
+      if (ev.key === 'Escape') {
+        setSelecionadoId(null);
+        setExameSelecionadoId(null);
+      }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [selecionadoId]);
+  }, [selecionadoId, exameSelecionadoId]);
 
   useEffect(() => {
     Promise.all([
       listarContratacoesBanco(),
+      listarExamesBanco().catch(() => []),
       listarFuncionarios(),
       listarEmpresas(),
       listarCobrancasBanco().catch(() => []),
@@ -373,8 +627,9 @@ export default function Contratacoes() {
       listarTomadoresReembolsoBanco().catch(() => []),
       carregarConfigHomologacao().catch(() => CONFIG_HOMOLOGACAO_PADRAO),
     ])
-      .then(([conts, funcs, emps, cobs, logs, toms, cfg]) => {
+      .then(([conts, exs, funcs, emps, cobs, logs, toms, cfg]) => {
         setLista(conts);
+        setExames(exs || []);
         setFuncionarios(funcs || []);
         setEmpresas(emps || []);
         setCobrancas(cobs || []);
@@ -506,6 +761,210 @@ export default function Contratacoes() {
     return idsAfetados;
   }
 
+  async function importarExamesExtraidos(examesExtraidos = []) {
+    if (!Array.isArray(examesExtraidos) || examesExtraidos.length === 0) return;
+    let novos = 0;
+    let atualizados = 0;
+    const atuais = [...exames];
+
+    for (const ex of examesExtraidos) {
+      const cpfDig = soDigitos(ex.cpf);
+      const nomeNorm = normalizarTexto(ex.colaborador_nome);
+      const tipoNorm = normalizarTexto(ex.tipo_exame);
+      const prefHom = ex.tipo_exame === 'Demissional';
+
+      const contMatch = lista.find((row) => {
+        if (ehHomologacao(row.tipo_contratacao) !== prefHom) return false;
+        const rCpf = soDigitos(row.cpf);
+        if (cpfDig.length === 11 && rCpf.length === 11 && cpfDig === rCpf) return true;
+        return Boolean(nomeNorm) && normalizarTexto(row.candidato_nome) === nomeNorm;
+      }) || lista.find((row) => {
+        const rCpf = soDigitos(row.cpf);
+        if (cpfDig.length === 11 && rCpf.length === 11 && cpfDig === rCpf) return true;
+        return Boolean(nomeNorm) && normalizarTexto(row.candidato_nome) === nomeNorm;
+      }) || null;
+
+      const idx = atuais.findIndex((row) => {
+        if (normalizarTexto(row.tipo_exame) !== tipoNorm) return false;
+        const rCpf = soDigitos(row.cpf);
+        if (cpfDig.length === 11 && rCpf.length === 11 && cpfDig === rCpf) return true;
+        return Boolean(nomeNorm) && normalizarTexto(row.colaborador_nome) === nomeNorm;
+      });
+
+      if (idx >= 0) {
+        const cur = atuais[idx];
+        const statusMerged = (RANK_STATUS_EXAME[ex.status] || 1) > (RANK_STATUS_EXAME[cur.status] || 1)
+          ? ex.status
+          : cur.status;
+        const { exame: salvo, contratacaoAtualizada } = await salvarExameBanco({
+          ...cur,
+          contratacao_id: cur.contratacao_id || contMatch?.id || null,
+          funcionario_id: cur.funcionario_id || contMatch?.funcionario_id || null,
+          empresa_id: cur.empresa_id || contMatch?.empresa_id || null,
+          cpf: soDigitos(cur.cpf).length === 11 ? cur.cpf : (ex.cpf || cur.cpf),
+          telefone: cur.telefone || ex.telefone || '',
+          empresa_nome: cur.empresa_nome || ex.empresa_nome || '',
+          status: statusMerged,
+          clinica_nome: ex.clinica_nome || cur.clinica_nome || '',
+          clinica_endereco: ex.clinica_endereco || cur.clinica_endereco || '',
+          data_agendamento: ex.data_agendamento || cur.data_agendamento || null,
+          horario: ex.horario || cur.horario || '',
+          data_realizacao: ex.data_realizacao || cur.data_realizacao || null,
+          resultado: ex.resultado || cur.resultado || '',
+          observacoes: [...new Set([cur.observacoes, ex.observacoes].map((s) => String(s || '').trim()).filter(Boolean))].join(' | ').slice(0, 500),
+        });
+        atuais[idx] = salvo;
+        setExames((prev) => prev.map((x) => (x.id === salvo.id ? salvo : x)));
+        if (contratacaoAtualizada) {
+          setLista((prev) => prev.map((x) => (x.id === contratacaoAtualizada.id ? contratacaoAtualizada : x)));
+        }
+        atualizados += 1;
+      } else {
+        const { exame: salvo, contratacaoAtualizada } = await salvarExameBanco({
+          ...ex,
+          contratacao_id: contMatch?.id || null,
+          funcionario_id: contMatch?.funcionario_id || null,
+          empresa_id: contMatch?.empresa_id || null,
+        });
+        atuais.unshift(salvo);
+        setExames((prev) => [salvo, ...prev]);
+        if (contratacaoAtualizada) {
+          setLista((prev) => prev.map((x) => (x.id === contratacaoAtualizada.id ? contratacaoAtualizada : x)));
+        }
+        novos += 1;
+      }
+    }
+
+    toast.info(`Exames (ASO): ${novos} novo(s) e ${atualizados} atualizado(s).`);
+  }
+
+  async function salvarExameEditado(exameAtualizado) {
+    try {
+      const { exame: salvo, contratacaoAtualizada } = await salvarExameBanco(exameAtualizado);
+      setExames((prev) => {
+        const existe = prev.some((x) => x.id === salvo.id);
+        return existe ? prev.map((x) => (x.id === salvo.id ? salvo : x)) : [salvo, ...prev];
+      });
+      if (contratacaoAtualizada) {
+        setLista((prev) => prev.map((x) => (x.id === contratacaoAtualizada.id ? contratacaoAtualizada : x)));
+        toast.info('ASO marcado automaticamente como entregue na homologação vinculada!');
+      }
+      return salvo;
+    } catch (err) {
+      console.error('Erro ao salvar exame:', err);
+      toast.error('Não consegui salvar o exame ASO.');
+      throw err;
+    }
+  }
+
+  async function salvarNovoExameManual() {
+    if (!novoExameForm.colaborador_nome.trim()) {
+      toast.error('Informe o nome do colaborador.');
+      return;
+    }
+    try {
+      const salvo = await salvarExameEditado(novoExameForm);
+      setNovoExameForm(exameEmBranco());
+      setModalNovoExame(false);
+      setFilaAtiva('exames');
+      setExameSelecionadoId(salvo.id);
+      toast.success('Exame ASO cadastrado!');
+    } catch {
+      // toast já exibido
+    }
+  }
+
+  async function excluirExame(exame) {
+    if (!window.confirm(`Excluir o exame ASO de ${exame.colaborador_nome}?`)) return;
+    try {
+      await excluirExameBanco(exame.id);
+      setExames((prev) => prev.filter((x) => x.id !== exame.id));
+      if (exameSelecionadoId === exame.id) setExameSelecionadoId(null);
+      toast.success('Exame removido.');
+    } catch {
+      toast.error('Não consegui remover o exame.');
+    }
+  }
+
+  function copiarWhatsAppExame(exame) {
+    const msg = gerarMensagemWhatsAppExame(exame);
+    navigator.clipboard.writeText(msg).then(
+      () => toast.success('Lembrete de ASO copiado para WhatsApp!'),
+      () => toast.error('Não consegui copiar.'),
+    );
+  }
+
+  function abrirModalEmailExame(exame) {
+    const modelo = gerarEmailCobrancaExame(exame);
+    const sugestoes = sugerirDestinatariosEmail(
+      { empresa_nome: exame.empresa_nome, email_origem: exame.email_origem },
+      { empresas, tomadores, emailsSetores: configHomolog.setores_emails },
+    );
+    const paraInicial =
+      exame.email_origem && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(exame.email_origem.trim())
+        ? exame.email_origem.trim()
+        : (sugestoes[0]?.email || '');
+    setModalEmail({
+      tipoEmail: 'exame',
+      exame,
+      item: exame.contratacao_id ? lista.find((x) => x.id === exame.contratacao_id) || null : null,
+      aba: 'cobranca',
+      candidato: `${exame.colaborador_nome} (ASO ${exame.tipo_exame})`,
+      para: paraInicial,
+      cc: configHomolog.cc_padrao || CC_PADRAO_HOMOLOGACAO,
+      sugestoes,
+      assunto: modelo.assunto,
+      corpo: modelo.corpo,
+      cobranca: modelo,
+      entrega: modelo,
+    });
+  }
+
+  async function abrirOuCriarExameDoProcesso(item) {
+    const cpfDig = soDigitos(item.cpf);
+    const nomeNorm = normalizarTexto(item.candidato_nome);
+    const tipoExame = ehHomologacao(item.tipo_contratacao) ? 'Demissional' : 'Admissional';
+
+    const existente = exames.find((e) => e.contratacao_id === item.id) ||
+      exames.find((e) => {
+        if (e.tipo_exame !== tipoExame) return false;
+        const rCpf = soDigitos(e.cpf);
+        if (cpfDig.length === 11 && rCpf.length === 11 && cpfDig === rCpf) return true;
+        return Boolean(nomeNorm) && normalizarTexto(e.colaborador_nome) === nomeNorm;
+      });
+
+    if (existente) {
+      setSelecionadoId(null);
+      setExameSelecionadoId(existente.id);
+      return;
+    }
+
+    const conf = confrontarDocumentosLegais(item.documentos_entregues, item.tipo_contratacao, item);
+    const dispensadoNr7 = tipoExame === 'Demissional' && conf.diasVinculo !== null && conf.diasVinculo <= 135;
+
+    try {
+      const salvo = await salvarExameEditado({
+        contratacao_id: item.id,
+        funcionario_id: item.funcionario_id || null,
+        empresa_id: item.empresa_id || null,
+        colaborador_nome: item.candidato_nome,
+        cpf: item.cpf || '',
+        telefone: item.telefone || '',
+        empresa_nome: item.empresa_nome || '',
+        tipo_exame: tipoExame,
+        status: dispensadoNr7 ? 'dispensado' : 'solicitar',
+        observacoes: dispensadoNr7
+          ? `Dispensado automaticamente pela NR-7 (vínculo de ${conf.diasVinculo} dia(s)).`
+          : '',
+      });
+      setSelecionadoId(null);
+      setExameSelecionadoId(salvo.id);
+      toast.success(dispensadoNr7 ? 'ASO criado como Dispensado (NR-7)!' : 'ASO criado na fila de Exames!');
+    } catch {
+      // toast já exibido
+    }
+  }
+
   function aplicarAtalho(id) {
     const { inicio, fim } = calcularPeriodoAtalho(id);
     setStartDateBr(inicio);
@@ -615,10 +1074,14 @@ export default function Contratacoes() {
 
       if (resultadoFinal) {
         const idsAfetados = await importarCandidatosExtraidos(resultadoFinal.candidatos || []);
+        if (Array.isArray(resultadoFinal.exames) && resultadoFinal.exames.length > 0) {
+          await importarExamesExtraidos(resultadoFinal.exames);
+        }
         if (assuntoBusca) {
           setResultadoAssunto({ termo: assuntoBusca, ids: idsAfetados });
           setAbaLista('todas');
           setFiltroFluxo('todos');
+          setFilaAtiva('todos');
           setBusca('');
         } else {
           setResultadoAssunto(null);
@@ -653,6 +1116,9 @@ export default function Contratacoes() {
         return;
       }
       await importarCandidatosExtraidos(data?.candidatos || []);
+      if (Array.isArray(data?.exames) && data.exames.length > 0) {
+        await importarExamesExtraidos(data.exames);
+      }
       setTextoEmail('');
       setModalTexto(false);
     } catch (err) {
@@ -1002,25 +1468,54 @@ export default function Contratacoes() {
     }
   }
 
-  const filtrados = lista.filter((item) => {
-    if (resultadoAssunto && !resultadoAssunto.ids.includes(item.id)) {
-      return false;
+  const contagensFila = useMemo(() => {
+    const c = { todos: lista.length, pd: 0, desligamento: 0, admissao: 0, exames: exames.length, examesAbertos: 0 };
+    for (const it of lista) {
+      const f = filaDoProcesso(it);
+      c[f] += 1;
     }
-    if (filtroFluxo !== 'todos' && categoriaProcesso(item.tipo_contratacao) !== filtroFluxo) {
-      return false;
+    for (const ex of exames) {
+      if (['solicitar', 'encaminhado', 'agendado', 'faltou'].includes(ex.status)) {
+        c.examesAbertos += 1;
+      }
     }
-    const temRes = Boolean(String(item.ressalva_pos_homologacao || '').trim());
-    const encerrado = item.status === 'homologado' || item.status === 'remoto';
-    if (abaLista === 'atencao') {
-      if (item.status === 'cancelado' || (encerrado && !temRes)) return false;
-    } else if (abaLista === 'concluidas') {
-      if (!encerrado || temRes) return false;
-    }
-    if (!qBusca) return true;
-    return normalizarTexto([item.candidato_nome, item.cpf, item.empresa_nome, item.cargo, item.cidade, item.matricula].join(' ')).includes(qBusca);
-  });
+    return c;
+  }, [lista, exames]);
+
+  const filtrados = ordenarPorUrgencia(
+    lista.filter((item) => {
+      if (resultadoAssunto && !resultadoAssunto.ids.includes(item.id)) {
+        return false;
+      }
+      if (filaAtiva !== 'todos' && filaAtiva !== 'exames' && filaDoProcesso(item) !== filaAtiva) {
+        return false;
+      }
+      if (filtroFluxo !== 'todos' && categoriaProcesso(item.tipo_contratacao) !== filtroFluxo) {
+        return false;
+      }
+      const temRes = Boolean(String(item.ressalva_pos_homologacao || '').trim());
+      const encerrado = item.status === 'homologado' || item.status === 'remoto';
+      if (abaLista === 'atencao') {
+        if (item.status === 'cancelado' || (encerrado && !temRes)) return false;
+      } else if (abaLista === 'concluidas') {
+        if (!encerrado || temRes) return false;
+      }
+      if (!qBusca) return true;
+      return normalizarTexto([item.candidato_nome, item.cpf, item.empresa_nome, item.cargo, item.cidade, item.matricula].join(' ')).includes(qBusca);
+    }),
+  );
+
+  const examesFiltrados = ordenarExamesPorUrgencia(
+    exames.filter((ex) => {
+      if (!qBusca) return true;
+      return normalizarTexto([ex.colaborador_nome, ex.cpf, ex.empresa_nome, ex.clinica_nome, ex.tipo_exame].join(' ')).includes(qBusca);
+    }),
+  );
+
+  const exameSelecionado = exameSelecionadoId ? exames.find((x) => x.id === exameSelecionadoId) || null : null;
 
   function abrirGaveta(id, aba = 'checklist') {
+    setExameSelecionadoId(null);
     setSelecionadoId(id);
     setAbaDetalhe(aba);
     setStatusMenuId(null);
@@ -1029,6 +1524,7 @@ export default function Contratacoes() {
   function limparFiltros({ focarAssunto = false } = {}) {
     setBusca('');
     setAbaLista('todas');
+    setFilaAtiva('todos');
     setFiltroFluxo('todos');
     setFiltroAssunto('');
     setResultadoAssunto(null);
@@ -1042,6 +1538,7 @@ export default function Contratacoes() {
   const temFiltroAtivo = Boolean(
     busca.trim() ||
       abaLista !== 'todas' ||
+      filaAtiva !== 'todos' ||
       filtroFluxo !== 'todos' ||
       filtroAssunto.trim() ||
       resultadoAssunto ||
@@ -1057,18 +1554,25 @@ export default function Contratacoes() {
         description="Acompanhamento de documentos e prazos."
         actions={
           <div className="flex items-center gap-2">
-            <Button
-              onClick={() => {
-                setPainelSyncAberto((v) => {
-                  const proximo = !v;
-                  if (proximo) setTimeout(() => assuntoInputRef.current?.focus(), 0);
-                  return proximo;
-                });
-              }}
-            >
-              <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
-              {consultandoEmail ? 'Sincronizando...' : 'Sincronizar E-mails'}
-            </Button>
+            {filaAtiva === 'exames' ? (
+              <Button onClick={() => setModalNovoExame(true)}>
+                <Plus className="h-4 w-4" />
+                Novo exame
+              </Button>
+            ) : (
+              <Button
+                onClick={() => {
+                  setPainelSyncAberto((v) => {
+                    const proximo = !v;
+                    if (proximo) setTimeout(() => assuntoInputRef.current?.focus(), 0);
+                    return proximo;
+                  });
+                }}
+              >
+                <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
+                {consultandoEmail ? 'Sincronizando...' : 'Sincronizar E-mails'}
+              </Button>
+            )}
             <Button
               variant="secondary"
               onClick={() => {
@@ -1106,6 +1610,17 @@ export default function Contratacoes() {
                     >
                       <Plus className="h-4 w-4 text-slate-500" />
                       Novo cadastro manual
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuMaisAberto(false);
+                        setModalNovoExame(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-slate-50"
+                    >
+                      <Stethoscope className="h-4 w-4 text-sky-600" />
+                      Novo exame ASO
                     </button>
                     <button
                       type="button"
@@ -1547,8 +2062,222 @@ export default function Contratacoes() {
         </div>
       )}
 
+      {/* Filas discretas */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {[
+          { id: 'todos', label: 'Todos', count: contagensFila.todos },
+          { id: 'pd', label: 'PD', count: contagensFila.pd },
+          { id: 'desligamento', label: 'Desligamentos', count: contagensFila.desligamento },
+          {
+            id: 'exames',
+            label: 'Exames (ASO)',
+            count: contagensFila.exames,
+            alerta: contagensFila.examesAbertos > 0,
+          },
+          { id: 'admissao', label: 'Admissões', count: contagensFila.admissao },
+        ].map((f) => {
+          const ativa = filaAtiva === f.id;
+          return (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => {
+                setFilaAtiva(f.id);
+                setResultadoAssunto(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                ativa
+                  ? 'bg-ink text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70 hover:text-ink'
+              }`}
+            >
+              {f.alerta && !ativa && <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />}
+              <span>{f.label}</span>
+              <span className={`tabular-nums ${ativa ? 'text-slate-300' : 'text-slate-400'}`}>
+                {f.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Lista minimalista com 3 abas underline */}
       <Panel bodyClassName="p-0">
+        {filaAtiva === 'exames' ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft px-5 py-2.5">
+              <span className="inline-flex items-center gap-2 text-sm font-medium text-ink">
+                <Stethoscope className="h-4 w-4 text-sky-600" />
+                Exames Médicos (ASO)
+                <span className="text-xs font-normal text-slate-400 tabular-nums">
+                  {examesFiltrados.length}
+                </span>
+              </span>
+              <div className="flex items-center gap-2">
+                <div className="relative w-52 sm:w-64">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={busca}
+                    onChange={(e) => setBusca(e.target.value)}
+                    placeholder="Buscar colaborador, clínica ou CPF..."
+                    className="h-8 w-full rounded-lg border border-transparent bg-slate-100/80 pl-8 pr-7 text-xs text-ink placeholder:text-slate-400 focus:border-line focus:bg-white focus:outline-none"
+                  />
+                  {busca && (
+                    <button
+                      type="button"
+                      onClick={() => setBusca('')}
+                      className="absolute right-2 top-2 rounded text-slate-400 hover:text-ink"
+                      title="Limpar busca"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => setModalNovoExame(true)}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Novo
+                </Button>
+              </div>
+            </div>
+
+            {carregando ? (
+              <p className="p-8 text-sm text-slate-400">Carregando...</p>
+            ) : examesFiltrados.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 p-8 text-sm text-slate-500">
+                <span>Nenhum exame médico (ASO) registrado nesta visualização.</span>
+                <Button size="sm" variant="secondary" onClick={() => setModalNovoExame(true)}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Cadastrar exame
+                </Button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-line-soft text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="px-5 py-2.5">Colaborador</th>
+                      <th className="px-5 py-2.5">Clínica &amp; Data</th>
+                      <th className="px-5 py-2.5">Situação</th>
+                      <th className="px-5 py-2.5 text-right"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line-soft">
+                    {examesFiltrados.map((ex) => {
+                      const st = STATUS_EXAME.find((s) => s.id === ex.status) || STATUS_EXAME[0];
+                      const menuAberto = statusExameMenuId === ex.id;
+                      const dataFmt = ex.status === 'realizado' && ex.data_realizacao
+                        ? formatarDataBr(ex.data_realizacao)
+                        : ex.data_agendamento
+                          ? `${formatarDataBr(ex.data_agendamento)}${ex.horario ? ` · ${ex.horario}` : ''}`
+                          : 'A agendar';
+                      return (
+                        <tr
+                          key={ex.id}
+                          onClick={() => {
+                            setSelecionadoId(null);
+                            setExameSelecionadoId(ex.id);
+                          }}
+                          className={`group cursor-pointer transition-colors ${
+                            exameSelecionadoId === ex.id ? 'bg-slate-50' : 'hover:bg-slate-50/70'
+                          }`}
+                        >
+                          <td className="px-5 py-3.5 align-middle">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-ink">{ex.colaborador_nome}</span>
+                              {ex.resultado && (
+                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                                  {ex.resultado}
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                              {[ex.empresa_nome || null, ex.tipo_exame].filter(Boolean).join(' · ')}
+                            </p>
+                          </td>
+                          <td className="px-5 py-3.5 align-middle">
+                            <div className={`text-xs tabular-nums ${ex.data_agendamento || ex.data_realizacao ? 'text-slate-700' : 'text-slate-400'}`}>
+                              {dataFmt}
+                            </div>
+                            {ex.clinica_nome && (
+                              <div className="mt-0.5 truncate text-[11px] text-slate-500 max-w-[220px]">
+                                {ex.clinica_nome}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-5 py-3.5 align-middle">
+                            <div className="relative inline-block" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => setStatusExameMenuId(menuAberto ? null : ex.id)}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-inset ring-line transition-colors hover:bg-slate-50"
+                                aria-haspopup="menu"
+                                aria-expanded={menuAberto}
+                              >
+                                <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
+                                {st.label}
+                              </button>
+                              {menuAberto && (
+                                <div className="absolute left-0 top-full z-30 mt-1 w-40 overflow-hidden rounded-lg border border-line bg-white p-1 shadow-lg">
+                                  {STATUS_EXAME.map((opt) => (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setStatusExameMenuId(null);
+                                        salvarExameEditado({ ...ex, status: opt.id });
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                    >
+                                      <span className={`h-1.5 w-1.5 rounded-full ${opt.dot}`} />
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5 text-right align-middle" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => copiarWhatsAppExame(ex)}
+                                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+                                title="Copiar lembrete WhatsApp"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => abrirModalEmailExame(ex)}
+                                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+                                title="Enviar e-mail"
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelecionadoId(null);
+                                  setExameSelecionadoId(ex.id);
+                                }}
+                                className="rounded-md p-1 text-slate-300 group-hover:text-slate-500"
+                                title="Abrir detalhes"
+                              >
+                                <ChevronRight className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        ) : (
+        <>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft px-5">
           <div className="flex items-center gap-6" role="tablist" aria-label="Filtrar homologações">
             {[
@@ -1835,6 +2564,8 @@ export default function Contratacoes() {
             </table>
           </div>
         )}
+        </>
+        )}
       </Panel>
 
       {/* Gaveta Lateral (Drawer) */}
@@ -2034,27 +2765,37 @@ export default function Contratacoes() {
                     item={item}
                     onSalvar={atualizarItem}
                     extraAtivosAcoes={
-                      String(item.ativos_info || '').trim() ? (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => abrirModalDevolucaoEstoque(item)}
-                          >
-                            <Package className="h-3.5 w-3.5 text-emerald-600" />
-                            Devolver ao Estoque
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={acaoIntegracaoId === `rev-${item.id}`}
-                            onClick={() => gerarLogisticaReversa(item)}
-                          >
-                            <Truck className="h-3.5 w-3.5 text-indigo-600" />
-                            Logística Reversa
-                          </Button>
-                        </>
-                      ) : null
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => abrirOuCriarExameDoProcesso(item)}
+                        >
+                          <Stethoscope className="h-3.5 w-3.5 text-sky-600" />
+                          Agendar / ver Exame ASO
+                        </Button>
+                        {String(item.ativos_info || '').trim() && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => abrirModalDevolucaoEstoque(item)}
+                            >
+                              <Package className="h-3.5 w-3.5 text-emerald-600" />
+                              Devolver ao Estoque
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={acaoIntegracaoId === `rev-${item.id}`}
+                              onClick={() => gerarLogisticaReversa(item)}
+                            >
+                              <Truck className="h-3.5 w-3.5 text-indigo-600" />
+                              Logística Reversa
+                            </Button>
+                          </>
+                        )}
+                      </>
                     }
                   />
                 )}
@@ -2154,6 +2895,148 @@ export default function Contratacoes() {
           </div>
         );
       })()}
+
+      {/* Gaveta Lateral Exame ASO */}
+      {exameSelecionado && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div
+            className="fixed inset-0 bg-slate-950/25 backdrop-blur-[1px]"
+            onClick={() => setExameSelecionadoId(null)}
+          />
+          <aside className="relative z-10 flex h-full w-full max-w-xl flex-col bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-4 border-b border-line-soft px-6 py-5">
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-700">
+                  <Stethoscope className="h-3.5 w-3.5" />
+                  Exame ASO · {exameSelecionado.tipo_exame}
+                </span>
+                <h2 className="mt-0.5 truncate text-lg font-semibold text-ink">
+                  {exameSelecionado.colaborador_nome}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExameSelecionadoId(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+                title="Fechar (Esc)"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-6 py-5">
+              <PainelExameAso
+                key={exameSelecionado.id}
+                exame={exameSelecionado}
+                onSalvar={salvarExameEditado}
+                onExcluir={excluirExame}
+                onWhatsApp={copiarWhatsAppExame}
+                onEmail={abrirModalEmailExame}
+              />
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Modal Novo Exame ASO */}
+      {modalNovoExame && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
+              <h3 className="text-base font-semibold text-ink">Novo Exame Médico (ASO)</h3>
+              <button type="button" onClick={() => setModalNovoExame(false)} className="rounded p-1 text-slate-400 hover:bg-slate-100">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 p-5 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-slate-600">Colaborador</label>
+                <input
+                  type="text"
+                  value={novoExameForm.colaborador_nome}
+                  onChange={(e) => setNovoExameForm((p) => ({ ...p, colaborador_nome: e.target.value }))}
+                  className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Tipo de exame</label>
+                <select
+                  value={novoExameForm.tipo_exame}
+                  onChange={(e) => setNovoExameForm((p) => ({ ...p, tipo_exame: e.target.value }))}
+                  className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm"
+                >
+                  {TIPOS_EXAME.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Situação</label>
+                <select
+                  value={novoExameForm.status}
+                  onChange={(e) => setNovoExameForm((p) => ({ ...p, status: e.target.value }))}
+                  className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm"
+                >
+                  {STATUS_EXAME.map((s) => (
+                    <option key={s.id} value={s.id}>{s.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">CPF</label>
+                <input
+                  type="text"
+                  value={novoExameForm.cpf}
+                  onChange={(e) => setNovoExameForm((p) => ({ ...p, cpf: e.target.value }))}
+                  className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Cliente / Empresa</label>
+                <input
+                  type="text"
+                  value={novoExameForm.empresa_nome}
+                  onChange={(e) => setNovoExameForm((p) => ({ ...p, empresa_nome: e.target.value }))}
+                  className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-slate-600">Clínica</label>
+                <input
+                  type="text"
+                  value={novoExameForm.clinica_nome}
+                  onChange={(e) => setNovoExameForm((p) => ({ ...p, clinica_nome: e.target.value }))}
+                  className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Data agendada</label>
+                <InputDataBr
+                  value={novoExameForm.data_agendamento}
+                  onChange={(iso) => setNovoExameForm((p) => ({ ...p, data_agendamento: iso }))}
+                  className="h-9 w-full rounded-lg border border-line px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Horário</label>
+                <input
+                  type="text"
+                  value={novoExameForm.horario}
+                  onChange={(e) => setNovoExameForm((p) => ({ ...p, horario: e.target.value }))}
+                  placeholder="08:30"
+                  className="h-9 w-full rounded-lg border border-line px-3 text-sm tabular-nums"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-line-soft px-5 py-4">
+              <Button variant="secondary" onClick={() => setModalNovoExame(false)}>Cancelar</Button>
+              <Button onClick={salvarNovoExameManual}>
+                <Save className="h-4 w-4" />
+                Salvar Exame
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Colar E-mail */}
       {modalTexto && (
@@ -2333,7 +3216,7 @@ export default function Contratacoes() {
               </button>
             </div>
             <div className="space-y-3 p-5">
-              {modalEmail.item && ehHomologacao(modalEmail.item.tipo_contratacao) && (
+              {modalEmail.tipoEmail !== 'exame' && modalEmail.item && ehHomologacao(modalEmail.item.tipo_contratacao) && (
                 <div className="inline-flex rounded-lg border border-line bg-slate-50 p-0.5">
                   <button
                     type="button"

@@ -1642,3 +1642,298 @@ export async function excluirSolicitacaoCorreiosBanco(id) {
   const { error } = await supabase.from('solicitacoes_correios').delete().eq('id', id);
   if (error) throw error;
 }
+
+export const TIPOS_EXAME = [
+  'Admissional',
+  'Demissional',
+  'Periódico',
+  'Retorno ao Trabalho',
+  'Mudança de Função',
+];
+
+export const STATUS_EXAME = [
+  { id: 'solicitar', label: 'Solicitar', dot: 'bg-amber-500' },
+  { id: 'encaminhado', label: 'Encaminhado', dot: 'bg-sky-500' },
+  { id: 'agendado', label: 'Agendado', dot: 'bg-indigo-500' },
+  { id: 'faltou', label: 'Faltou', dot: 'bg-rose-500' },
+  { id: 'realizado', label: 'Realizado', dot: 'bg-emerald-500' },
+  { id: 'dispensado', label: 'Dispensado NR-7', dot: 'bg-slate-400' },
+  { id: 'cancelado', label: 'Cancelado', dot: 'bg-slate-300' },
+];
+
+export function filaDoProcesso(item) {
+  const tipo = String(item?.tipo_contratacao || '').trim();
+  if (tipo === 'Homologação (PD)') return 'pd';
+  if (ehHomologacao(tipo)) return 'desligamento';
+  return 'admissao';
+}
+
+function tsDataIsoAsc(iso) {
+  const dt = parseIsoParaDate(iso);
+  return dt ? dt.getTime() : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Ordena automaticamente os processos por urgência:
+ * 0. CLT 10d vencido -> 1. CLT urgente / semáforo vermelho -> 2. Pendentes/Aptos
+ * 3. Encerrados com ressalva -> 4. Encerrados sem ressalva -> 5. Cancelados.
+ */
+export function ordenarPorUrgencia(lista = [], referencia = new Date()) {
+  const itens = Array.isArray(lista) ? [...lista] : [];
+  return itens
+    .map((item) => {
+      const status = item?.status || 'pendente';
+      const encerrado = status === 'homologado' || status === 'remoto';
+      const temRessalva = Boolean(String(item?.ressalva_pos_homologacao || '').trim());
+      const prazoClt = calcularPrazoClt10Dias(item, referencia);
+      const sem = avaliarSemaforoHomologacao(item, referencia);
+
+      let grupo = 2;
+      let sub = tsDataIsoAsc(item?.data_homologacao || item?.data_limite_docs || item?.data_admissao);
+
+      if (status === 'cancelado') {
+        grupo = 5;
+        sub = 0;
+      } else if (encerrado && !temRessalva) {
+        grupo = 4;
+        const dtHom = parseIsoParaDate(item?.data_homologacao);
+        sub = dtHom ? -dtHom.getTime() : 0;
+      } else if (encerrado && temRessalva) {
+        grupo = 3;
+        const dtHom = parseIsoParaDate(item?.data_homologacao);
+        sub = dtHom ? -dtHom.getTime() : 0;
+      } else if (prazoClt?.vencido) {
+        grupo = 0;
+        sub = prazoClt.diasRestantesClt;
+      } else if (prazoClt?.urgente || sem.nivel === 'vermelho') {
+        grupo = 1;
+        sub = prazoClt?.urgente
+          ? prazoClt.diasRestantesClt
+          : (sem.diasRestantes ?? 999);
+      }
+      return { item, grupo, sub };
+    })
+    .sort((a, b) => {
+      if (a.grupo !== b.grupo) return a.grupo - b.grupo;
+      if (a.sub !== b.sub) return a.sub - b.sub;
+      return String(a.item?.candidato_nome || '').localeCompare(
+        String(b.item?.candidato_nome || ''),
+        'pt-BR',
+      );
+    })
+    .map((x) => x.item);
+}
+
+/**
+ * Ordena a fila de exames médicos (ASO) por prioridade operacional.
+ */
+export function ordenarExamesPorUrgencia(exames = [], referencia = new Date()) {
+  const hoje = new Date(referencia.getFullYear(), referencia.getMonth(), referencia.getDate()).getTime();
+  const pesoStatus = {
+    faltou: 0,
+    solicitar: 1,
+    encaminhado: 2,
+    agendado: 3,
+    realizado: 4,
+    dispensado: 5,
+    cancelado: 6,
+  };
+  return (Array.isArray(exames) ? [...exames] : []).sort((a, b) => {
+    const pa = pesoStatus[a?.status] ?? 3;
+    const pb = pesoStatus[b?.status] ?? 3;
+    if (pa !== pb) return pa - pb;
+
+    if (a?.status === 'agendado' && b?.status === 'agendado') {
+      const ta = tsDataIsoAsc(a?.data_agendamento);
+      const tb = tsDataIsoAsc(b?.data_agendamento);
+      const aVenc = ta < hoje;
+      const bVenc = tb < hoje;
+      if (aVenc !== bVenc) return aVenc ? -1 : 1;
+      if (ta !== tb) return ta - tb;
+    } else if (a?.status === 'realizado' && b?.status === 'realizado') {
+      const ra = parseIsoParaDate(a?.data_realizacao)?.getTime() || 0;
+      const rb = parseIsoParaDate(b?.data_realizacao)?.getTime() || 0;
+      if (ra !== rb) return rb - ra;
+    }
+
+    return String(a?.colaborador_nome || '').localeCompare(
+      String(b?.colaborador_nome || ''),
+      'pt-BR',
+    );
+  });
+}
+
+export function gerarMensagemWhatsAppExame(exame) {
+  const nome = exame?.colaborador_nome || 'Colaborador(a)';
+  const tipo = exame?.tipo_exame || 'ASO';
+  const dataAg = exame?.data_agendamento ? formatarDataBr(exame.data_agendamento) : '';
+  const horario = String(exame?.horario || '').trim();
+  const clinica = String(exame?.clinica_nome || '').trim();
+  const endereco = String(exame?.clinica_endereco || '').trim();
+
+  if (exame?.status === 'realizado') {
+    const dtReal = exame?.data_realizacao ? formatarDataBr(exame.data_realizacao) : '';
+    return [
+      `*ASO ${tipo} — Realizado*`,
+      `• Colaborador: ${nome}`,
+      ...(dtReal ? [`• Data: ${dtReal}`] : []),
+      ...(exame?.resultado ? [`• Resultado: ${exame.resultado}`] : []),
+    ].join('\n');
+  }
+
+  if (exame?.status === 'dispensado') {
+    return [
+      `*ASO ${tipo} — Dispensado (NR-7)*`,
+      `• Colaborador: ${nome}`,
+      'Dispensado conforme regra de prazo da NR-7 (vínculo dentro do período de validade do último exame).',
+    ].join('\n');
+  }
+
+  const cabecalho = exame?.status === 'faltou'
+    ? `*Reagendamento de Exame Médico (ASO ${tipo})*`
+    : `*Lembrete de Exame Médico (ASO ${tipo})*`;
+
+  const intro = exame?.status === 'faltou'
+    ? `Olá, ${nome}. Identificamos sua ausência no exame médico. Por favor, nos confirme a melhor data/horário para reagendarmos:`
+    : `Olá, ${nome}! Seguem as informações do seu exame ocupacional (${tipo}):`;
+
+  return [
+    cabecalho,
+    intro,
+    '',
+    ...(clinica ? [`• Clínica: ${clinica}`] : []),
+    ...(endereco ? [`• Endereço: ${endereco}`] : []),
+    ...(dataAg ? [`• Data: ${dataAg}${horario ? ` às ${horario}` : ''}`] : []),
+    '',
+    'Lembre-se de levar *documento oficial com foto*. Após realizar o exame, por favor nos confirme por aqui ou envie o comprovante.',
+  ].join('\n');
+}
+
+export function gerarEmailCobrancaExame(exame) {
+  const nome = exame?.colaborador_nome || 'Colaborador(a)';
+  const tipo = exame?.tipo_exame || 'Demissional';
+  const empresa = String(exame?.empresa_nome || '').trim();
+  const cpfFmt = formatarCpfExibicao(exame?.cpf);
+  const dataAg = exame?.data_agendamento ? formatarDataBr(exame.data_agendamento) : '';
+  const horario = String(exame?.horario || '').trim();
+  const clinica = String(exame?.clinica_nome || '').trim();
+  const endereco = String(exame?.clinica_endereco || '').trim();
+  const statusObj = STATUS_EXAME.find((s) => s.id === exame?.status);
+  const statusLabel = statusObj?.label || exame?.status || 'Solicitar';
+
+  const assunto = `ASO ${tipo} (${statusLabel}) — ${nome}${empresa ? ` | ${empresa}` : ''} | Tarhget Fortaleza`;
+
+  const fechamento =
+    exame?.status === 'realizado'
+      ? 'O exame consta como realizado. Solicitamos o envio do ASO assinado caso ainda não tenha sido anexado.'
+      : exame?.status === 'dispensado'
+        ? 'O exame consta como dispensado pela NR-7. Favor registrar a dispensa no processo caso aplicável.'
+        : exame?.status === 'faltou'
+          ? 'O colaborador não compareceu ao exame agendado. Solicitamos novo encaminhamento/reagendamento com prioridade.'
+          : 'Agradecemos o retorno com a confirmação do agendamento ou envio do ASO realizado para seguirmos com o processo sem atrasos.';
+
+  const corpo = [
+    'Prezados(as),',
+    '',
+    `Segue atualização / solicitação referente ao exame médico ocupacional (ASO ${tipo}):`,
+    '',
+    SEPARADOR_COMUNICACAO,
+    'DADOS DO EXAME',
+    `• Colaborador: ${nome}`,
+    ...(empresa ? [`• Cliente: ${empresa}`] : []),
+    ...(cpfFmt ? [`• CPF: ${cpfFmt}`] : []),
+    `• Tipo de exame: ${tipo}`,
+    `• Situação: ${statusLabel}`,
+    ...(clinica ? [`• Clínica: ${clinica}`] : []),
+    ...(endereco ? [`• Endereço: ${endereco}`] : []),
+    ...(dataAg ? [`• Agendamento: ${dataAg}${horario ? ` às ${horario}` : ''}`] : []),
+    ...(exame?.resultado ? [`• Resultado: ${exame.resultado}`] : []),
+    SEPARADOR_COMUNICACAO,
+    ...(exame?.observacoes ? ['', '📝 OBSERVAÇÕES', exame.observacoes] : []),
+    '',
+    fechamento,
+    '',
+    ...ASSINATURA_TARHGET,
+  ].join('\n');
+
+  return { assunto, corpo };
+}
+
+export async function listarExamesBanco() {
+  const { data, error } = await supabase
+    .from('exames_medicos')
+    .select('*')
+    .order('criado_em', { ascending: false });
+  if (error) throw error;
+  return data || [];
+}
+
+export async function salvarExameBanco(exame) {
+  const statusValido = STATUS_EXAME.some((s) => s.id === exame?.status) ? exame.status : 'solicitar';
+  const tipoValido = TIPOS_EXAME.includes(exame?.tipo_exame) ? exame.tipo_exame : 'Demissional';
+  const payload = {
+    ...(exame?.id ? { id: exame.id } : {}),
+    contratacao_id: exame?.contratacao_id || null,
+    funcionario_id: exame?.funcionario_id || null,
+    empresa_id: exame?.empresa_id || null,
+    colaborador_nome: String(exame?.colaborador_nome || '').trim(),
+    cpf: String(exame?.cpf || '').trim() || null,
+    telefone: String(exame?.telefone || '').trim() || null,
+    empresa_nome: String(exame?.empresa_nome || '').trim() || null,
+    tipo_exame: tipoValido,
+    status: statusValido,
+    clinica_nome: String(exame?.clinica_nome || '').trim() || null,
+    clinica_endereco: String(exame?.clinica_endereco || '').trim() || null,
+    data_agendamento: exame?.data_agendamento || null,
+    horario: String(exame?.horario || '').trim() || null,
+    data_realizacao: exame?.data_realizacao || null,
+    resultado: String(exame?.resultado || '').trim() || null,
+    email_origem: String(exame?.email_origem || '').trim() || null,
+    email_message_id: String(exame?.email_message_id || '').trim() || null,
+    observacoes: String(exame?.observacoes || '').trim() || null,
+    atualizado_em: new Date().toISOString(),
+  };
+
+  const { data, error } = await supabase
+    .from('exames_medicos')
+    .upsert(payload)
+    .select()
+    .single();
+  if (error) throw error;
+
+  let contratacaoAtualizada = null;
+  if (data?.status === 'realizado' && data?.contratacao_id) {
+    const { data: cont } = await supabase
+      .from('contratacoes_homologacao')
+      .select('*')
+      .eq('id', data.contratacao_id)
+      .maybeSingle();
+    if (cont) {
+      const isHom = ehHomologacao(cont.tipo_contratacao);
+      const docId =
+        data.tipo_exame === 'Demissional' && isHom
+          ? 'aso_dm'
+          : data.tipo_exame === 'Admissional' && !isHom
+            ? 'aso'
+            : '';
+      const docsAtuais = Array.isArray(cont.documentos_entregues) ? cont.documentos_entregues : [];
+      if (docId && !docsAtuais.includes(docId)) {
+        const novosDocs = [...docsAtuais, docId];
+        const { data: contUpd } = await supabase
+          .from('contratacoes_homologacao')
+          .update({ documentos_entregues: novosDocs, atualizado_em: new Date().toISOString() })
+          .eq('id', cont.id)
+          .select()
+          .single();
+        if (contUpd) contratacaoAtualizada = contUpd;
+      }
+    }
+  }
+
+  return { exame: data, contratacaoAtualizada };
+}
+
+export async function excluirExameBanco(id) {
+  const { error } = await supabase.from('exames_medicos').delete().eq('id', id);
+  if (error) throw error;
+}

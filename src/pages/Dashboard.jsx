@@ -10,6 +10,7 @@ import {
   calcularPrazoClt10Dias,
   filtrarProximasHomologacoes,
   listarContratacoesBanco,
+  listarExamesBanco,
 } from '../lib/homologacao';
 import { formatarDataBr } from '../lib/mandabem';
 import { teclaMod, abrirBuscaRapida } from '../lib/atalhos';
@@ -89,6 +90,7 @@ export default function Dashboard() {
   const [empresas, setEmpresas] = useState([]);
   const [cartasRecentes, setCartasRecentes] = useState([]);
   const [homologacoes, setHomologacoes] = useState([]);
+  const [exames, setExames] = useState([]);
   const [dashSearch, setDashSearch] = useState('');
   const deferredSearch = useDeferredValue(dashSearch);
 
@@ -98,7 +100,7 @@ export default function Dashboard() {
       try {
         const inicio = new Date();
         inicio.setDate(inicio.getDate() - DIAS_GRAFICO);
-        const [fData, pData, eData, cData, rData, hData] = await Promise.all([
+        const [fData, pData, eData, cData, rData, hData, exData] = await Promise.all([
           // Mesmo cache das outras telas: voltar ao Painel é imediato
           listarFuncionarios().then((data) => ({ data })),
           supabase.from('pdf_templates').select('id', { count: 'exact', head: true }),
@@ -106,6 +108,7 @@ export default function Dashboard() {
           supabase.from('cartas_geradas').select('id', { count: 'exact', head: true }),
           supabase.from('cartas_geradas').select('criado_em').gte('criado_em', inicio.toISOString()),
           listarContratacoesBanco().catch(() => []),
+          listarExamesBanco().catch(() => []),
         ]);
         if (cancelled) return;
         const firstError = [fData, pData, eData, cData, rData].find((r) => r.error)?.error;
@@ -116,6 +119,7 @@ export default function Dashboard() {
         setTotalDocsGerados(cData.count || 0);
         setCartasRecentes(rData.data || []);
         setHomologacoes(hData || []);
+        setExames(exData || []);
       } catch (error) {
         console.error('Erro ao carregar dashboard:', error);
         if (!cancelled) setLoadError('Não foi possível carregar os dados. Verifique a conexão e recarregue a página.');
@@ -182,8 +186,11 @@ export default function Dashboard() {
       .map((h) => ({ item: h, prazo: calcularPrazoClt10Dias(h) }))
       .filter((x) => x.prazo && (x.prazo.vencido || x.prazo.urgente))
       .sort((a, b) => a.prazo.diasRestantesClt - b.prazo.diasRestantesClt);
-    return { proximas, pendentes: pendentes.length, ressalvas: ressalvas.length, alertasClt };
-  }, [homologacoes]);
+    const examesAbertos = exames.filter((e) =>
+      ['solicitar', 'encaminhado', 'agendado', 'faltou'].includes(e.status),
+    ).length;
+    return { proximas, pendentes: pendentes.length, ressalvas: ressalvas.length, alertasClt, examesAbertos };
+  }, [homologacoes, exames]);
 
   return (
     <div>
@@ -230,10 +237,21 @@ export default function Dashboard() {
           icon={ClipboardCheck}
           className="mt-6"
           actions={
-            <Button as={Link} to="/contratacoes" size="sm" variant="secondary">
-              Abrir módulo
-              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
+            <div className="flex items-center gap-2">
+              {resumoHomolog.examesAbertos > 0 && (
+                <Link
+                  to="/contratacoes"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800 ring-1 ring-inset ring-sky-200 hover:bg-sky-100"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+                  {resumoHomolog.examesAbertos} ASO em aberto
+                </Link>
+              )}
+              <Button as={Link} to="/contratacoes" size="sm" variant="secondary">
+                Abrir módulo
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
           }
           bodyClassName="p-5"
         >

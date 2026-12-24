@@ -16,6 +16,23 @@ const TIPOS_ADMISSAO = ['CLT', 'Temporário', 'Intermitente', 'Autônomo'];
 const TIPOS_VALIDOS = [...TIPOS_HOMOLOGACAO, ...TIPOS_ADMISSAO];
 const STATUS_VALIDOS = ['pendente', 'apto', 'homologado', 'remoto', 'cancelado'];
 
+const TIPOS_EXAME_VALIDOS = [
+  'Admissional',
+  'Demissional',
+  'Periódico',
+  'Retorno ao Trabalho',
+  'Mudança de Função',
+];
+const STATUS_EXAME_VALIDOS = [
+  'solicitar',
+  'encaminhado',
+  'agendado',
+  'realizado',
+  'faltou',
+  'dispensado',
+  'cancelado',
+];
+
 const CODIGOS_DOCS_HOMOLOGACAO = [
   'termo_desligamento',
   'agendamento_homologacao',
@@ -50,8 +67,8 @@ const CODIGOS_DOCS = [...CODIGOS_DOCS_HOMOLOGACAO, ...CODIGOS_DOCS_ADMISSAO];
 const PROMPT_SISTEMA = `Você é um analista sênior de RH e Homologação da Tarhget Log Consultoria e Serviços LTDA (Fortaleza/CE).
 Você recebe uma thread cronológica de e-mails (com mensagens [RECEBIDO] da GPS/POP/Seven/Evertrade/DP/BKO e [ENVIADO PELA TARHGET]), incluindo a lista real de nomes de arquivos anexados em cada e-mail, OU um texto de e-mail colado.
 
-Extraia cada colaborador/candidato citado e responda SOMENTE com JSON válido no formato:
-{"candidatos":[{"candidato_nome":"","cpf":"","telefone":"","matricula":"","cidade":"","local_homologacao":"","empresa_nome":"","cargo":"PROMOTOR","tipo_contratacao":"Homologação (PD)","data_admissao":"","data_desligamento":"","data_limite_docs":"","data_homologacao":"","documentos_entregues":[],"status":"pendente","ativos_info":"","ressalva_pos_homologacao":"","observacoes":""}]}
+Extraia cada colaborador/candidato citado E qualquer exame médico/ASO (admissional, demissional, periódico, retorno ao trabalho ou mudança de função) citado na thread, respondendo SOMENTE com JSON válido no formato:
+{"candidatos":[{"candidato_nome":"","cpf":"","telefone":"","matricula":"","cidade":"","local_homologacao":"","empresa_nome":"","cargo":"PROMOTOR","tipo_contratacao":"Homologação (PD)","data_admissao":"","data_desligamento":"","data_limite_docs":"","data_homologacao":"","documentos_entregues":[],"status":"pendente","ativos_info":"","ressalva_pos_homologacao":"","observacoes":""}],"exames":[{"colaborador_nome":"","cpf":"","telefone":"","empresa_nome":"","tipo_exame":"Demissional","status":"encaminhado","clinica_nome":"","clinica_endereco":"","data_agendamento":"","horario":"","data_realizacao":"","resultado":"","observacoes":""}]}
 
 ### 1. CLASSIFICAÇÃO OBRIGATÓRIA DE "tipo_contratacao"
 Use EXATAMENTE um dos valores abaixo:
@@ -99,7 +116,14 @@ ${CODIGOS_DOCS_ADMISSAO.join(', ')}
 - "data_desligamento": data do desligamento/PD/TC/término do aviso no formato "YYYY-MM-DD" (ou "").
 - "ativos_info": resumo objetivo de uniformes, EPIs, crachá, celular/IMEI/chip ou logística reversa devolvidos ou pendentes (ou "").
 - "ressalva_pos_homologacao": se houver ressalva no TRCT, divergência de pagamento rescisório/KM ou nome cortado no Seguro-Desemprego, descreva em 1 frase; senão "".
-- Não inclua nomes de remetentes, assinaturas, supervisores ou analistas de RH como candidatos. Se não houver nenhum candidato/colaborador, devolva {"candidatos":[]}.`;
+- Não inclua nomes de remetentes, assinaturas, supervisores ou analistas de RH como candidatos. Se não houver nenhum candidato/colaborador nem exame, devolva {"candidatos":[],"exames":[]}.
+
+### 4. REGRAS PARA "exames" (ASO / Medicina do Trabalho / SST)
+- Registre em "exames" sempre que a thread mencionar solicitação, guia/encaminhamento para clínica, agendamento, falta, dispensa ou resultado de ASO (Admissional, Demissional, Periódico, Retorno ao Trabalho ou Mudança de Função).
+- "tipo_exame": exatamente um de "Admissional", "Demissional", "Periódico", "Retorno ao Trabalho", "Mudança de Função".
+- "status": "solicitar" (pedido ainda sem guia) | "encaminhado" (guia/encaminhamento enviado à clínica ou colaborador) | "agendado" (com data/hora confirmadas) | "faltou" (não compareceu) | "realizado" (ASO concluído/anexado/Apto/Inapto) | "dispensado" (dispensa NR-7) | "cancelado".
+- Datas em "YYYY-MM-DD" (ou ""); "horario" no formato "HH:MM" (ou ""); "resultado": "Apto", "Inapto", "Apto com restrições" ou "".
+- ATENÇÃO: mero encaminhamento/guia de exame demissional/admissional entra como status "encaminhado" (NÃO marque "realizado" nem inclua "aso_dm"/"aso" em documentos_entregues até haver confirmação de realização ou anexo do ASO!).`;
 
 interface CandidatoExtraido {
   candidato_nome: string;
@@ -124,12 +148,40 @@ interface CandidatoExtraido {
   email_origem?: string;
 }
 
+interface ExameExtraido {
+  colaborador_nome: string;
+  cpf: string;
+  telefone: string;
+  empresa_nome: string;
+  tipo_exame: string;
+  status: string;
+  clinica_nome: string;
+  clinica_endereco: string;
+  data_agendamento: string;
+  horario: string;
+  data_realizacao: string;
+  resultado: string;
+  observacoes: string;
+  email_message_id?: string;
+  email_origem?: string;
+}
+
 const RANK_STATUS: Record<string, number> = {
   pendente: 1,
   apto: 2,
   remoto: 3,
   homologado: 4,
   cancelado: 5,
+};
+
+const RANK_STATUS_EXAME: Record<string, number> = {
+  solicitar: 1,
+  encaminhado: 2,
+  agendado: 3,
+  faltou: 4,
+  realizado: 5,
+  dispensado: 6,
+  cancelado: 7,
 };
 
 function limparHtml(html: string): string {
@@ -302,7 +354,59 @@ function consolidarCandidatos(lista: CandidatoExtraido[]): CandidatoExtraido[] {
   return [...mapa.values()];
 }
 
-async function extrairComIA(texto: string, apiKey: string): Promise<CandidatoExtraido[]> {
+function consolidarExames(lista: ExameExtraido[]): ExameExtraido[] {
+  const mapa = new Map<string, ExameExtraido>();
+
+  for (const ex of lista) {
+    const cpfDig = soDigitos(ex.cpf);
+    const tipoNorm = normalizarTexto(ex.tipo_exame);
+    const chave = cpfDig.length === 11
+      ? `ex-cpf-${cpfDig}-${tipoNorm}`
+      : `ex-nome-${normalizarTexto(ex.colaborador_nome)}-${tipoNorm}`;
+
+    const existente = mapa.get(chave);
+    if (!existente) {
+      mapa.set(chave, { ...ex });
+      continue;
+    }
+
+    const statusFinal =
+      (RANK_STATUS_EXAME[ex.status] || 1) >= (RANK_STATUS_EXAME[existente.status] || 1)
+        ? ex.status
+        : existente.status;
+    const obsUnicas = [
+      ...new Set([existente.observacoes, ex.observacoes].map((s) => String(s || '').trim()).filter(Boolean)),
+    ];
+
+    mapa.set(chave, {
+      ...existente,
+      colaborador_nome:
+        ex.colaborador_nome.length > existente.colaborador_nome.length
+          ? ex.colaborador_nome
+          : existente.colaborador_nome,
+      cpf: soDigitos(existente.cpf).length === 11 ? existente.cpf : (ex.cpf || existente.cpf),
+      telefone: existente.telefone || ex.telefone,
+      empresa_nome: existente.empresa_nome || ex.empresa_nome,
+      status: statusFinal,
+      clinica_nome: ex.clinica_nome || existente.clinica_nome,
+      clinica_endereco: ex.clinica_endereco || existente.clinica_endereco,
+      data_agendamento: ex.data_agendamento || existente.data_agendamento,
+      horario: ex.horario || existente.horario,
+      data_realizacao: ex.data_realizacao || existente.data_realizacao,
+      resultado: ex.resultado || existente.resultado,
+      observacoes: obsUnicas.join(' | ').slice(0, 500),
+      email_message_id: existente.email_message_id || ex.email_message_id,
+      email_origem: existente.email_origem || ex.email_origem,
+    });
+  }
+
+  return [...mapa.values()];
+}
+
+async function extrairComIA(
+  texto: string,
+  apiKey: string,
+): Promise<{ candidatos: CandidatoExtraido[]; exames: ExameExtraido[] }> {
   const resp = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -312,7 +416,7 @@ async function extrairComIA(texto: string, apiKey: string): Promise<CandidatoExt
     },
     body: JSON.stringify({
       model: MODELO_IA,
-      max_tokens: 2400,
+      max_tokens: 2800,
       system: PROMPT_SISTEMA,
       messages: [{ role: 'user', content: texto.slice(0, 12000) }],
     }),
@@ -326,10 +430,12 @@ async function extrairComIA(texto: string, apiKey: string): Promise<CandidatoExt
   const data = await resp.json();
   const bruto = String(data?.content?.[0]?.text || '').trim();
   const match = /\{[\s\S]*\}/.exec(bruto);
-  if (!match) return [];
+  if (!match) return { candidatos: [], exames: [] };
   const parsed = JSON.parse(match[0]);
   const lista = Array.isArray(parsed?.candidatos) ? parsed.candidatos : [];
-  return lista
+  const listaExames = Array.isArray(parsed?.exames) ? parsed.exames : [];
+
+  const candidatos: CandidatoExtraido[] = lista
     .filter((c: Record<string, unknown>) => String(c?.candidato_nome || '').trim().length >= 2)
     .map((c: Record<string, unknown>) => {
       const tipoBruto = String(c.tipo_contratacao || '').trim();
@@ -361,6 +467,32 @@ async function extrairComIA(texto: string, apiKey: string): Promise<CandidatoExt
         observacoes: String(c.observacoes || '').trim(),
       };
     });
+
+  const exames: ExameExtraido[] = listaExames
+    .filter((e: Record<string, unknown>) => String(e?.colaborador_nome || '').trim().length >= 2)
+    .map((e: Record<string, unknown>) => {
+      const tipoBruto = String(e.tipo_exame || '').trim();
+      const tipo_exame = TIPOS_EXAME_VALIDOS.includes(tipoBruto) ? tipoBruto : 'Demissional';
+      const statusBruto = String(e.status || '').trim().toLowerCase();
+      const status = STATUS_EXAME_VALIDOS.includes(statusBruto) ? statusBruto : 'encaminhado';
+      return {
+        colaborador_nome: String(e.colaborador_nome || '').trim(),
+        cpf: String(e.cpf || '').trim(),
+        telefone: String(e.telefone || '').trim(),
+        empresa_nome: String(e.empresa_nome || '').trim(),
+        tipo_exame,
+        status,
+        clinica_nome: String(e.clinica_nome || '').trim(),
+        clinica_endereco: String(e.clinica_endereco || '').trim(),
+        data_agendamento: /^\d{4}-\d{2}-\d{2}$/.test(String(e.data_agendamento || '')) ? String(e.data_agendamento) : '',
+        horario: String(e.horario || '').trim(),
+        data_realizacao: /^\d{4}-\d{2}-\d{2}$/.test(String(e.data_realizacao || '')) ? String(e.data_realizacao) : '',
+        resultado: String(e.resultado || '').trim(),
+        observacoes: String(e.observacoes || '').trim(),
+      };
+    });
+
+  return { candidatos, exames };
 }
 
 Deno.serve(async (req) => {
@@ -392,8 +524,9 @@ Deno.serve(async (req) => {
     }
     try {
       const extraidos = await extrairComIA(texto, anthropicKey);
-      const candidatos = consolidarCandidatos(extraidos);
-      return resposta({ candidatos, total_emails: 1 });
+      const candidatos = consolidarCandidatos(extraidos.candidatos);
+      const exames = consolidarExames(extraidos.exames);
+      return resposta({ candidatos, exames, total_emails: 1 });
     } catch (e) {
       console.error('consultar-emails-outlook analisar_texto:', e);
       return resposta({ erro: 'Não consegui extrair os dados do texto agora.' }, 502);
@@ -441,12 +574,20 @@ Deno.serve(async (req) => {
 
       const threads = agruparEmThreads(mensagens).slice(0, 25);
       const bruto: CandidatoExtraido[] = [];
+      const examesBrutos: ExameExtraido[] = [];
 
       for (const th of threads) {
         const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey);
-        for (const c of extraidos) {
+        for (const c of extraidos.candidatos) {
           bruto.push({
             ...c,
+            email_message_id: th.idReferencia,
+            email_origem: th.remetenteResumo,
+          });
+        }
+        for (const ex of extraidos.exames) {
+          examesBrutos.push({
+            ...ex,
             email_message_id: th.idReferencia,
             email_origem: th.remetenteResumo,
           });
@@ -454,8 +595,10 @@ Deno.serve(async (req) => {
       }
 
       const consolidados = consolidarCandidatos(bruto);
+      const examesConsolidados = consolidarExames(examesBrutos);
       return resposta({
         candidatos: consolidados,
+        exames: examesConsolidados,
         total_emails: mensagens.length,
         total_threads: threads.length,
       });
@@ -541,6 +684,7 @@ Deno.serve(async (req) => {
         });
 
         const encontradosBrutos: CandidatoExtraido[] = [];
+        const examesBrutos: ExameExtraido[] = [];
         for (let i = 0; i < threads.length; i += 1) {
           const th = threads[i];
           const progressoAtual = 56 + Math.round(((i + 0.3) / Math.max(1, threads.length)) * 37);
@@ -554,12 +698,20 @@ Deno.serve(async (req) => {
             totalAnalisar: threads.length,
             analisados: i,
             candidatosEncontrados: encontradosBrutos.length,
+            examesEncontrados: examesBrutos.length,
           });
 
           const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey);
-          for (const c of extraidos) {
+          for (const c of extraidos.candidatos) {
             encontradosBrutos.push({
               ...c,
+              email_message_id: th.idReferencia,
+              email_origem: th.remetenteResumo,
+            });
+          }
+          for (const ex of extraidos.exames) {
+            examesBrutos.push({
+              ...ex,
               email_message_id: th.idReferencia,
               email_origem: th.remetenteResumo,
             });
@@ -567,20 +719,23 @@ Deno.serve(async (req) => {
         }
 
         const consolidados = consolidarCandidatos(encontradosBrutos);
+        const examesConsolidados = consolidarExames(examesBrutos);
 
         enviar({
           etapa: 'concluido',
           progresso: 100,
           titulo: 'Busca e conferência concluídas',
           detalhe: assunto
-            ? `${consolidados.length} colaborador(es) consolidado(s) para o filtro "${assunto}" (${threads.length} conversa(s)).`
-            : `${consolidados.length} colaborador(es) consolidado(s) a partir de ${threads.length} conversa(s) (INBOX + Enviados).`,
+            ? `${consolidados.length} colaborador(es) e ${examesConsolidados.length} exame(s) para "${assunto}" (${threads.length} conversa(s)).`
+            : `${consolidados.length} colaborador(es) e ${examesConsolidados.length} exame(s) a partir de ${threads.length} conversa(s) (INBOX + Enviados).`,
           totalPeriodo: totalPeriodo || mensagens.length,
           relevantes: totalRelevantes || mensagens.length,
           totalAnalisar: threads.length,
           analisados: threads.length,
           candidatosEncontrados: consolidados.length,
+          examesEncontrados: examesConsolidados.length,
           candidatos: consolidados,
+          exames: examesConsolidados,
           total_emails: mensagens.length,
           total_threads: threads.length,
         });

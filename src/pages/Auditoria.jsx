@@ -16,6 +16,7 @@ const TABELAS = {
   produtos: { singular: 'produto', label: 'Catálogo de produtos' },
   movimentacoes: { singular: 'movimentação de estoque', label: 'Movimentações' },
   contratacoes_homologacao: { singular: 'homologação/contratação', label: 'Homologações e Contratações' },
+  exames_medicos: { singular: 'exame médico (ASO)', label: 'Exames Médicos (ASO)' },
   homologacao_cobrancas: { singular: 'cobrança por e-mail', label: 'Cobranças de Homologação' },
   homologacao_config: { singular: 'configuração de homologação', label: 'Config. Homologações' },
   solicitacoes_correios: { singular: 'solicitação de correios', label: 'Logística Reversa / Correios' },
@@ -39,6 +40,7 @@ function nomeDoRegistro(evento) {
   return (
     r.nome ||
     r.candidato_nome ||
+    r.colaborador_nome ||
     r.promotor_nome ||
     r.nome_funcionario ||
     r.item_nome ||

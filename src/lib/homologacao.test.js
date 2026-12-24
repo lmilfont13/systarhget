@@ -10,12 +10,17 @@ import {
   ehHomologacao,
   enriquecerComCadastro,
   extrairDadosFuncionario,
+  filaDoProcesso,
   filtrarProximasHomologacoes,
   gerarCobrancasPorSetor,
   gerarCsvHomologacoes,
   gerarEmailCobrancaDocs,
+  gerarEmailCobrancaExame,
   gerarEmailEntregaTarhget,
   gerarMensagemCobrancaDocs,
+  gerarMensagemWhatsAppExame,
+  ordenarExamesPorUrgencia,
+  ordenarPorUrgencia,
   parsearAtivosParaEstoque,
   sugerirDestinatariosEmail,
 } from './homologacao';
@@ -525,5 +530,71 @@ describe('homologacao', () => {
     expect(itens[0]).toMatchObject({ tipo: 'Uniforme', quantidade: 3, tamanho: 'G', empresa: 'SANOFI' });
     expect(itens[1]).toMatchObject({ tipo: 'EPI', quantidade: 1, tamanho: '42' });
     expect(itens[2]).toMatchObject({ tipo: 'Celular', imei: '356789012345678' });
+  });
+
+  it('classifica filas (PD, desligamentos, admissões) e ordena por urgência CLT', () => {
+    expect(filaDoProcesso({ tipo_contratacao: 'Homologação (PD)' })).toBe('pd');
+    expect(filaDoProcesso({ tipo_contratacao: 'Homologação (DSJC)' })).toBe('desligamento');
+    expect(filaDoProcesso({ tipo_contratacao: 'Homologação (APT)' })).toBe('desligamento');
+    expect(filaDoProcesso({ tipo_contratacao: 'Homologação (TC)' })).toBe('desligamento');
+    expect(filaDoProcesso({ tipo_contratacao: 'CLT' })).toBe('admissao');
+
+    const ref = new Date(2026, 11, 20);
+    const ordenados = ordenarPorUrgencia(
+      [
+        { id: 'canc', candidato_nome: 'Cancelado', tipo_contratacao: 'Homologação (TC)', status: 'cancelado' },
+        { id: 'ok', candidato_nome: 'Concluída', tipo_contratacao: 'Homologação (PD)', status: 'homologado', data_homologacao: '2026-12-19' },
+        { id: 'res', candidato_nome: 'Com Ressalva', tipo_contratacao: 'Homologação (APT)', status: 'homologado', ressalva_pos_homologacao: 'SD cortado' },
+        { id: 'pend', candidato_nome: 'Pendente Normal', tipo_contratacao: 'Homologação (PD)', status: 'pendente', data_homologacao: '2026-12-28' },
+        { id: 'urg', candidato_nome: 'CLT Urgente', tipo_contratacao: 'Homologação (PD)', status: 'pendente', data_desligamento: '2026-12-11' },
+        { id: 'venc', candidato_nome: 'CLT Vencido', tipo_contratacao: 'Homologação (DSJC)', status: 'pendente', data_desligamento: '2026-12-05' },
+      ],
+      ref,
+    );
+    expect(ordenados.map((x) => x.id)).toEqual(['venc', 'urg', 'pend', 'res', 'ok', 'canc']);
+  });
+
+  it('ordena exames ASO por urgência e gera mensagens de WhatsApp e e-mail', () => {
+    const ref = new Date(2026, 11, 20);
+    const sorted = ordenarExamesPorUrgencia(
+      [
+        { id: 'real', colaborador_nome: 'Realizado', status: 'realizado', data_realizacao: '2026-12-18' },
+        { id: 'ag2', colaborador_nome: 'Agendado Futuro', status: 'agendado', data_agendamento: '2026-12-25' },
+        { id: 'ag1', colaborador_nome: 'Agendado Próximo', status: 'agendado', data_agendamento: '2026-12-21' },
+        { id: 'enc', colaborador_nome: 'Encaminhado', status: 'encaminhado' },
+        { id: 'sol', colaborador_nome: 'Solicitar', status: 'solicitar' },
+        { id: 'fal', colaborador_nome: 'Faltou', status: 'faltou' },
+        { id: 'dis', colaborador_nome: 'Dispensado', status: 'dispensado' },
+      ],
+      ref,
+    );
+    expect(sorted.map((x) => x.id)).toEqual(['fal', 'sol', 'enc', 'ag1', 'ag2', 'real', 'dis']);
+
+    const wa = gerarMensagemWhatsAppExame({
+      colaborador_nome: 'JOANA',
+      tipo_exame: 'Demissional',
+      status: 'agendado',
+      clinica_nome: 'Clínica Central',
+      clinica_endereco: 'Rua A, 100',
+      data_agendamento: '2026-12-22',
+      horario: '08:30',
+    });
+    expect(wa).toContain('ASO Demissional');
+    expect(wa).toContain('Clínica Central');
+    expect(wa).toContain('22/12/2026 às 08:30');
+    expect(wa).toContain('documento oficial com foto');
+
+    const mail = gerarEmailCobrancaExame({
+      colaborador_nome: 'JOANA',
+      empresa_nome: 'HERTZ',
+      cpf: '01741169348',
+      tipo_exame: 'Demissional',
+      status: 'faltou',
+      clinica_nome: 'Clínica Central',
+    });
+    expect(mail.assunto).toContain('ASO Demissional (Faltou) — JOANA');
+    expect(mail.corpo).toContain('• CPF: 017.411.693-48');
+    expect(mail.corpo).toContain('não compareceu');
+    expect(mail.corpo).toContain('Tarhget Log Consultoria e Serviços LTDA');
   });
 });
