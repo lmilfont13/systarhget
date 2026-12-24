@@ -1945,6 +1945,7 @@ export const CATEGORIAS_ASSUNTO = [
   { id: 'admissao', label: 'Admissões', badgeClass: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
   { id: 'ativos', label: 'Ativos', badgeClass: 'bg-amber-50 text-amber-800 ring-amber-200' },
   { id: 'ressalva', label: 'Ressalvas', badgeClass: 'bg-orange-50 text-orange-800 ring-orange-200' },
+  { id: 'despesa', label: 'Despesas', badgeClass: 'bg-teal-50 text-teal-800 ring-teal-200' },
   { id: 'triagem', label: 'Triagem', badgeClass: 'bg-slate-100 text-slate-600 ring-slate-200' },
 ];
 

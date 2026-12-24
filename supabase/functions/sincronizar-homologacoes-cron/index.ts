@@ -3,6 +3,7 @@
 // Autenticação dupla: header x-cron-secret (pg_cron) OU JWT admin (botão manual).
 import { clienteServico, CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 import { buscarEmailsImap, type AnexoBinario, type MensagemImap } from './imap.ts';
+import { consolidarDespesas, extrairDespesasComIA, type DespesaExtraida } from './despesas_ia.ts';
 import { enviarEmailSmtp, parsearEmails } from './smtp.ts';
 import {
   enviarBoletimWhatsApp,
@@ -1053,6 +1054,130 @@ async function salvarMergeExamesNoBanco(exames: ExameExtraido[]) {
   return { novos, atualizados };
 }
 
+const RANK_STATUS_DESPESA: Record<string, number> = {
+  lancado: 1,
+  contestada: 2,
+  programado: 3,
+  recebido: 4,
+  cancelado: 5,
+};
+
+async function salvarMergeDespesasNoBanco(despesas: DespesaExtraida[]): Promise<{ novos: number; atualizados: number }> {
+  if (despesas.length === 0) return { novos: 0, atualizados: 0 };
+  const db = clienteServico();
+  const { data: atuaisData, error } = await db
+    .from('controle_despesas')
+    .select('*')
+    .limit(500);
+  if (error) {
+    console.error('sync despesas select erro:', error);
+    return { novos: 0, atualizados: 0 };
+  }
+  const atuais = (atuaisData || []) as Record<string, unknown>[];
+  let novos = 0;
+  let atualizados = 0;
+
+  for (const d of despesas) {
+    const docDig = soDigitos(d.numero_documento);
+    const empNorm = normalizarTexto(d.empresa_nome);
+    const compNorm = normalizarTexto(d.competencia);
+
+    const encontrada = atuais.find((row) => {
+      if (d.email_message_id && row.email_message_id && row.email_message_id === d.email_message_id) {
+        if (Math.abs((Number(row.valor) || 0) - d.valor) <= 0.05 || !d.valor) return true;
+      }
+      const rDocDig = soDigitos(String(row.numero_documento || ''));
+      const rEmpNorm = normalizarTexto(String(row.empresa_nome || ''));
+      if (docDig.length >= 3 && rDocDig.length >= 3 && (docDig === rDocDig || docDig.replace(/^0+/, '') === rDocDig.replace(/^0+/, ''))) {
+        if (!empNorm || !rEmpNorm || empNorm === rEmpNorm || Math.abs((Number(row.valor) || 0) - d.valor) <= 0.05) {
+          return true;
+        }
+      }
+      if (empNorm && rEmpNorm && empNorm === rEmpNorm && d.valor > 0 && Math.abs((Number(row.valor) || 0) - d.valor) <= 0.05) {
+        const rCompNorm = normalizarTexto(String(row.competencia || ''));
+        if (compNorm && rCompNorm && compNorm === rCompNorm) return true;
+      }
+      return false;
+    });
+
+    if (encontrada) {
+      const rankAtual = RANK_STATUS_DESPESA[String(encontrada.status || 'lancado')] || 1;
+      const rankNovo = RANK_STATUS_DESPESA[d.status] || 1;
+      const patch: Record<string, unknown> = {};
+      if (rankNovo > rankAtual) patch.status = d.status;
+      for (const campo of [
+        'tomador_razao',
+        'contato_nome',
+        'contato_email',
+        'contato_telefone',
+        'competencia',
+        'numero_documento',
+        'data_vencimento',
+        'data_programada',
+        'data_recebimento',
+        'forma_pagamento',
+        'email_message_id',
+        'email_origem',
+      ] as const) {
+        const atualVal = String(encontrada[campo] || '').trim();
+        const novoVal = String(d[campo] || '').trim();
+        if (!atualVal && novoVal) patch[campo] = novoVal;
+      }
+      if ((Number(encontrada.valor_recebido) || 0) === 0 && d.valor_recebido > 0) {
+        patch.valor_recebido = d.valor_recebido;
+      }
+      if ((Number(encontrada.valor) || 0) === 0 && d.valor > 0) {
+        patch.valor = d.valor;
+      }
+      if (Object.keys(patch).length > 0) {
+        patch.atualizado_em = new Date().toISOString();
+        const { error: errUpd } = await db
+          .from('controle_despesas')
+          .update(patch)
+          .eq('id', encontrada.id);
+        if (!errUpd) {
+          Object.assign(encontrada, patch);
+          atualizados += 1;
+        }
+      }
+    } else {
+      const hoje = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+      const { data: inserida, error: errIns } = await db
+        .from('controle_despesas')
+        .insert({
+          titulo: d.titulo,
+          categoria: d.categoria,
+          direcao: d.direcao,
+          empresa_nome: d.empresa_nome,
+          tomador_razao: d.tomador_razao,
+          contato_nome: d.contato_nome,
+          contato_email: d.contato_email,
+          contato_telefone: d.contato_telefone,
+          competencia: d.competencia,
+          numero_documento: d.numero_documento,
+          valor: d.valor,
+          valor_recebido: d.valor_recebido,
+          data_lancamento: d.data_lancamento || hoje,
+          data_vencimento: d.data_vencimento || null,
+          data_programada: d.data_programada || null,
+          data_recebimento: d.data_recebimento || null,
+          status: d.status,
+          forma_pagamento: d.forma_pagamento,
+          observacoes: d.observacoes,
+          email_message_id: d.email_message_id || null,
+          email_origem: d.email_origem || null,
+        })
+        .select()
+        .single();
+      if (!errIns && inserida) {
+        atuais.unshift(inserida as Record<string, unknown>);
+        novos += 1;
+      }
+    }
+  }
+  return { novos, atualizados };
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return resposta({ erro: 'Método não permitido.' }, 405);
@@ -1089,6 +1214,8 @@ Deno.serve(async (req) => {
   let atualizados = 0;
   let examesNovos = 0;
   let examesAtualizados = 0;
+  let despesasNovas = 0;
+  let despesasAtualizadas = 0;
   let totalEmails = 0;
   let puladosCache = 0;
   let whatsappEnviado = false;
@@ -1186,6 +1313,71 @@ Deno.serve(async (req) => {
       const mergeExames = await salvarMergeExamesNoBanco(examesConsolidados);
       examesNovos = mergeExames.novos;
       examesAtualizados = mergeExames.atualizados;
+
+      // Passada incremental separada para e-mails financeiros (Despesas)
+      try {
+        const cursorKeyDesp = `${imapUser.toLowerCase()}::despesas`;
+        const { data: cRowDesp } = await db
+          .from('imap_sync_cursor')
+          .select('ultimo_uid_inbox, ultimo_uid_sent')
+          .eq('caixa_email', cursorKeyDesp)
+          .maybeSingle();
+        const curDespIn = Number((cRowDesp as { ultimo_uid_inbox?: number } | null)?.ultimo_uid_inbox) || 0;
+        const curDespSent = Number((cRowDesp as { ultimo_uid_sent?: number } | null)?.ultimo_uid_sent) || 0;
+        const usarCurDesp = !forcar && curDespIn > 0;
+        const resImapDesp = await buscarEmailsImap({
+          host: imapHost,
+          port: imapPort,
+          user: imapUser,
+          pass: imapPass,
+          dias,
+          cursorInboxUid: usarCurDesp ? curDespIn : 0,
+          cursorSentUid: usarCurDesp ? curDespSent : 0,
+          escopo: 'despesas',
+          limite: 35,
+        });
+        const threadsDesp = agruparEmThreads(resImapDesp.mensagens).slice(0, 20);
+        const despBrutas: DespesaExtraida[] = [];
+        await mapearComConcorrencia(threadsDesp, CONCORRENCIA_IA, async (th) => {
+          const listaD = await extrairDespesasComIA(th.texto, anthropicKey, th.anexosBinarios, { assunto: th.assunto });
+          for (const d of listaD) {
+            despBrutas.push({
+              ...d,
+              email_message_id: th.idReferencia,
+              email_origem: th.remetenteResumo,
+            });
+          }
+          const dtParsed = th.ultimaDataStr ? Date.parse(th.ultimaDataStr) : NaN;
+          await db.from('emails_monitorados').upsert(
+            {
+              thread_chave: `desp::${th.chave}`,
+              email_message_id: th.idReferencia,
+              assunto: th.assunto || 'Sem assunto',
+              remetente: th.ultimoRemetente || null,
+              ultima_data: Number.isNaN(dtParsed) ? null : new Date(dtParsed).toISOString(),
+              categoria: 'despesa',
+              empresa_nome: listaD.find((x) => x.empresa_nome)?.empresa_nome || null,
+              monitorando: true,
+              total_mensagens: th.totalMensagens || 1,
+              total_extraidos: listaD.length,
+              anexos: th.anexosNomes || [],
+              trecho: th.trechoResumo || null,
+              ultimo_uid_inbox: resImapDesp.maxUidInbox || 0,
+              ultimo_uid_sent: resImapDesp.maxUidSent || 0,
+              analisado_em: new Date().toISOString(),
+              atualizado_em: new Date().toISOString(),
+            },
+            { onConflict: 'thread_chave' },
+          );
+        });
+        await atualizarCursorSync(cursorKeyDesp, resImapDesp.maxUidInbox, resImapDesp.maxUidSent, curDespIn, curDespSent);
+        const despCons = consolidarDespesas(despBrutas);
+        const mergeDesp = await salvarMergeDespesasNoBanco(despCons);
+        despesasNovas = mergeDesp.novos;
+        despesasAtualizadas = mergeDesp.atualizados;
+      } catch (despErr) {
+        console.warn('sincronizar-homologacoes-cron despesas pass erro:', despErr);
+      }
     }
 
     if (modo === 'sync_e_boletim' || modo === 'apenas_boletim' || modo === 'boletim_diretoria') {
@@ -1281,6 +1473,10 @@ Deno.serve(async (req) => {
             examesNovos + examesAtualizados > 0
               ? `, ${examesNovos} exame(s) novo(s)/${examesAtualizados} atual.`
               : ''
+          }${
+            despesasNovas + despesasAtualizadas > 0
+              ? `, ${despesasNovas} despesa(s) nova(s)/${despesasAtualizadas} atual.`
+              : ''
           } de ${totalEmails} e-mail(s)${
             modo === 'sync_e_boletim'
               ? ` • ${whatsappEnviado ? `Alerta (${canalWhatsapp}) OK` : 'Alerta não enviado'} • ${
@@ -1311,6 +1507,8 @@ Deno.serve(async (req) => {
       atualizados,
       exames_novos: examesNovos,
       exames_atualizados: examesAtualizados,
+      despesas_novas: despesasNovas,
+      despesas_atualizadas: despesasAtualizadas,
       pulados_cache: puladosCache,
       total_emails: totalEmails,
       whatsapp_enviado: whatsappEnviado,

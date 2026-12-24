@@ -4,12 +4,15 @@ import {
   Plus, Search, X, Save, Trash2, CheckCircle2, Calendar,
   Send, Copy, MoreHorizontal, FileSpreadsheet, Download, Wallet, MessageCircle,
   Users, History, ExternalLink, RefreshCw, ArrowDownLeft, ArrowUpRight,
+  Sparkles, Mail, ClipboardPaste, SlidersHorizontal, Loader2, ShieldCheck, AlertTriangle,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { supabase } from '../lib/supabase';
 import { listarEmpresas } from '../lib/dados';
 import { listarTomadoresBanco } from '../lib/modelosDespesa';
 import { CC_PADRAO_HOMOLOGACAO } from '../lib/homologacao';
 import {
+  calcularPeriodoAtalho,
   dataBrParaIso,
   formatarDataBr,
   formatarMoeda,
@@ -27,6 +30,7 @@ import {
   gerarCobrancaLoteDespesasPorCliente,
   gerarCsvDespesas,
   gerarMensagemCobrancaDespesa,
+  importarDespesasExtraidasBanco,
   importarReembolsosParaDespesasBanco,
   listarCobrancasDespesaBanco,
   listarDespesasBanco,
@@ -187,6 +191,25 @@ export default function Despesas() {
   const [rascunhosLote, setRascunhosLote] = useState({});
   const [enviandoLote, setEnviandoLote] = useState(false);
   const [importando, setImportando] = useState(false);
+
+  // Sincronização IMAP + IA de Despesas
+  const periodoInicial = calcularPeriodoAtalho('30d');
+  const [painelSyncAberto, setPainelSyncAberto] = useState(false);
+  const [mostrarOpcoesEmail, setMostrarOpcoesEmail] = useState(false);
+  const [consultandoEmail, setConsultandoEmail] = useState(false);
+  const [buscaProgresso, setBuscaProgresso] = useState(null);
+  const [filtroAssuntoEmail, setFiltroAssuntoEmail] = useState('');
+  const [atalhoPeriodo, setAtalhoPeriodo] = useState('30d');
+  const [startDateBr, setStartDateBr] = useState(periodoInicial.inicio);
+  const [endDateBr, setEndDateBr] = useState(periodoInicial.fim);
+  const [caixaEmail, setCaixaEmail] = useState('vanessa.freitas@tarhgetfortaleza.com.br');
+  const [forcarReanalise, setForcarReanalise] = useState(false);
+  const assuntoEmailRef = useRef(null);
+
+  // Modal colar texto de e-mail financeiro
+  const [modalTexto, setModalTexto] = useState(false);
+  const [textoEmail, setTextoEmail] = useState('');
+  const [analisandoTexto, setAnalisandoTexto] = useState(false);
 
   async function carregarTudo() {
     setCarregando(true);
@@ -545,6 +568,155 @@ export default function Despesas() {
     }
   }
 
+  function aplicarAtalhoPeriodo(id) {
+    const p = calcularPeriodoAtalho(id);
+    setStartDateBr(p.inicio);
+    setEndDateBr(p.fim);
+    setAtalhoPeriodo(id);
+  }
+
+  async function sincronizarEmailsDespesas(opcoes = {}) {
+    const syncRapido = opcoes?.syncRapido === true;
+    const data_inicial = dataBrParaIso(startDateBr);
+    const data_final = dataBrParaIso(endDateBr);
+    if (!data_inicial || !data_final) {
+      toast.error('Informe as datas no formato DD/MM/AAAA.');
+      return;
+    }
+    setConsultandoEmail(true);
+    const assuntoBusca = syncRapido ? '' : filtroAssuntoEmail.trim();
+    setBuscaProgresso({
+      etapa: 'conectando',
+      progresso: 8,
+      titulo: 'Conectando à caixa de e-mail',
+      detalhe: assuntoBusca
+        ? `Filtrando "${assuntoBusca}"...`
+        : `Buscando novos e-mails financeiros em ${caixaEmail.trim() || 'IMAP'}...`,
+      totalPeriodo: 0,
+      relevantes: 0,
+      analisados: 0,
+      totalAnalisar: 0,
+      despesasEncontradas: 0,
+    });
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token || import.meta.env.VITE_SUPABASE_ANON_KEY;
+      const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/consultar-emails-outlook`;
+
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+        },
+        body: JSON.stringify({
+          modo: 'despesas',
+          data_inicial,
+          data_final,
+          caixa_email: caixaEmail.trim(),
+          assunto: assuntoBusca,
+          forcar: forcarReanalise,
+          stream: true,
+        }),
+      });
+
+      const contentType = resp.headers.get('content-type') || '';
+      if (!resp.ok || !contentType.includes('text/event-stream')) {
+        const errData = await resp.json().catch(() => ({}));
+        const msg = errData?.erro || `Erro ao sincronizar e-mails (${resp.status}).`;
+        setBuscaProgresso({ etapa: 'erro', progresso: 0, titulo: 'Falha na sincronização', detalhe: msg });
+        toast.error(msg);
+        return;
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let resultadoFinal = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const partes = buffer.split('\n\n');
+        buffer = partes.pop() || '';
+        for (const bloco of partes) {
+          const linha = bloco.split('\n').find((l) => l.startsWith('data:'));
+          if (!linha) continue;
+          try {
+            const evt = JSON.parse(linha.slice(5).trim());
+            if (evt.etapa === 'erro') {
+              setBuscaProgresso({ etapa: 'erro', progresso: 0, titulo: 'Falha na leitura IMAP', detalhe: evt.erro || 'Erro.' });
+              toast.error(evt.erro || 'Falha ao ler e-mails financeiros.');
+              return;
+            }
+            setBuscaProgresso((prev) => ({ ...(prev || {}), ...evt }));
+            if (evt.etapa === 'concluido') resultadoFinal = evt;
+          } catch {
+            // ignora bloco inválido
+          }
+        }
+      }
+
+      if (resultadoFinal) {
+        const extraidas = Array.isArray(resultadoFinal.despesas) ? resultadoFinal.despesas : [];
+        if (extraidas.length === 0) {
+          const pulados = Number(resultadoFinal.pulados_cache) || 0;
+          toast.info(
+            pulados > 0
+              ? `Nenhuma novidade financeira (${pulados} conversa(s) já estavam atualizadas).`
+              : 'Nenhuma despesa ou comprovante encontrado neste período.',
+          );
+        } else {
+          const resMerge = await importarDespesasExtraidasBanco(extraidas, despesas);
+          setDespesas(resMerge.atualizadaLista);
+          toast.success(
+            `Despesas sincronizadas: ${resMerge.novos} nova(s) e ${resMerge.atualizados} atualizada(s)!`,
+          );
+        }
+      }
+    } catch (err) {
+      console.error('Erro ao sincronizar e-mails de despesas:', err);
+      setBuscaProgresso({ etapa: 'erro', progresso: 0, titulo: 'Falha de conexão', detalhe: 'Não consegui concluir a leitura IMAP.' });
+      toast.error('Falha na sincronização de e-mails.');
+    } finally {
+      setConsultandoEmail(false);
+    }
+  }
+
+  async function analisarTextoDespesaColado() {
+    if (textoEmail.trim().length < 10) {
+      toast.error('Cole o conteúdo do e-mail primeiro.');
+      return;
+    }
+    setAnalisandoTexto(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('consultar-emails-outlook', {
+        body: { modo: 'analisar_texto_despesa', texto: textoEmail },
+      });
+      if (error || data?.erro) {
+        toast.error(data?.erro || error?.message || 'Não consegui extrair despesas do texto.');
+        return;
+      }
+      const extraidas = Array.isArray(data?.despesas) ? data.despesas : [];
+      if (extraidas.length === 0) {
+        toast.info('Nenhum valor/despesa identificado nesse texto.');
+        return;
+      }
+      const resMerge = await importarDespesasExtraidasBanco(extraidas, despesas);
+      setDespesas(resMerge.atualizadaLista);
+      setTextoEmail('');
+      setModalTexto(false);
+      toast.success(`Extraído: ${resMerge.novos} nova(s) e ${resMerge.atualizados} atualizada(s)!`);
+    } catch (err) {
+      toast.error(err.message || 'Falha ao analisar o texto.');
+    } finally {
+      setAnalisandoTexto(false);
+    }
+  }
+
   async function importarReembolsos() {
     setImportando(true);
     try {
@@ -644,8 +816,32 @@ export default function Despesas() {
         title="Controle de Despesas"
         description="Acompanhe lançados, programados, recebidos e cobre pagamentos em atraso em 1 clique."
         actions={
-          <div className="flex items-center gap-2">
-            <Button onClick={() => setModalNovo(true)}>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1">
+              <Button
+                disabled={consultandoEmail}
+                onClick={() => sincronizarEmailsDespesas({ syncRapido: true })}
+                title="Ler e-mails financeiros novos (reembolsos, NDs, programações e comprovantes)"
+              >
+                <Sparkles className={`h-4 w-4 ${consultandoEmail ? 'animate-spin' : ''}`} />
+                {consultandoEmail ? 'Sincronizando...' : 'Sincronizar E-mails'}
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setPainelSyncAberto((v) => {
+                    const prox = !v;
+                    if (prox) setTimeout(() => assuntoEmailRef.current?.focus(), 0);
+                    return prox;
+                  });
+                }}
+                title="Busca avançada por assunto, período ou reanálise"
+                aria-label="Busca avançada de e-mails financeiros"
+              >
+                <Search className="h-4 w-4" />
+              </Button>
+            </div>
+            <Button variant="secondary" onClick={() => setModalNovo(true)}>
               <Plus className="h-4 w-4" />
               Nova despesa
             </Button>
@@ -675,6 +871,17 @@ export default function Despesas() {
               </Button>
               {menuMaisAberto && (
                 <div className="absolute right-0 top-full z-40 mt-1.5 w-64 overflow-hidden rounded-xl border border-line bg-white p-1.5 shadow-xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuMaisAberto(false);
+                      setModalTexto(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-slate-50"
+                  >
+                    <ClipboardPaste className="h-4 w-4 text-slate-500" />
+                    Colar texto de e-mail
+                  </button>
                   <button
                     type="button"
                     disabled={importando}
@@ -715,6 +922,171 @@ export default function Despesas() {
           </div>
         }
       />
+
+      {/* Painel retrátil de busca/sincronização de e-mails financeiros */}
+      {(painelSyncAberto || consultandoEmail || buscaProgresso) && (
+        <div className="rounded-xl border border-line bg-white p-3.5 shadow-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px] flex-1">
+              <Mail className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                ref={assuntoEmailRef}
+                type="text"
+                value={filtroAssuntoEmail}
+                onChange={(e) => setFiltroAssuntoEmail(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !consultandoEmail) sincronizarEmailsDespesas();
+                }}
+                placeholder="Assunto, cliente ou nº ND/Recibo (vazio = todos financeiros)..."
+                className="h-9 w-full rounded-lg border border-line bg-white pl-9 pr-8 text-xs text-ink"
+              />
+              {filtroAssuntoEmail && (
+                <button
+                  type="button"
+                  onClick={() => setFiltroAssuntoEmail('')}
+                  className="absolute right-2.5 top-2.5 rounded text-slate-400 hover:text-ink"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            <select
+              value={atalhoPeriodo || 'custom'}
+              onChange={(e) => {
+                if (e.target.value === 'custom') {
+                  setAtalhoPeriodo('');
+                  setMostrarOpcoesEmail(true);
+                } else {
+                  aplicarAtalhoPeriodo(e.target.value);
+                }
+              }}
+              className="h-9 rounded-lg border border-line bg-white px-2.5 text-xs text-ink"
+            >
+              <option value="7d">Últimos 7 dias</option>
+              <option value="15d">Últimos 15 dias</option>
+              <option value="30d">Últimos 30 dias</option>
+              <option value="mes_atual">Mês atual</option>
+              <option value="custom">Personalizado</option>
+            </select>
+
+            <Button size="sm" onClick={() => sincronizarEmailsDespesas()} disabled={consultandoEmail}>
+              <Sparkles className={`h-3.5 w-3.5 ${consultandoEmail ? 'animate-spin' : ''}`} />
+              {consultandoEmail ? 'Lendo...' : 'Buscar'}
+            </Button>
+
+            <button
+              type="button"
+              onClick={() => setMostrarOpcoesEmail((v) => !v)}
+              className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-ink"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Opções
+            </button>
+
+            {!consultandoEmail && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPainelSyncAberto(false);
+                  if (buscaProgresso?.etapa !== 'erro') setBuscaProgresso(null);
+                }}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {mostrarOpcoesEmail && (
+            <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-line-soft pt-3 text-xs">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Data inicial</label>
+                <InputDataBr
+                  value={dataBrParaIso(startDateBr)}
+                  onChange={(iso) => {
+                    setStartDateBr(iso ? formatarDataBr(iso) : '');
+                    setAtalhoPeriodo('');
+                  }}
+                  className="h-8 w-32 rounded-lg border border-line bg-white px-2.5 text-xs text-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Data final</label>
+                <InputDataBr
+                  value={dataBrParaIso(endDateBr)}
+                  onChange={(iso) => {
+                    setEndDateBr(iso ? formatarDataBr(iso) : '');
+                    setAtalhoPeriodo('');
+                  }}
+                  className="h-8 w-32 rounded-lg border border-line bg-white px-2.5 text-xs text-ink"
+                />
+              </div>
+              <div className="min-w-[220px] flex-1 max-w-sm">
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Caixa IMAP</label>
+                <input
+                  type="email"
+                  value={caixaEmail}
+                  onChange={(e) => setCaixaEmail(e.target.value)}
+                  className="h-8 w-full rounded-lg border border-line bg-white px-2.5 text-xs text-ink"
+                />
+              </div>
+              <label className="flex w-full cursor-pointer items-center gap-2 pt-1 text-[11px] text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={forcarReanalise}
+                  onChange={(e) => setForcarReanalise(e.target.checked)}
+                  className="rounded border-line"
+                />
+                Reanalisar conversas financeiras já sincronizadas (ignora cache)
+              </label>
+            </div>
+          )}
+
+          {buscaProgresso && (
+            <div
+              className={`mt-3 rounded-xl border p-3.5 text-xs ${
+                buscaProgresso.etapa === 'erro'
+                  ? 'border-rose-200 bg-rose-50 text-rose-800'
+                  : buscaProgresso.etapa === 'concluido'
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                    : 'border-slate-700 bg-slate-900 text-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {buscaProgresso.etapa === 'erro' ? (
+                    <AlertTriangle className="h-4 w-4 text-rose-600" />
+                  ) : buscaProgresso.etapa === 'concluido' ? (
+                    <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                  )}
+                  <span className="font-semibold">{buscaProgresso.titulo}</span>
+                </div>
+                <span className="font-bold tabular-nums">{buscaProgresso.progresso || 0}%</span>
+              </div>
+              <p className="mt-1 opacity-85">{buscaProgresso.detalhe}</p>
+              {buscaProgresso.etapa !== 'erro' && (
+                <>
+                  <div className={`mt-2 h-1.5 overflow-hidden rounded-full ${buscaProgresso.etapa === 'concluido' ? 'bg-emerald-100' : 'bg-slate-700'}`}>
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${buscaProgresso.etapa === 'concluido' ? 'bg-emerald-500' : 'bg-emerald-400'}`}
+                      style={{ width: `${Math.max(4, buscaProgresso.progresso || 0)}%` }}
+                    />
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2 text-[11px] tabular-nums opacity-90">
+                    <span>No período: <strong>{buscaProgresso.totalPeriodo ?? 0}</strong></span>
+                    <span>· Financeiros: <strong>{buscaProgresso.relevantes ?? 0}</strong></span>
+                    <span>· Analisados: <strong>{buscaProgresso.analisados ?? 0}/{buscaProgresso.totalAnalisar ?? 0}</strong></span>
+                    <span>· Despesas: <strong>{buscaProgresso.despesasEncontradas ?? 0}</strong></span>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Radar Financeiro clicável */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -1285,6 +1657,11 @@ export default function Despesas() {
                     className="w-full rounded-lg border border-line bg-white p-2.5 text-xs text-ink"
                   />
                 </div>
+                {editForm.email_origem && (
+                  <p className="rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
+                    Origem do e-mail: {editForm.email_origem}
+                  </p>
+                )}
               </form>
 
               <div className="border-t border-line-soft pt-4">
@@ -1754,6 +2131,47 @@ export default function Despesas() {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Colar Texto de E-mail Financeiro */}
+      {modalTexto && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4">
+          <div className="w-full max-w-xl rounded-2xl border border-line bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-line-soft px-6 py-4">
+              <div className="flex items-center gap-2">
+                <ClipboardPaste className="h-4 w-4 text-brand-700" />
+                <h3 className="text-base font-semibold text-ink">Colar E-mail de Despesa / Comprovante</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalTexto(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 px-6 py-4">
+              <p className="text-xs text-slate-500">
+                Cole um e-mail de cobrança, programação de pagamento ou comprovante PIX/TED. A IA extrai e já atualiza o lançamento correspondente (sem duplicar).
+              </p>
+              <textarea
+                rows={8}
+                autoFocus
+                value={textoEmail}
+                onChange={(e) => setTextoEmail(e.target.value)}
+                placeholder="Ex.: Boa tarde, o recibo 0005395 da Wella no valor de R$ 380,00 foi programado para pagamento dia 05/01/2027..."
+                className="w-full rounded-lg border border-line bg-slate-50/60 p-3 text-xs text-ink"
+              />
+            </div>
+            <div className="flex justify-end gap-2 border-t border-line-soft px-6 py-3.5">
+              <Button variant="secondary" onClick={() => setModalTexto(false)}>Cancelar</Button>
+              <Button disabled={analisandoTexto} onClick={analisarTextoDespesaColado}>
+                {analisandoTexto ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {analisandoTexto ? 'Analisando...' : 'Extrair e atualizar'}
+              </Button>
+            </div>
           </div>
         </div>
       )}

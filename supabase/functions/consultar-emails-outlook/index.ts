@@ -3,6 +3,7 @@
 // homologação, status e documentos entregues usando IA (Anthropic).
 import { clienteServico, CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 import { buscarEmailsImap, type AnexoBinario, type MensagemImap } from './imap.ts';
+import { consolidarDespesas, extrairDespesasComIA, type DespesaExtraida } from './despesas_ia.ts';
 
 const MODELO_IA_RAPIDO = 'claude-haiku-5-5';
 const MODELO_IA_COMPLEXO = 'claude-sonnet-5-5';
@@ -29,7 +30,7 @@ async function mapearComConcorrencia<T, R>(
   return resultados;
 }
 
-type CategoriaAssunto = 'pd' | 'desligamento' | 'exame_aso' | 'admissao' | 'ativos' | 'ressalva' | 'triagem';
+type CategoriaAssunto = 'pd' | 'desligamento' | 'exame_aso' | 'admissao' | 'ativos' | 'ressalva' | 'despesa' | 'triagem';
 
 function classificarCategoriaAssunto(
   assunto: string,
@@ -872,6 +873,21 @@ Deno.serve(async (req) => {
     }
   }
 
+  if (modo === 'analisar_texto_despesa') {
+    const texto = String(body.texto || '').trim();
+    if (texto.length < 10) {
+      return resposta({ erro: 'Cole o conteúdo do e-mail com pelo menos 10 caracteres.' }, 400);
+    }
+    try {
+      const brutas = await extrairDespesasComIA(texto, anthropicKey, [], { complexo: texto.length > 6000 });
+      const despesas = consolidarDespesas(brutas);
+      return resposta({ despesas, total_emails: 1 });
+    } catch (e) {
+      console.error('consultar-emails-outlook analisar_texto_despesa:', e);
+      return resposta({ erro: 'Não consegui extrair as despesas do texto agora.' }, 502);
+    }
+  }
+
   // Modo IMAP (Hostinger / Outlook Windows)
   const imapHost = Deno.env.get('IMAP_HOST')?.trim() || 'imap.hostinger.com';
   const imapPort = Number(Deno.env.get('IMAP_PORT') || 993);
@@ -1014,6 +1030,224 @@ Deno.serve(async (req) => {
         502,
       );
     }
+  }
+
+  // Modo Despesas (IMAP + IA financeiro com cursor separado)
+  if (modo === 'despesas') {
+    const cursorKeyDesp = `${imapUser.toLowerCase()}::despesas`;
+    const encoder = new TextEncoder();
+    const streamDesp = new ReadableStream({
+      async start(controller) {
+        const enviar = (payload: Record<string, unknown>) => {
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          } catch {
+            // stream fechado
+          }
+        };
+        try {
+          let totalPeriodo = 0;
+          let totalRelevantes = 0;
+          const db = clienteServico();
+          const [{ data: cursorRow }, { data: monRows }] = await Promise.all([
+            db
+              .from('imap_sync_cursor')
+              .select('ultimo_uid_inbox, ultimo_uid_sent')
+              .eq('caixa_email', cursorKeyDesp)
+              .maybeSingle(),
+            db
+              .from('emails_monitorados')
+              .select('thread_chave, monitorando, email_message_id')
+              .eq('categoria', 'despesa')
+              .limit(1000),
+          ]);
+          const cursorInboxUid = Number((cursorRow as { ultimo_uid_inbox?: number } | null)?.ultimo_uid_inbox) || 0;
+          const cursorSentUid = Number((cursorRow as { ultimo_uid_sent?: number } | null)?.ultimo_uid_sent) || 0;
+          const monDesp = new Map<string, { monitorando: boolean }>();
+          const idsJa = new Set<string>();
+          for (const r of monRows || []) {
+            const row = r as { thread_chave: string; monitorando: boolean; email_message_id: string | null };
+            monDesp.set(row.thread_chave, { monitorando: row.monitorando !== false });
+            if (row.email_message_id) idsJa.add(row.email_message_id);
+          }
+
+          const usarCursor = !assunto && !forcar && cursorInboxUid > 0;
+          const resultadoImap = await buscarEmailsImap({
+            host: imapHost,
+            port: imapPort,
+            user: imapUser,
+            pass: imapPass,
+            dataInicial,
+            dataFinal,
+            assunto,
+            dias,
+            cursorInboxUid: usarCursor ? cursorInboxUid : 0,
+            cursorSentUid: usarCursor ? cursorSentUid : 0,
+            escopo: 'despesas',
+            onProgress: (info) => {
+              if (info.totalPeriodo !== undefined) totalPeriodo = info.totalPeriodo;
+              if (info.relevantes !== undefined) totalRelevantes = info.relevantes;
+              if (info.etapa === 'conectando') {
+                enviar({
+                  etapa: 'conectando',
+                  progresso: 10,
+                  titulo: 'Conectando à caixa de e-mail',
+                  detalhe: usarCursor
+                    ? `Modo incremental financeiro em ${imapUser}...`
+                    : `Varrendo e-mails financeiros em ${imapUser}...`,
+                });
+              } else if (info.etapa === 'buscando_periodo') {
+                enviar({
+                  etapa: 'buscando_periodo',
+                  progresso: 24,
+                  titulo: usarCursor ? 'Buscando novos e-mails financeiros' : 'Filtrando assuntos financeiros',
+                  detalhe: assunto
+                    ? `Filtrando "${assunto}"...`
+                    : 'Reembolsos, NDs, recibos, boletos, faturas, programações e comprovantes...',
+                });
+              } else if (info.etapa === 'baixando') {
+                const frac = info.totalLote ? (info.baixados || 0) / info.totalLote : 1;
+                enviar({
+                  etapa: 'baixando',
+                  progresso: Math.min(50, 26 + Math.round(frac * 24)),
+                  titulo: 'Baixando mensagens e comprovantes',
+                  detalhe: `${info.totalPeriodo || 0} no período • ${info.relevantes || 0} financeiro(s). Lendo ${info.baixados || 0}/${info.totalLote || 0}...`,
+                  totalPeriodo: info.totalPeriodo || 0,
+                  relevantes: info.relevantes || 0,
+                });
+              }
+            },
+          });
+
+          const todasThreads = agruparEmThreads(resultadoImap.mensagens);
+          let puladosCache = 0;
+          const filtradas = !assunto && !forcar
+            ? todasThreads.filter((th) => {
+                const m = monDesp.get(th.chave);
+                if (m && m.monitorando === false) return false;
+                if (idsJa.has(th.idReferencia)) {
+                  puladosCache += 1;
+                  return false;
+                }
+                return true;
+              })
+            : todasThreads;
+          const threads = filtradas.slice(0, 35);
+
+          enviar({
+            etapa: 'filtrando',
+            progresso: 54,
+            titulo: 'Conversas financeiras agrupadas',
+            detalhe: `${threads.length} conversa(s) para analisar (${puladosCache} já sincronizada(s)).`,
+            totalPeriodo: totalPeriodo || resultadoImap.mensagens.length,
+            relevantes: totalRelevantes || resultadoImap.mensagens.length,
+            totalAnalisar: threads.length,
+            analisados: 0,
+            despesasEncontradas: 0,
+          });
+
+          const brutas: DespesaExtraida[] = [];
+          let analisados = 0;
+          await mapearComConcorrencia(threads, CONCORRENCIA_IA, async (th) => {
+            const listaD = await extrairDespesasComIA(
+              `${prefixoFiltro}${th.texto}`,
+              anthropicKey,
+              th.anexosBinarios,
+              { assunto: th.assunto },
+            );
+            for (const d of listaD) {
+              brutas.push({
+                ...d,
+                email_message_id: th.idReferencia,
+                email_origem: th.remetenteResumo,
+              });
+            }
+            const dtParsed = th.ultimaDataStr ? Date.parse(th.ultimaDataStr) : NaN;
+            await db.from('emails_monitorados').upsert(
+              {
+                thread_chave: `desp::${th.chave}`,
+                email_message_id: th.idReferencia,
+                assunto: th.assunto || 'Sem assunto',
+                remetente: th.ultimoRemetente || null,
+                ultima_data: Number.isNaN(dtParsed) ? null : new Date(dtParsed).toISOString(),
+                categoria: 'despesa',
+                empresa_nome: listaD.find((x) => x.empresa_nome)?.empresa_nome || null,
+                monitorando: monDesp.get(`desp::${th.chave}`)?.monitorando ?? true,
+                total_mensagens: th.totalMensagens || 1,
+                total_extraidos: listaD.length,
+                anexos: th.anexosNomes || [],
+                trecho: th.trechoResumo || null,
+                ultimo_uid_inbox: resultadoImap.maxUidInbox || 0,
+                ultimo_uid_sent: resultadoImap.maxUidSent || 0,
+                analisado_em: new Date().toISOString(),
+                atualizado_em: new Date().toISOString(),
+              },
+              { onConflict: 'thread_chave' },
+            );
+            analisados += 1;
+            enviar({
+              etapa: 'analisando_ia',
+              progresso: Math.min(94, 56 + Math.round((analisados / Math.max(1, threads.length)) * 38)),
+              titulo: `Analisando e-mails financeiros (${analisados}/${threads.length})`,
+              detalhe: th.assunto,
+              totalPeriodo: totalPeriodo || resultadoImap.mensagens.length,
+              relevantes: totalRelevantes || resultadoImap.mensagens.length,
+              totalAnalisar: threads.length,
+              analisados,
+              despesasEncontradas: brutas.length,
+            });
+          });
+
+          if (!assunto) {
+            await atualizarCursorSync(
+              cursorKeyDesp,
+              resultadoImap.maxUidInbox,
+              resultadoImap.maxUidSent,
+              cursorInboxUid,
+              cursorSentUid,
+            );
+          }
+
+          const consolidadas = consolidarDespesas(brutas);
+          enviar({
+            etapa: 'concluido',
+            progresso: 100,
+            titulo: resultadoImap.modoIncremental ? 'Leitura incremental de despesas concluída' : 'Leitura de despesas concluída',
+            detalhe: `${consolidadas.length} lançamento(s) identificado(s) em ${threads.length} conversa(s)${puladosCache > 0 ? ` • ${puladosCache} já sincronizada(s)` : ''}.`,
+            totalPeriodo: totalPeriodo || resultadoImap.mensagens.length,
+            relevantes: totalRelevantes || resultadoImap.mensagens.length,
+            totalAnalisar: threads.length,
+            analisados: threads.length,
+            despesasEncontradas: consolidadas.length,
+            despesas: consolidadas,
+            pulados_cache: puladosCache,
+            modo_incremental: resultadoImap.modoIncremental,
+            total_emails: resultadoImap.mensagens.length,
+            total_threads: threads.length,
+          });
+        } catch (e) {
+          console.error('consultar-emails-outlook despesas:', e);
+          enviar({
+            etapa: 'erro',
+            progresso: 0,
+            erro: `Falha ao ler e-mails de despesas (${imapHost}): ${e instanceof Error ? e.message : 'erro desconhecido'}`,
+          });
+        } finally {
+          try {
+            controller.close();
+          } catch {
+            // ja fechado
+          }
+        }
+      },
+    });
+    return new Response(streamDesp, {
+      headers: {
+        ...CORS,
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      },
+    });
   }
 
   // Modo SSE com progresso em tempo real

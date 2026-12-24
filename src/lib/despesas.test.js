@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   avaliarSituacaoDespesa,
   calcularResumoDespesas,
+  encontrarDespesaCorrespondente,
   extrairCompetenciaDespesa,
   gerarCobrancaLoteDespesasPorCliente,
   gerarCsvDespesas,
   gerarMensagemCobrancaDespesa,
+  mesclarDespesaExtraida,
   montarLinkWhatsApp,
   ordenarDespesasPorUrgencia,
 } from './despesas';
@@ -127,5 +129,67 @@ describe('mensagens de cobrança e CSV', () => {
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('125,50');
     expect(extrairCompetenciaDespesa({ data_vencimento: '2026-12-15' })).toBe('2026-12');
+  });
+});
+
+describe('merge inteligente de despesas vindas de e-mail', () => {
+  it('casa e-mail de programação com recibo emitido em Reembolsos pelo nº do documento', () => {
+    const existentes = [
+      {
+        id: 'd1',
+        titulo: 'Armazenamento MPDV',
+        empresa_nome: 'WELLA',
+        numero_documento: '0005395',
+        valor: 380,
+        status: 'lancado',
+        data_programada: null,
+        contato_email: '',
+      },
+    ];
+    const extraida = {
+      titulo: 'RES: Recibo 5395 Wella',
+      empresa_nome: 'WELLA',
+      numero_documento: '5395',
+      valor: 380,
+      status: 'programado',
+      data_programada: '2027-01-05',
+      contato_email: 'financeiro@wella.com',
+    };
+
+    const match = encontrarDespesaCorrespondente(extraida, existentes);
+    expect(match?.id).toBe('d1');
+
+    const merged = mesclarDespesaExtraida(match, extraida);
+    expect(merged.status).toBe('programado');
+    expect(merged.data_programada).toBe('2027-01-05');
+    expect(merged.contato_email).toBe('financeiro@wella.com');
+  });
+
+  it('casa por cliente + valor + competência e nunca rebaixa recebido para lancado', () => {
+    const existentes = [
+      {
+        id: 'd2',
+        empresa_nome: 'TIROLEZ',
+        competencia: 'DEZEMBRO-26',
+        valor: 450,
+        valor_recebido: 450,
+        status: 'recebido',
+        data_recebimento: '2026-12-20',
+      },
+    ];
+    const extraida = {
+      empresa_nome: 'Tirolez',
+      competencia: 'DEZEMBRO-26',
+      valor: 450,
+      status: 'lancado',
+      observacoes: 'E-mail antigo de envio',
+    };
+    const match = encontrarDespesaCorrespondente(extraida, existentes);
+    expect(match?.id).toBe('d2');
+
+    const merged = mesclarDespesaExtraida(match, extraida);
+    expect(merged.status).toBe('recebido');
+    expect(merged.valor_recebido).toBe(450);
+    expect(merged.data_recebimento).toBe('2026-12-20');
   });
 });

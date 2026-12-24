@@ -480,6 +480,8 @@ export async function salvarDespesaBanco(payload) {
     status: STATUS_DESPESA.some((s) => s.id === payload.status) ? payload.status : 'lancado',
     forma_pagamento: String(payload.forma_pagamento || '').trim(),
     observacoes: String(payload.observacoes || '').trim(),
+    email_message_id: payload.email_message_id ? String(payload.email_message_id).trim() : null,
+    email_origem: payload.email_origem ? String(payload.email_origem).trim() : null,
     atualizado_em: new Date().toISOString(),
   };
 
@@ -656,4 +658,141 @@ export async function importarReembolsosParaDespesasBanco(tomadores = []) {
   }
 
   return { importados, ignorados };
+}
+
+const RANK_MERGE_DESPESA = {
+  lancado: 1,
+  contestada: 2,
+  programado: 3,
+  recebido: 4,
+  cancelado: 5,
+};
+
+function normalizarNumeroDoc(num) {
+  const dig = soDigitos(num);
+  return dig.replace(/^0+/, '') || dig;
+}
+
+export function encontrarDespesaCorrespondente(extraida, existentes = []) {
+  if (!extraida || !Array.isArray(existentes) || existentes.length === 0) return null;
+  const docExt = normalizarNumeroDoc(extraida.numero_documento);
+  const docExtDig = soDigitos(extraida.numero_documento);
+  const empExt = normalizarTexto(extraida.empresa_nome);
+  const compExt = normalizarTexto(extraida.competencia);
+  const valExt = Number(extraida.valor) || 0;
+
+  // 1) Mesmo e-mail thread e valor compatível
+  if (extraida.email_message_id) {
+    const porEmail = existentes.find((row) => {
+      if (!row.email_message_id || row.email_message_id !== extraida.email_message_id) return false;
+      const valRow = Number(row.valor) || 0;
+      return valExt === 0 || valRow === 0 || Math.abs(valRow - valExt) <= 0.05;
+    });
+    if (porEmail) return porEmail;
+  }
+
+  // 2) Mesmo número de documento / recibo / ND
+  if (docExtDig.length >= 3) {
+    const porDoc = existentes.find((row) => {
+      const rDig = soDigitos(row.numero_documento);
+      if (rDig.length < 3) return false;
+      const rDoc = normalizarNumeroDoc(row.numero_documento);
+      if (docExt !== rDoc) return false;
+      const rEmp = normalizarTexto(row.empresa_nome);
+      const valRow = Number(row.valor) || 0;
+      return !empExt || !rEmp || empExt === rEmp || (valExt > 0 && Math.abs(valRow - valExt) <= 0.05);
+    });
+    if (porDoc) return porDoc;
+  }
+
+  // 3) Mesmo cliente + valor aproximado + mesma competência ou vencimento próximo (<= 35d)
+  if (empExt && valExt > 0) {
+    const porClienteValor = existentes.find((row) => {
+      if (normalizarTexto(row.empresa_nome) !== empExt) return false;
+      const valRow = Number(row.valor) || 0;
+      if (Math.abs(valRow - valExt) > 0.05) return false;
+      const rComp = normalizarTexto(row.competencia);
+      if (compExt && rComp && compExt === rComp) return true;
+      const msA = parseIsoUtc(extraida.data_vencimento);
+      const msB = parseIsoUtc(row.data_vencimento);
+      if (msA !== null && msB !== null && Math.abs(msA - msB) <= 35 * 86400_000) return true;
+      return false;
+    });
+    if (porClienteValor) return porClienteValor;
+  }
+
+  return null;
+}
+
+export function mesclarDespesaExtraida(atual, extraida) {
+  const rankAtual = RANK_MERGE_DESPESA[atual?.status || 'lancado'] || 1;
+  const rankNovo = RANK_MERGE_DESPESA[extraida?.status || 'lancado'] || 1;
+  const statusFinal = rankNovo > rankAtual ? extraida.status : atual.status;
+
+  const obsAtual = String(atual?.observacoes || '').trim();
+  const obsNova = String(extraida?.observacoes || '').trim();
+  const obsUnidas = [...new Set([obsAtual, obsNova].filter(Boolean))].join(' | ').slice(0, 500);
+
+  const valAtual = Number(atual?.valor) || 0;
+  const valNovo = Number(extraida?.valor) || 0;
+  const valRecAtual = Number(atual?.valor_recebido) || 0;
+  const valRecNovo = Number(extraida?.valor_recebido) || 0;
+
+  return {
+    ...atual,
+    status: statusFinal,
+    tomador_razao: atual.tomador_razao || extraida.tomador_razao || '',
+    contato_nome: atual.contato_nome || extraida.contato_nome || '',
+    contato_email: atual.contato_email || extraida.contato_email || '',
+    contato_telefone: atual.contato_telefone || extraida.contato_telefone || '',
+    competencia: atual.competencia || extraida.competencia || '',
+    numero_documento: atual.numero_documento || extraida.numero_documento || '',
+    valor: valAtual > 0 ? valAtual : valNovo,
+    valor_recebido: valRecAtual > 0
+      ? valRecAtual
+      : (valRecNovo > 0 ? valRecNovo : (statusFinal === 'recebido' ? (valAtual || valNovo) : 0)),
+    data_vencimento: atual.data_vencimento || extraida.data_vencimento || null,
+    data_programada: extraida.data_programada || atual.data_programada || null,
+    data_recebimento: extraida.data_recebimento || atual.data_recebimento || null,
+    forma_pagamento: atual.forma_pagamento || extraida.forma_pagamento || '',
+    observacoes: obsUnidas,
+    email_message_id: extraida.email_message_id || atual.email_message_id || null,
+    email_origem: extraida.email_origem || atual.email_origem || null,
+  };
+}
+
+export async function importarDespesasExtraidasBanco(extraidas = [], existentes = []) {
+  const listaAtual = [...(existentes || [])];
+  let novos = 0;
+  let atualizados = 0;
+  const idsAfetados = [];
+
+  for (const ext of extraidas || []) {
+    const match = encontrarDespesaCorrespondente(ext, listaAtual);
+    if (match) {
+      const merged = mesclarDespesaExtraida(match, ext);
+      const mudou =
+        merged.status !== match.status ||
+        merged.data_programada !== match.data_programada ||
+        merged.data_recebimento !== match.data_recebimento ||
+        merged.valor_recebido !== match.valor_recebido ||
+        merged.contato_email !== match.contato_email ||
+        merged.data_vencimento !== match.data_vencimento ||
+        merged.email_message_id !== match.email_message_id;
+      if (mudou) {
+        const salvo = await salvarDespesaBanco(merged);
+        const idx = listaAtual.findIndex((x) => x.id === salvo.id);
+        if (idx >= 0) listaAtual[idx] = salvo;
+        idsAfetados.push(salvo.id);
+        atualizados += 1;
+      }
+    } else {
+      const salvo = await salvarDespesaBanco(ext);
+      listaAtual.unshift(salvo);
+      idsAfetados.push(salvo.id);
+      novos += 1;
+    }
+  }
+
+  return { novos, atualizados, idsAfetados, atualizadaLista: listaAtual };
 }

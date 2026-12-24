@@ -42,6 +42,12 @@ const REGEX_PDF_KIT_CONHECIDO =
 const REGEX_ASSUNTO_RUIDO =
   /(\bnd\s*\d|\bnd5|nota\s+de\s+d[eé]bito|reserva\s+de\s+sala|armazenamento|taxa\s+de\s+comiss|undelivered|n[aã]o\s+[eé]\s+poss[ií]vel\s+entregar|atacad[aã]o|instagram|riachuelo|portal\s+gps360|open\s+house\s+coworking|fastrh|fechamento\s+correio|verbas\s+iniciais|cota[cç][aã]o|fatura\s+cart[aã]o|nova\s+candidatura:\s*banco\s+de\s+talentos|reforma\s+tribut)/i;
 
+const REGEX_ASSUNTO_DESPESAS =
+  /(reembolso|\bnd\s*\d|\bnd[\s_-]?\d|nota\s+de\s+d[eé]bito|recibo|armazenamento|fechamento\s+correio|correios|manda\s*bem|frete|fatura|boleto|comprovante|pagamento|programad[oa]|previs[aã]o\s+de\s+pgto|presta[cç][aã]o\s+de\s+contas|despesa|nf[\s-]?e|nfs[\s-]?e|nota\s+fiscal|\bpix\b|\bted\b|liquida[cç][aã]o|baixa|cobran[cç]a|mensalidade|aluguel|loca[cç][aã]o|\bkm\b|deslocamento|taxa\s+de\s+comiss)/i;
+
+const REGEX_RUIDO_DESPESAS =
+  /(undelivered|n[aã]o\s+[eé]\s+poss[ií]vel\s+entregar|instagram|riachuelo|portal\s+gps360|open\s+house\s+coworking|fastrh|nova\s+candidatura:\s*banco\s+de\s+talentos|reforma\s+tribut|newsletter|unsubscribe)/i;
+
 const REGEX_IMAGEM_ASSINATURA =
   /^(image\d*\.(png|jpe?g|gif|bmp)|image\.png|outlook-[a-z0-9]+\.(png|jpe?g|gif)|assinatura.*\.(png|jpe?g|gif))$/i;
 
@@ -818,12 +824,20 @@ function normalizarParaBusca(s: string): string {
     .trim();
 }
 
-function assuntoEhRelevante(subject: string, termosAssunto: string[]): boolean {
+function assuntoEhRelevante(
+  subject: string,
+  termosAssunto: string[],
+  escopo: 'rh' | 'despesas' = 'rh',
+): boolean {
   if (!subject) return false;
   if (termosAssunto.length > 0) {
     if (REGEX_DEVOLUCAO.test(subject)) return false;
     const norm = normalizarParaBusca(subject);
     return termosAssunto.every((t) => norm.includes(t));
+  }
+  if (escopo === 'despesas') {
+    if (REGEX_RUIDO_DESPESAS.test(subject)) return false;
+    return REGEX_ASSUNTO_DESPESAS.test(subject);
   }
   if (REGEX_ASSUNTO_RUIDO.test(subject)) return false;
   return REGEX_ASSUNTO_RELEVANTE.test(subject);
@@ -842,6 +856,7 @@ async function varrerPastaCabecalhos(
   limiteCabecalhos: number,
   termosAssunto: string[] = [],
   cursorUid = 0,
+  escopo: 'rh' | 'despesas' = 'rh',
 ): Promise<{
   total: number;
   maxUid: number;
@@ -886,7 +901,7 @@ async function varrerPastaCabecalhos(
       for (const h of parsed) {
         const uidNum = Number(h.uid) || 0;
         if (uidNum > maxUid) maxUid = uidNum;
-        if (assuntoEhRelevante(h.subject, termosAssunto)) {
+        if (assuntoEhRelevante(h.subject, termosAssunto, escopo)) {
           relevantes.push({ ...h, uidNum, pastaImap: nomePastaImap, pasta });
         }
       }
@@ -910,6 +925,7 @@ export async function buscarEmailsImap({
   limite,
   cursorInboxUid = 0,
   cursorSentUid = 0,
+  escopo = 'rh',
   onProgress,
 }: {
   host: string;
@@ -923,6 +939,7 @@ export async function buscarEmailsImap({
   limite?: number;
   cursorInboxUid?: number;
   cursorSentUid?: number;
+  escopo?: 'rh' | 'despesas';
   onProgress?: (info: { etapa: string; totalPeriodo?: number; relevantes?: number; baixados?: number; totalLote?: number }) => void;
 }): Promise<ResultadoBuscaImap> {
   onProgress?.({ etapa: 'conectando' });
@@ -965,6 +982,7 @@ export async function buscarEmailsImap({
       limiteCabInbox,
       termosAssunto,
       cursorInboxUid,
+      escopo,
     );
 
     let sentRes: { total: number; maxUid: number; relevantes: typeof inboxRes.relevantes } = {
@@ -981,6 +999,7 @@ export async function buscarEmailsImap({
         limiteCabSent,
         termosAssunto,
         cursorSentUid,
+        escopo,
       );
     } catch {
       try {
@@ -992,6 +1011,7 @@ export async function buscarEmailsImap({
           limiteCabSent,
           termosAssunto,
           cursorSentUid,
+          escopo,
         );
       } catch {
         // pasta Sent opcional
@@ -1205,14 +1225,15 @@ export async function buscarEmailsImap({
           }
         }
 
-        // Download cirúrgico de PDF / print de tabela (máx. 1 por mensagem)
+        // Download cirúrgico de PDF / print (máx. 1 por mensagem)
         const anexosBinarios: AnexoBinario[] = [];
         const ehListaOuBusca = REGEX_ASSUNTO_LISTA_LOTE.test(h.subject) || termosAssunto.length > 0;
         const precisaBinario =
-          !extraiuPlanilhaOuDocx &&
-          (body.trim().length < 450 || ehListaOuBusca);
+          escopo === 'despesas'
+            ? partes.binaryParts.length > 0
+            : (!extraiuPlanilhaOuDocx && (body.trim().length < 450 || ehListaOuBusca));
         if (precisaBinario && partes.binaryParts.length > 0) {
-          const candidatosBin = ehListaOuBusca
+          const candidatosBin = escopo === 'despesas' || ehListaOuBusca
             ? partes.binaryParts
             : partes.binaryParts.filter(
                 (bp) => bp.mediaType !== 'application/pdf' || !REGEX_PDF_KIT_CONHECIDO.test(bp.filename),
