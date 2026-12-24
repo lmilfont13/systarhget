@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Plus, Search, X, Save, Trash2, CheckCircle2, Calendar,
-  Send, Copy, MoreHorizontal, FileSpreadsheet, Download, Wallet, MessageCircle,
+  Send, Copy, MoreHorizontal, FileSpreadsheet, FileDown, Download, Wallet, MessageCircle,
   Users, History, ExternalLink, RefreshCw, ArrowDownLeft, ArrowUpRight,
   Sparkles, Mail, ClipboardPaste, SlidersHorizontal, Loader2, ShieldCheck, AlertTriangle,
 } from 'lucide-react';
@@ -11,6 +11,7 @@ import { supabase } from '../lib/supabase';
 import { listarEmpresas } from '../lib/dados';
 import { listarTomadoresBanco } from '../lib/modelosDespesa';
 import { CC_PADRAO_HOMOLOGACAO } from '../lib/homologacao';
+import { baixarPdfDespesas } from '../pdf/despesasPdf';
 import {
   calcularPeriodoAtalho,
   dataBrParaIso,
@@ -191,6 +192,7 @@ export default function Despesas() {
   const [rascunhosLote, setRascunhosLote] = useState({});
   const [enviandoLote, setEnviandoLote] = useState(false);
   const [importando, setImportando] = useState(false);
+  const [exportandoPdf, setExportandoPdf] = useState(false);
 
   // Sincronização IMAP + IA de Despesas
   const periodoInicial = calcularPeriodoAtalho('30d');
@@ -734,6 +736,26 @@ export default function Despesas() {
     }
   }
 
+  async function exportarPdf(listaAlvo, subtitulo = '') {
+    if (!listaAlvo || listaAlvo.length === 0) {
+      toast.info('Não há lançamentos para gerar o PDF.');
+      return;
+    }
+    setExportandoPdf(true);
+    try {
+      await baixarPdfDespesas(listaAlvo, {
+        titulo: 'Controle Financeiro de Despesas',
+        subtitulo,
+      });
+      toast.success('Relatório PDF executivo baixado!');
+    } catch (err) {
+      console.error('Erro ao gerar PDF de despesas:', err);
+      toast.error('Não consegui gerar o relatório PDF.');
+    } finally {
+      setExportandoPdf(false);
+    }
+  }
+
   function exportarCsv(lista) {
     const csv = gerarCsvDespesas(lista);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -847,6 +869,23 @@ export default function Despesas() {
             </Button>
             <Button
               variant="secondary"
+              disabled={exportandoPdf}
+              onClick={() => {
+                const alvo = filtradas.length > 0 ? filtradas : despesas;
+                const descFiltro = [
+                  filtroDirecao === 'a_receber' ? 'A receber' : filtroDirecao === 'a_pagar' ? 'A pagar' : 'A receber e pagar',
+                  filtroCliente !== 'todos' ? filtroCliente : '',
+                  filtroMes !== 'todos' ? rotuloMes(filtroMes) : '',
+                ].filter(Boolean).join(' - ');
+                exportarPdf(alvo, `${descFiltro} (${alvo.length} lancamento(s))`);
+              }}
+              title="Baixar relatório executivo em PDF com painel e tabela completa"
+            >
+              {exportandoPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+              PDF
+            </Button>
+            <Button
+              variant="secondary"
               onClick={() => {
                 setRascunhosLote({});
                 setModalLote(true);
@@ -893,6 +932,18 @@ export default function Despesas() {
                   >
                     <Download className="h-4 w-4 text-slate-500" />
                     {importando ? 'Importando...' : 'Importar de Reembolsos'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportandoPdf}
+                    onClick={() => {
+                      setMenuMaisAberto(false);
+                      exportarPdf(despesas, `Relatorio completo - ${despesas.length} lancamento(s)`);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ink hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    <FileDown className="h-4 w-4 text-slate-500" />
+                    Exportar PDF completo (todos)
                   </button>
                   <button
                     type="button"
