@@ -1169,7 +1169,12 @@ Deno.serve(async (req) => {
 
           const brutas: DespesaExtraida[] = [];
           let analisados = 0;
+          let falhasIa = 0;
+          let erroFatalIa = '';
+          const regexErroFatal = /credit balance|billing|\b401\b|\b402\b|\b403\b|invalid x-api-key/i;
+
           await mapearComConcorrencia(threads, CONCORRENCIA_IA, async (th) => {
+            if (erroFatalIa) return;
             let listaD: DespesaExtraida[] = [];
             try {
               listaD = await extrairDespesasComIA(
@@ -1179,7 +1184,15 @@ Deno.serve(async (req) => {
                 { assunto: th.assunto },
               );
             } catch (threadErr) {
-              console.warn('consultar-emails-outlook despesa thread erro:', th.assunto, threadErr);
+              falhasIa += 1;
+              const msgErr = threadErr instanceof Error ? threadErr.message : String(threadErr);
+              console.warn('consultar-emails-outlook despesa thread erro:', th.assunto, msgErr);
+              if (regexErroFatal.test(msgErr)) {
+                erroFatalIa = /credit balance|billing/i.test(msgErr)
+                  ? 'Créditos da API Anthropic esgotados. Recarregue em console.anthropic.com (Plans & Billing) e tente novamente.'
+                  : `Falha de autenticação/permissão na API Anthropic: ${msgErr.slice(0, 180)}`;
+              }
+              return;
             }
             for (const d of listaD) {
               brutas.push({
@@ -1223,6 +1236,15 @@ Deno.serve(async (req) => {
               despesasEncontradas: brutas.length,
             });
           });
+
+          if (erroFatalIa || (threads.length > 0 && falhasIa === threads.length)) {
+            enviar({
+              etapa: 'erro',
+              progresso: 0,
+              erro: erroFatalIa || `Todas as ${threads.length} conversa(s) financeiras falharam na análise da IA. Cursor não avançado.`,
+            });
+            return;
+          }
 
           if (!assunto) {
             await atualizarCursorSync(

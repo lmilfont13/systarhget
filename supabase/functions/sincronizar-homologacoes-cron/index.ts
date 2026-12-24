@@ -1359,12 +1359,21 @@ Deno.serve(async (req) => {
         });
         const threadsDesp = agruparEmThreads(resImapDesp.mensagens).slice(0, 20);
         const despBrutas: DespesaExtraida[] = [];
+        let falhasDespIa = 0;
+        let erroFatalDesp = false;
+        const regexErroFatal = /credit balance|billing|\b401\b|\b402\b|\b403\b|invalid x-api-key/i;
+
         await mapearComConcorrencia(threadsDesp, CONCORRENCIA_IA, async (th) => {
+          if (erroFatalDesp) return;
           let listaD: DespesaExtraida[] = [];
           try {
             listaD = await extrairDespesasComIA(th.texto, anthropicKey, th.anexosBinarios, { assunto: th.assunto });
           } catch (threadErr) {
-            console.warn('sincronizar-homologacoes-cron despesa thread erro:', th.assunto, threadErr);
+            falhasDespIa += 1;
+            const msgErr = threadErr instanceof Error ? threadErr.message : String(threadErr);
+            console.warn('sincronizar-homologacoes-cron despesa thread erro:', th.assunto, msgErr);
+            if (regexErroFatal.test(msgErr)) erroFatalDesp = true;
+            return;
           }
           for (const d of listaD) {
             despBrutas.push({
@@ -1396,11 +1405,15 @@ Deno.serve(async (req) => {
             { onConflict: 'thread_chave' },
           );
         });
-        await atualizarCursorSync(cursorKeyDesp, resImapDesp.maxUidInbox, resImapDesp.maxUidSent, curDespIn, curDespSent);
-        const despCons = consolidarDespesas(despBrutas);
-        const mergeDesp = await salvarMergeDespesasNoBanco(despCons);
-        despesasNovas = mergeDesp.novos;
-        despesasAtualizadas = mergeDesp.atualizados;
+        if (!erroFatalDesp && !(threadsDesp.length > 0 && falhasDespIa === threadsDesp.length)) {
+          await atualizarCursorSync(cursorKeyDesp, resImapDesp.maxUidInbox, resImapDesp.maxUidSent, curDespIn, curDespSent);
+          const despCons = consolidarDespesas(despBrutas);
+          const mergeDesp = await salvarMergeDespesasNoBanco(despCons);
+          despesasNovas = mergeDesp.novos;
+          despesasAtualizadas = mergeDesp.atualizados;
+        } else {
+          console.warn('sincronizar-homologacoes-cron: cursor despesas não avançado devido a erro fatal/billing na IA.');
+        }
       } catch (despErr) {
         console.warn('sincronizar-homologacoes-cron despesas pass erro:', despErr);
       }
