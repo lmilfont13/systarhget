@@ -31,6 +31,173 @@ async function mapearComConcorrencia<T, R>(
   return resultados;
 }
 
+type CategoriaAssunto = 'pd' | 'desligamento' | 'exame_aso' | 'admissao' | 'ativos' | 'ressalva' | 'triagem';
+
+function classificarCategoriaAssunto(
+  assunto: string,
+  candidatos: CandidatoExtraido[] = [],
+  exames: ExameExtraido[] = [],
+): CategoriaAssunto {
+  const s = normalizarTexto(assunto);
+  if (
+    candidatos.some((c) => c.tipo_contratacao === 'Homologação (PD)') ||
+    /\bpd\b|pedido\s+de\s+demiss/.test(s)
+  ) {
+    return 'pd';
+  }
+  if (
+    candidatos.some((c) => ehHomologacaoTipo(c.tipo_contratacao)) ||
+    /deslig|rescis|demiss|blitz|equipe|dsjc|djc|apt|\btc\b|trct|homolog/.test(s)
+  ) {
+    return 'desligamento';
+  }
+  if (
+    exames.length > 0 ||
+    /\baso\b|exame|clinica|encaminhamento|periodico|medicina\s+do\s+trabalho|\bsst\b/.test(s)
+  ) {
+    return 'exame_aso';
+  }
+  if (
+    candidatos.some((c) => !ehHomologacaoTipo(c.tipo_contratacao)) ||
+    /admiss|contrata|novos?\s+admitid/.test(s)
+  ) {
+    return 'admissao';
+  }
+  if (/ativo|uniforme|devolucao|logistica\s+reversa|celular|imei|cracha/.test(s)) {
+    return 'ativos';
+  }
+  if (
+    candidatos.some((c) => Boolean(String(c.ressalva_pos_homologacao || '').trim())) ||
+    /ressalva|divergencia|\b158\b|\bmte\b/.test(s)
+  ) {
+    return 'ressalva';
+  }
+  return 'triagem';
+}
+
+interface EstadoSyncBanco {
+  cursorInboxUid: number;
+  cursorSentUid: number;
+  monitorados: Map<string, { id: string; monitorando: boolean; email_message_id: string | null }>;
+  idsSincronizados: Set<string>;
+}
+
+async function lerEstadoSync(caixaEmail: string): Promise<EstadoSyncBanco> {
+  const monitorados = new Map<string, { id: string; monitorando: boolean; email_message_id: string | null }>();
+  let cursorInboxUid = 0;
+  let cursorSentUid = 0;
+  const idsSincronizados = await buscarIdsThreadsJaSincronizadas();
+
+  try {
+    const db = clienteServico();
+    const [{ data: cursorRow }, { data: monRows }] = await Promise.all([
+      db
+        .from('imap_sync_cursor')
+        .select('ultimo_uid_inbox, ultimo_uid_sent')
+        .eq('caixa_email', caixaEmail.toLowerCase())
+        .maybeSingle(),
+      db
+        .from('emails_monitorados')
+        .select('id, thread_chave, monitorando, email_message_id')
+        .limit(1000),
+    ]);
+
+    if (cursorRow) {
+      cursorInboxUid = Number((cursorRow as { ultimo_uid_inbox?: number }).ultimo_uid_inbox) || 0;
+      cursorSentUid = Number((cursorRow as { ultimo_uid_sent?: number }).ultimo_uid_sent) || 0;
+    }
+
+    for (const r of monRows || []) {
+      const row = r as { id: string; thread_chave: string; monitorando: boolean; email_message_id: string | null };
+      if (!row.thread_chave) continue;
+      monitorados.set(row.thread_chave, {
+        id: row.id,
+        monitorando: row.monitorando !== false,
+        email_message_id: row.email_message_id || null,
+      });
+      if (row.email_message_id) idsSincronizados.add(row.email_message_id);
+    }
+  } catch (err) {
+    console.warn('sincronizar-homologacoes-cron lerEstadoSync erro:', err);
+  }
+
+  return { cursorInboxUid, cursorSentUid, monitorados, idsSincronizados };
+}
+
+async function atualizarCursorSync(caixaEmail: string, maxUidInbox: number, maxUidSent: number, antInbox: number, antSent: number) {
+  const novoInbox = Math.max(antInbox, maxUidInbox || 0);
+  const novoSent = Math.max(antSent, maxUidSent || 0);
+  if (novoInbox <= 0 && novoSent <= 0) return;
+  try {
+    await clienteServico()
+      .from('imap_sync_cursor')
+      .upsert(
+        {
+          caixa_email: caixaEmail.toLowerCase(),
+          ultimo_uid_inbox: novoInbox,
+          ultimo_uid_sent: novoSent,
+          ultima_sync_em: new Date().toISOString(),
+        },
+        { onConflict: 'caixa_email' },
+      );
+  } catch (err) {
+    console.warn('sincronizar-homologacoes-cron atualizarCursorSync erro:', err);
+  }
+}
+
+async function salvarEmailMonitorado(
+  th: {
+    chave: string;
+    assunto: string;
+    idReferencia: string;
+    ultimoRemetente: string;
+    ultimaDataStr: string;
+    anexosNomes: string[];
+    trechoResumo: string;
+    totalMensagens: number;
+  },
+  extraidos: { candidatos: CandidatoExtraido[]; exames: ExameExtraido[] },
+  maxUidInbox: number,
+  maxUidSent: number,
+  existente?: { monitorando: boolean },
+) {
+  try {
+    const categoria = classificarCategoriaAssunto(th.assunto, extraidos.candidatos, extraidos.exames);
+    const empresaNome =
+      extraidos.candidatos.find((c) => c.empresa_nome)?.empresa_nome ||
+      extraidos.exames.find((e) => e.empresa_nome)?.empresa_nome ||
+      null;
+    const dtParsed = th.ultimaDataStr ? Date.parse(th.ultimaDataStr) : NaN;
+    const ultimaDataIso = Number.isNaN(dtParsed) ? null : new Date(dtParsed).toISOString();
+
+    await clienteServico()
+      .from('emails_monitorados')
+      .upsert(
+        {
+          thread_chave: th.chave,
+          email_message_id: th.idReferencia,
+          assunto: th.assunto || 'Sem assunto',
+          remetente: th.ultimoRemetente || null,
+          ultima_data: ultimaDataIso,
+          categoria,
+          empresa_nome: empresaNome,
+          monitorando: existente ? existente.monitorando : true,
+          total_mensagens: th.totalMensagens || 1,
+          total_extraidos: extraidos.candidatos.length + extraidos.exames.length,
+          anexos: th.anexosNomes || [],
+          trecho: th.trechoResumo || null,
+          ultimo_uid_inbox: maxUidInbox || 0,
+          ultimo_uid_sent: maxUidSent || 0,
+          analisado_em: new Date().toISOString(),
+          atualizado_em: new Date().toISOString(),
+        },
+        { onConflict: 'thread_chave' },
+      );
+  } catch (err) {
+    console.warn('sincronizar-homologacoes-cron salvarEmailMonitorado erro:', err);
+  }
+}
+
 async function buscarIdsThreadsJaSincronizadas(): Promise<Set<string>> {
   const ids = new Set<string>();
   try {
@@ -284,6 +451,11 @@ function agruparEmThreads(mensagens: MensagemImap[]) {
     assunto: string;
     idReferencia: string;
     remetenteResumo: string;
+    ultimoRemetente: string;
+    ultimaDataStr: string;
+    anexosNomes: string[];
+    trechoResumo: string;
+    totalMensagens: number;
     anexosBinarios: AnexoBinario[];
     texto: string;
     ultimaData: number;
@@ -292,8 +464,12 @@ function agruparEmThreads(mensagens: MensagemImap[]) {
   for (const [chave, msgs] of mapa.entries()) {
     const ordenadas = [...msgs].sort((a, b) => (Date.parse(a.date) || 0) - (Date.parse(b.date) || 0));
     const ultima = ordenadas[ordenadas.length - 1];
+    const anexosSet = new Set<string>();
     const anexosBinarios: AnexoBinario[] = [];
+    let primeiroTrecho = '';
+
     for (let i = ordenadas.length - 1; i >= 0; i -= 1) {
+      for (const nome of ordenadas[i].attachments) anexosSet.add(nome);
       const bins = ordenadas[i].anexosBinarios;
       if (Array.isArray(bins)) {
         for (const bin of bins) {
@@ -308,6 +484,7 @@ function agruparEmThreads(mensagens: MensagemImap[]) {
       const ehEncaminhado = /^\s*(enc|fw|fwd)\s*[:\-]/i.test(m.subject);
       const preservar = ordenadas.length === 1 || idx === 0 || ehEncaminhado;
       const corpoLimpo = cortarCitacaoEmail(limparHtml(m.body), preservar).slice(0, 6000);
+      if (!primeiroTrecho && corpoLimpo) primeiroTrecho = corpoLimpo;
       const anexosStr = m.attachments.length > 0 ? `Anexos: [${m.attachments.join(', ')}]` : 'Anexos: []';
       return [
         `${marcador} Data: ${m.date}`,
@@ -323,6 +500,11 @@ function agruparEmThreads(mensagens: MensagemImap[]) {
       assunto: ultima.subject || 'Sem assunto',
       idReferencia: `thread-${chave.slice(0, 48)}-${ultima.id}`,
       remetenteResumo: `${ultima.subject} (${ordenadas.length} msg)`,
+      ultimoRemetente: ultima.from || '',
+      ultimaDataStr: ultima.date || '',
+      anexosNomes: [...anexosSet],
+      trechoResumo: primeiroTrecho.slice(0, 700),
+      totalMensagens: ordenadas.length,
       anexosBinarios,
       texto: `THREAD: ${ultima.subject}\n${'='.repeat(50)}\n${blocos.join('\n\n---\n\n')}`.slice(0, 20000),
       ultimaData: Date.parse(ultima.date) || 0,
@@ -918,21 +1100,28 @@ Deno.serve(async (req) => {
         throw new Error('Secrets IMAP_USER/IMAP_PASS ou ANTHROPIC_API_KEY ausentes.');
       }
 
-      const [mensagens, idsSincronizados] = await Promise.all([
-        buscarEmailsImap({
-          host: imapHost,
-          port: imapPort,
-          user: imapUser,
-          pass: imapPass,
-          dias,
-        }),
-        !forcar ? buscarIdsThreadsJaSincronizadas() : Promise.resolve(new Set<string>()),
-      ]);
+      const estado = await lerEstadoSync(imapUser);
+      const usarCursor = !forcar && estado.cursorInboxUid > 0;
+      const resultadoImap = await buscarEmailsImap({
+        host: imapHost,
+        port: imapPort,
+        user: imapUser,
+        pass: imapPass,
+        dias,
+        cursorInboxUid: usarCursor ? estado.cursorInboxUid : 0,
+        cursorSentUid: usarCursor ? estado.cursorSentUid : 0,
+      });
+      const mensagens = resultadoImap.mensagens;
       totalEmails = mensagens.length;
 
       const todasThreads = agruparEmThreads(mensagens);
       const filtradasCache = !forcar
-        ? todasThreads.filter((th) => !idsSincronizados.has(th.idReferencia))
+        ? todasThreads.filter((th) => {
+            const mon = estado.monitorados.get(th.chave);
+            if (mon && mon.monitorando === false) return false;
+            if (estado.idsSincronizados.has(th.idReferencia)) return false;
+            return true;
+          })
         : todasThreads;
       puladosCache = todasThreads.length - filtradasCache.length;
       const threads = filtradasCache.slice(0, 25);
@@ -940,12 +1129,27 @@ Deno.serve(async (req) => {
       const extraidosBrutos: CandidatoExtraido[] = [];
       const examesBrutos: ExameExtraido[] = [];
 
-      const resultados = await mapearComConcorrencia(threads, CONCORRENCIA_IA, async (th) => ({
-        th,
-        extraidos: await extrairComIA(th.texto, anthropicKey, th.anexosBinarios, {
+      const resultados = await mapearComConcorrencia(threads, CONCORRENCIA_IA, async (th) => {
+        const extraidos = await extrairComIA(th.texto, anthropicKey, th.anexosBinarios, {
           assunto: th.assunto,
-        }),
-      }));
+        });
+        await salvarEmailMonitorado(
+          th,
+          extraidos,
+          resultadoImap.maxUidInbox,
+          resultadoImap.maxUidSent,
+          estado.monitorados.get(th.chave),
+        );
+        return { th, extraidos };
+      });
+
+      await atualizarCursorSync(
+        imapUser,
+        resultadoImap.maxUidInbox,
+        resultadoImap.maxUidSent,
+        estado.cursorInboxUid,
+        estado.cursorSentUid,
+      );
 
       for (const { th, extraidos } of resultados) {
         for (const c of extraidos.candidatos) {

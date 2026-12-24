@@ -13,6 +13,7 @@ export interface AnexoBinario {
 
 export interface MensagemImap {
   id: string;
+  uidNum: number;
   pasta: 'INBOX' | 'SENT';
   subject: string;
   from: string;
@@ -21,6 +22,13 @@ export interface MensagemImap {
   attachments: string[];
   body: string;
   anexosBinarios?: AnexoBinario[];
+}
+
+export interface ResultadoBuscaImap {
+  mensagens: MensagemImap[];
+  maxUidInbox: number;
+  maxUidSent: number;
+  modoIncremental: boolean;
 }
 
 const REGEX_ASSUNTO_RELEVANTE =
@@ -343,7 +351,7 @@ function parsearCabecalhosBatch(raw: string): { seq: string; uid: string; subjec
  * literais `{LEN}\r\n` (avançando exatamente `LEN` bytes em UTF-8/latin1) e strings
  * entre aspas, evitando cortar dentro do corpo de mensagens.
  */
-function parsearFetchPartesBatch(raw: string): Map<string, string> {
+function parsearFetchPartesBatch(raw: string, usarUid = false): Map<string, string> {
   const mapa = new Map<string, string>();
   const utf8Bytes = new TextEncoder().encode(raw);
   const decoder = new TextDecoder('utf-8', { fatal: false });
@@ -352,19 +360,23 @@ function parsearFetchPartesBatch(raw: string): Map<string, string> {
   while (pos < raw.length) {
     const idx = raw.indexOf('* ', pos);
     if (idx < 0) break;
+    // Confirma início de linha
     if (idx > 0 && raw[idx - 1] !== '\n') {
       pos = idx + 2;
       continue;
     }
-    const linePrefix = raw.slice(idx, Math.min(raw.length, idx + 80));
+    const linePrefix = raw.slice(idx, Math.min(raw.length, idx + 120));
     const head = /^\*\s+(\d+)\s+FETCH\s+\(/i.exec(linePrefix);
     if (!head) {
       pos = idx + 2;
       continue;
     }
     const seq = head[1];
+    const uidMatch = usarUid ? /UID\s+(\d+)/i.exec(linePrefix) : null;
+    const chave = uidMatch ? uidMatch[1] : seq;
     let cursor = idx + head[0].length;
 
+    // Procura BODY[...] dentro dessa resposta FETCH até fechar o `)` raiz
     let depth = 1;
     let payload = '';
     while (cursor < raw.length && depth > 0) {
@@ -410,7 +422,7 @@ function parsearFetchPartesBatch(raw: string): Map<string, string> {
       cursor += 1;
     }
 
-    mapa.set(seq, payload);
+    mapa.set(chave, payload);
     pos = cursor;
   }
 
@@ -829,11 +841,19 @@ async function varrerPastaCabecalhos(
   criterioBusca: string,
   limiteCabecalhos: number,
   termosAssunto: string[] = [],
-): Promise<{ total: number; relevantes: { pastaImap: string; pasta: 'INBOX' | 'SENT'; seq: string; uid: string; subject: string; from: string; to: string; date: string }[] }> {
+  cursorUid = 0,
+): Promise<{
+  total: number;
+  maxUid: number;
+  relevantes: { pastaImap: string; pasta: 'INBOX' | 'SENT'; seq: string; uid: string; uidNum: number; subject: string; from: string; to: string; date: string }[];
+}> {
   await imap.comando(`EXAMINE ${escaparImap(nomePastaImap)}`);
-  const searchResp = await imap.comando(`SEARCH ${criterioBusca}`);
+  const incremental = cursorUid > 0;
+  const searchResp = incremental
+    ? await imap.comando(`UID SEARCH UID ${cursorUid + 1}:*`)
+    : await imap.comando(`UID SEARCH ${criterioBusca}`);
   const linhaSearch = searchResp.split(/\r?\n/).find((l) => l.startsWith('* SEARCH'));
-  const ids = linhaSearch
+  const uidsBrutos = linhaSearch
     ? linhaSearch
         .replace('* SEARCH', '')
         .trim()
@@ -841,20 +861,33 @@ async function varrerPastaCabecalhos(
         .filter((x) => /^\d+$/.test(x))
     : [];
 
-  const recentes = ids.slice(-limiteCabecalhos);
-  const relevantes: { pastaImap: string; pasta: 'INBOX' | 'SENT'; seq: string; uid: string; subject: string; from: string; to: string; date: string }[] = [];
+  let maxUid = cursorUid;
+  for (const u of uidsBrutos) {
+    const n = Number(u);
+    if (Number.isFinite(n) && n > maxUid) maxUid = n;
+  }
+
+  // RFC 3501: UID N:* sempre inclui o maior UID existente mesmo se menor que N
+  const uidsFiltrados = incremental
+    ? uidsBrutos.filter((u) => Number(u) > cursorUid)
+    : uidsBrutos;
+
+  const recentes = uidsFiltrados.slice(-limiteCabecalhos);
+  const relevantes: { pastaImap: string; pasta: 'INBOX' | 'SENT'; seq: string; uid: string; uidNum: number; subject: string; from: string; to: string; date: string }[] = [];
 
   for (let i = 0; i < recentes.length; i += 100) {
     const lote = recentes.slice(i, i + 100);
     if (lote.length === 0) continue;
     try {
       const raw = await imap.comando(
-        `FETCH ${lote.join(',')} (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO DATE)])`,
+        `UID FETCH ${lote.join(',')} (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO DATE)])`,
       );
       const parsed = parsearCabecalhosBatch(raw);
       for (const h of parsed) {
+        const uidNum = Number(h.uid) || 0;
+        if (uidNum > maxUid) maxUid = uidNum;
         if (assuntoEhRelevante(h.subject, termosAssunto)) {
-          relevantes.push({ ...h, pastaImap: nomePastaImap, pasta });
+          relevantes.push({ ...h, uidNum, pastaImap: nomePastaImap, pasta });
         }
       }
     } catch {
@@ -862,7 +895,7 @@ async function varrerPastaCabecalhos(
     }
   }
 
-  return { total: ids.length, relevantes };
+  return { total: uidsFiltrados.length, maxUid, relevantes };
 }
 
 export async function buscarEmailsImap({
@@ -875,6 +908,8 @@ export async function buscarEmailsImap({
   assunto,
   dias = 15,
   limite,
+  cursorInboxUid = 0,
+  cursorSentUid = 0,
   onProgress,
 }: {
   host: string;
@@ -886,11 +921,14 @@ export async function buscarEmailsImap({
   assunto?: string;
   dias?: number;
   limite?: number;
+  cursorInboxUid?: number;
+  cursorSentUid?: number;
   onProgress?: (info: { etapa: string; totalPeriodo?: number; relevantes?: number; baixados?: number; totalLote?: number }) => void;
-}): Promise<MensagemImap[]> {
+}): Promise<ResultadoBuscaImap> {
   onProgress?.({ etapa: 'conectando' });
   const conn = await Deno.connectTls({ hostname: host, port });
   const imap = new LeitorImap(conn);
+  const modoIncremental = cursorInboxUid > 0;
 
   try {
     await imap.lerGreeting();
@@ -926,9 +964,14 @@ export async function buscarEmailsImap({
       criterioBusca,
       limiteCabInbox,
       termosAssunto,
+      cursorInboxUid,
     );
 
-    let sentRes: { total: number; relevantes: typeof inboxRes.relevantes } = { total: 0, relevantes: [] };
+    let sentRes: { total: number; maxUid: number; relevantes: typeof inboxRes.relevantes } = {
+      total: 0,
+      maxUid: cursorSentUid,
+      relevantes: [],
+    };
     try {
       sentRes = await varrerPastaCabecalhos(
         imap,
@@ -937,6 +980,7 @@ export async function buscarEmailsImap({
         criterioBusca,
         limiteCabSent,
         termosAssunto,
+        cursorSentUid,
       );
     } catch {
       try {
@@ -947,6 +991,7 @@ export async function buscarEmailsImap({
           criterioBusca,
           limiteCabSent,
           termosAssunto,
+          cursorSentUid,
         );
       } catch {
         // pasta Sent opcional
@@ -985,8 +1030,8 @@ export async function buscarEmailsImap({
     for (const [pastaImap, itens] of porPasta.entries()) {
       await imap.comando(`EXAMINE ${escaparImap(pastaImap)}`);
 
-      // 1) Busca BODYSTRUCTURE em lotes de 25 mensagens
-      const metaPorSeq = new Map<
+      // 1) Busca BODYSTRUCTURE em lotes de 25 mensagens por UID
+      const metaPorUid = new Map<
         string,
         {
           h: (typeof itens)[number];
@@ -1000,22 +1045,23 @@ export async function buscarEmailsImap({
 
       for (let i = 0; i < itens.length; i += 25) {
         const lote = itens.slice(i, i + 25);
-        const seqs = lote.map((x) => x.seq).join(',');
-        const itemPorSeq = new Map(lote.map((x) => [x.seq, x]));
+        const uids = lote.map((x) => x.uid).join(',');
+        const itemPorUid = new Map(lote.map((x) => [x.uid, x]));
         try {
-          const rawBs = await imap.comando(`FETCH ${seqs} (UID BODYSTRUCTURE)`);
+          const rawBs = await imap.comando(`UID FETCH ${uids} (UID BODYSTRUCTURE)`);
           const blocos = rawBs.split(/(?=^\*\s+\d+\s+FETCH\s+)/im);
           for (const bloco of blocos) {
-            const head = /^\*\s+(\d+)\s+FETCH\s+\(/i.exec(bloco);
+            const head = /^\*\s+\d+\s+FETCH\s+\(([\s\S]*)/i.exec(bloco);
             if (!head) continue;
-            const seq = head[1];
-            const h = itemPorSeq.get(seq);
+            const uidMatch = /UID\s+(\d+)/i.exec(bloco);
+            const uid = uidMatch ? uidMatch[1] : '';
+            const h = itemPorUid.get(uid);
             if (!h) continue;
             const attachments = extrairAnexosDeBodyStructure(bloco);
             const partes = mapearPartesDeBodyStructure(bloco);
             const plain = partes.textParts.find((p) => p.subtype === 'PLAIN') || null;
             const html = partes.textParts.find((p) => p.subtype === 'HTML') || null;
-            metaPorSeq.set(seq, {
+            metaPorUid.set(uid, {
               h,
               attachments,
               partes,
@@ -1026,7 +1072,7 @@ export async function buscarEmailsImap({
           }
         } catch {
           for (const h of lote) {
-            metaPorSeq.set(h.seq, {
+            metaPorUid.set(h.uid, {
               h,
               attachments: [],
               partes: { textParts: [], docxParts: [], xlsxParts: [], csvParts: [], binaryParts: [] },
@@ -1038,29 +1084,29 @@ export async function buscarEmailsImap({
         }
       }
 
-      // 2) Agrupa mensagens que compartilham a mesma parte de texto e baixa em lotes de 12
+      // 2) Agrupa mensagens que compartilham a mesma parte de texto e baixa em lotes de 12 por UID
       const gruposPorParte = new Map<string, string[]>();
-      for (const [seq, meta] of metaPorSeq.entries()) {
+      for (const [uid, meta] of metaPorUid.entries()) {
         const chave = meta.melhorTexto ? meta.melhorTexto.partNum : 'TEXT';
         const lista = gruposPorParte.get(chave) || [];
-        lista.push(seq);
+        lista.push(uid);
         gruposPorParte.set(chave, lista);
       }
 
-      for (const [partKey, seqsGrupo] of gruposPorParte.entries()) {
+      for (const [partKey, uidsGrupo] of gruposPorParte.entries()) {
         const ehFallbackText = partKey === 'TEXT';
         const cmdParte = ehFallbackText
           ? 'BODY.PEEK[TEXT]<0.28000>'
           : `BODY.PEEK[${partKey}]<0.32000>`;
-        for (let i = 0; i < seqsGrupo.length; i += 12) {
-          const sub = seqsGrupo.slice(i, i + 12);
+        for (let i = 0; i < uidsGrupo.length; i += 12) {
+          const sub = uidsGrupo.slice(i, i + 12);
           try {
-            const rawText = await imap.comando(`FETCH ${sub.join(',')} (${cmdParte})`);
-            const parsedMap = parsearFetchPartesBatch(rawText);
-            for (const seq of sub) {
-              const meta = metaPorSeq.get(seq);
+            const rawText = await imap.comando(`UID FETCH ${sub.join(',')} (UID ${cmdParte})`);
+            const parsedMap = parsearFetchPartesBatch(rawText, true);
+            for (const uid of sub) {
+              const meta = metaPorUid.get(uid);
               if (!meta) continue;
-              const payload = parsedMap.get(seq) || '';
+              const payload = parsedMap.get(uid) || '';
               if (!payload) continue;
               if (ehFallbackText) {
                 meta.body = decodificarTextoMime(payload);
@@ -1080,7 +1126,7 @@ export async function buscarEmailsImap({
       }
 
       // 3) Finaliza cada mensagem: fallback HTML pontual, leitura de anexos texto e binários cirúrgicos
-      for (const meta of metaPorSeq.values()) {
+      for (const meta of metaPorUid.values()) {
         idx += 1;
         const { h, attachments, partes } = meta;
         let body = meta.body || '';
@@ -1088,7 +1134,7 @@ export async function buscarEmailsImap({
         if (body.trim().length < 120 && meta.htmlFallback) {
           try {
             const partRaw = await imap.comando(
-              `FETCH ${h.seq} (BODY.PEEK[${meta.htmlFallback.partNum}]<0.32000>)`,
+              `UID FETCH ${h.uid} (BODY.PEEK[${meta.htmlFallback.partNum}]<0.32000>)`,
             );
             const payload = extrairPayloadImap(partRaw);
             const dec = decodificarTextoPorEncoding(
@@ -1111,7 +1157,7 @@ export async function buscarEmailsImap({
 
         for (const dp of partes.docxParts) {
           try {
-            const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${dp.partNum}])`);
+            const partRaw = await imap.comando(`UID FETCH ${h.uid} (BODY.PEEK[${dp.partNum}])`);
             const payload = extrairPayloadImap(partRaw);
             if (dp.encoding === 'BASE64' && payload.length <= 420_000) {
               const zipBytes = decodificarBase64Bytes(payload);
@@ -1128,7 +1174,7 @@ export async function buscarEmailsImap({
 
         for (const xp of partes.xlsxParts) {
           try {
-            const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${xp.partNum}])`);
+            const partRaw = await imap.comando(`UID FETCH ${h.uid} (BODY.PEEK[${xp.partNum}])`);
             const payload = extrairPayloadImap(partRaw);
             if (xp.encoding === 'BASE64' && payload.length <= 580_000) {
               const zipBytes = decodificarBase64Bytes(payload);
@@ -1145,7 +1191,7 @@ export async function buscarEmailsImap({
 
         for (const cp of partes.csvParts) {
           try {
-            const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${cp.partNum}])`);
+            const partRaw = await imap.comando(`UID FETCH ${h.uid} (BODY.PEEK[${cp.partNum}])`);
             const payload = extrairPayloadImap(partRaw);
             const textoCsv = decodificarTextoPorEncoding(payload, cp.encoding, cp.charset)
               .trim()
@@ -1173,7 +1219,7 @@ export async function buscarEmailsImap({
               );
           for (const bp of candidatosBin.slice(0, 1)) {
             try {
-              const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${bp.partNum}])`);
+              const partRaw = await imap.comando(`UID FETCH ${h.uid} (BODY.PEEK[${bp.partNum}])`);
               const payload = extrairPayloadImap(partRaw);
               if (bp.encoding === 'BASE64') {
                 const dataBase64 = payload.replace(/[^A-Za-z0-9+/=]/g, '');
@@ -1193,6 +1239,7 @@ export async function buscarEmailsImap({
 
         mensagens.push({
           id: `${h.pasta.toLowerCase()}-${h.uid}`,
+          uidNum: h.uidNum,
           pasta: h.pasta,
           subject: h.subject,
           from: h.from,
@@ -1220,7 +1267,12 @@ export async function buscarEmailsImap({
     } catch {
       // ignora erro no logout
     }
-    return mensagens;
+    return {
+      mensagens,
+      maxUidInbox: inboxRes.maxUid,
+      maxUidSent: sentRes.maxUid,
+      modoIncremental,
+    };
   } finally {
     try {
       conn.close();

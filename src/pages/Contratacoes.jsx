@@ -5,7 +5,7 @@ import {
   Search, Sparkles, X, Save, Calendar, ChevronRight, ExternalLink, Send,
   Scale, ShieldCheck, Loader2, Laptop, FileDown, FileSpreadsheet, Users, Package,
   History, MessageCircle, RefreshCw, UserPlus, UserX, FileText, Truck, MoreHorizontal, SlidersHorizontal,
-  Stethoscope,
+  Stethoscope, BarChart3, ImageDown, Bell, BellOff,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -19,17 +19,20 @@ import {
   soDigitos,
 } from '../lib/mandabem';
 import {
+  alternarMonitoramentoEmailBanco,
   avaliarSemaforoHomologacao,
   avaliarStatusCobranca,
   cadastrarFuncionarioDeContratacao,
   calcularPrazoClt10Dias,
   carregarConfigHomologacao,
+  CATEGORIAS_ASSUNTO,
   categoriaProcesso,
   CC_PADRAO_HOMOLOGACAO,
   CONFIG_HOMOLOGACAO_PADRAO,
   confrontarDocumentosLegais,
   criarSolicitacaoLogisticaReversa,
   cruzarComCadastro,
+  desligarMonitoramentoDaContratacao,
   devolverAtivosAoEstoque,
   DOCUMENTOS_ADMISSAO_CHECKLIST,
   DOCUMENTOS_HOMOLOGACAO_CHECKLIST,
@@ -38,6 +41,7 @@ import {
   enriquecerComCadastro,
   enviarEmailHomologacaoDireto,
   excluirContratacaoBanco,
+  excluirEmailMonitoradoBanco,
   excluirExameBanco,
   executarAutomacaoHomologacao,
   filaDoProcesso,
@@ -49,12 +53,15 @@ import {
   gerarEmailEntregaTarhget,
   gerarMensagemCobrancaDocs,
   gerarMensagemWhatsAppExame,
+  gerarTextoResumoDiretoria,
   listarCobrancasBanco,
   listarContratacoesBanco,
+  listarEmailsMonitoradosBanco,
   listarExamesBanco,
   listarSyncLogsBanco,
   listarTomadoresReembolsoBanco,
   marcarFuncionarioDesligado,
+  montarDadosInfograficoDiretoria,
   ordenarExamesPorUrgencia,
   ordenarPorUrgencia,
   parsearAtivosParaEstoque,
@@ -68,6 +75,11 @@ import {
   TIPOS_HOMOLOGACAO,
 } from '../lib/homologacao';
 import { baixarPdfHomologacoes } from '../pdf/homologacoesPdf';
+import {
+  baixarInfograficoPdf,
+  baixarInfograficoPng,
+  gerarInfograficoPdfBase64,
+} from '../pdf/infograficoDiretoria';
 import { PageHeader, Panel, Button } from '../components/ui';
 
 const RANK_STATUS = {
@@ -516,6 +528,7 @@ function PainelExameAso({ exame, onSalvar, onExcluir, onWhatsApp, onEmail }) {
 export default function Contratacoes() {
   const [lista, setLista] = useState([]);
   const [exames, setExames] = useState([]);
+  const [emailsMonitorados, setEmailsMonitorados] = useState([]);
   const [funcionarios, setFuncionarios] = useState([]);
   const [empresas, setEmpresas] = useState([]);
   const [tomadores, setTomadores] = useState([]);
@@ -542,6 +555,8 @@ export default function Contratacoes() {
   const [busca, setBusca] = useState('');
   const [abaLista, setAbaLista] = useState('todas');
   const [filaAtiva, setFilaAtiva] = useState('todos');
+  const [categoriaEmailFiltro, setCategoriaEmailFiltro] = useState('todas');
+  const [filtroCliente, setFiltroCliente] = useState('todos');
   const [filtroFluxo, setFiltroFluxo] = useState('todos');
   const [resultadoAssunto, setResultadoAssunto] = useState(null);
   const [mostrarOpcoesEmail, setMostrarOpcoesEmail] = useState(false);
@@ -582,6 +597,15 @@ export default function Contratacoes() {
   const [setorAtivoId, setSetorAtivoId] = useState('');
   const [incluirRemotosLote, setIncluirRemotosLote] = useState(false);
   const [rascunhosSetor, setRascunhosSetor] = useState({});
+  const [enviandoTodosSetores, setEnviandoTodosSetores] = useState(false);
+
+  // Modal Resumo & Infográfico p/ Diretoria
+  const [modalDiretoria, setModalDiretoria] = useState(null);
+  const [enviandoDiretoria, setEnviandoDiretoria] = useState(false);
+
+  // Modal Encerramento em Cascata (1 clique)
+  const [modalEncerramento, setModalEncerramento] = useState(null);
+  const [executandoEncerramento, setExecutandoEncerramento] = useState(false);
 
   // Sinalizador ao vivo da busca de e-mails (SSE)
   const [buscaProgresso, setBuscaProgresso] = useState(null);
@@ -623,6 +647,7 @@ export default function Contratacoes() {
     Promise.all([
       listarContratacoesBanco(),
       listarExamesBanco().catch(() => []),
+      listarEmailsMonitoradosBanco().catch(() => []),
       listarFuncionarios(),
       listarEmpresas(),
       listarCobrancasBanco().catch(() => []),
@@ -630,9 +655,10 @@ export default function Contratacoes() {
       listarTomadoresReembolsoBanco().catch(() => []),
       carregarConfigHomologacao().catch(() => CONFIG_HOMOLOGACAO_PADRAO),
     ])
-      .then(([conts, exs, funcs, emps, cobs, logs, toms, cfg]) => {
+      .then(([conts, exs, ems, funcs, emps, cobs, logs, toms, cfg]) => {
         setLista(conts);
         setExames(exs || []);
+        setEmailsMonitorados(ems || []);
         setFuncionarios(funcs || []);
         setEmpresas(emps || []);
         setCobrancas(cobs || []);
@@ -1102,6 +1128,9 @@ export default function Contratacoes() {
           : [];
         setEmailsNaoExtraidos(naoExt);
         if (naoExt.length > 0) setTriagemAberta(true);
+        listarEmailsMonitoradosBanco()
+          .then((ems) => setEmailsMonitorados(ems || []))
+          .catch(() => {});
       }
     } catch (err) {
       console.error('Erro ao consultar Outlook:', err);
@@ -1379,6 +1408,185 @@ export default function Contratacoes() {
     }
   }
 
+  async function enviarTodosSetoresElegiveis(elegiveis) {
+    if (!Array.isArray(elegiveis) || elegiveis.length === 0) return;
+    setEnviandoTodosSetores(true);
+    let ok = 0;
+    const falhas = [];
+    try {
+      for (const setor of elegiveis) {
+        const edit = rascunhosSetor[setor.id] || {
+          para: setor.email,
+          cc: configHomolog.cc_padrao || CC_PADRAO_HOMOLOGACAO,
+          assunto: setor.assunto,
+          corpo: setor.corpo,
+        };
+        try {
+          await enviarEmailHomologacaoDireto({
+            para: edit.para.trim(),
+            cc: (edit.cc || '').trim(),
+            assunto: edit.assunto,
+            corpo: edit.corpo,
+            tipo: 'lote_setor',
+            setor: setor.nome,
+            contratacao_ids: setor.itens.map((i) => i.id).filter(Boolean),
+          });
+          ok += 1;
+        } catch (err) {
+          falhas.push(`${setor.nome}: ${err.message || 'falha'}`);
+        }
+      }
+      const atualizadas = await listarCobrancasBanco().catch(() => cobrancas);
+      setCobrancas(atualizadas);
+      if (ok > 0) {
+        toast.success(`${ok} setor(es) cobrado(s) com sucesso em 1 clique!`);
+      }
+      if (falhas.length > 0) {
+        toast.warning(`Falha em: ${falhas.join(' | ')}`, { duration: 8000 });
+      }
+      if (falhas.length === 0) setModalSetores(false);
+    } finally {
+      setEnviandoTodosSetores(false);
+    }
+  }
+
+  async function alternarMonitoramentoEmail(em) {
+    const novoValor = !em.monitorando;
+    setEmailsMonitorados((prev) =>
+      prev.map((x) => (x.id === em.id ? { ...x, monitorando: novoValor } : x)),
+    );
+    try {
+      await alternarMonitoramentoEmailBanco(em.id, novoValor);
+      toast.success(novoValor ? 'Monitoramento ativado!' : 'Monitoramento desligado (ignorado nas próximas leituras).');
+    } catch {
+      setEmailsMonitorados((prev) =>
+        prev.map((x) => (x.id === em.id ? { ...x, monitorando: em.monitorando } : x)),
+      );
+      toast.error('Não consegui atualizar o monitoramento.');
+    }
+  }
+
+  async function removerEmailMonitorado(em) {
+    if (!window.confirm(`Remover "${em.assunto}" da lista de e-mails?`)) return;
+    try {
+      await excluirEmailMonitoradoBanco(em.id);
+      setEmailsMonitorados((prev) => prev.filter((x) => x.id !== em.id));
+      toast.success('E-mail removido.');
+    } catch {
+      toast.error('Não consegui remover o e-mail.');
+    }
+  }
+
+  function abrirModalDiretoria() {
+    const itensBase = filaAtiva === 'exames' || filaAtiva === 'emails'
+      ? lista.filter((item) => filtroCliente === 'todos' || String(item.empresa_nome || '').trim() === filtroCliente)
+      : filtrados;
+    const rotuloFila =
+      filaAtiva === 'pd'
+        ? 'Pedidos de Demissão (PD)'
+        : filaAtiva === 'desligamento'
+          ? 'Desligamentos'
+          : filaAtiva === 'admissao'
+            ? 'Admissões'
+            : 'Homologações & Desligamentos';
+    const titulo = filtroCliente !== 'todos'
+      ? `${rotuloFila} — ${filtroCliente}`
+      : rotuloFila;
+    const examesBase = filtroCliente !== 'todos'
+      ? exames.filter((e) => String(e.empresa_nome || '').trim() === filtroCliente)
+      : exames;
+    const dados = montarDadosInfograficoDiretoria(itensBase, examesBase, { titulo });
+    const texto = gerarTextoResumoDiretoria(dados);
+    setModalDiretoria({
+      dados,
+      resumoWhatsApp: texto.resumoWhatsApp,
+      para: configHomolog.boletim_emails || 'vanessa.freitas@tarhgetfortaleza.com.br',
+      cc: configHomolog.cc_padrao || CC_PADRAO_HOMOLOGACAO,
+      assunto: texto.assunto,
+      corpo: texto.corpoEmail,
+    });
+  }
+
+  async function enviarResumoDiretoriaEmail() {
+    if (!modalDiretoria?.para?.trim()) {
+      toast.error('Informe o destinatário da diretoria.');
+      return;
+    }
+    setEnviandoDiretoria(true);
+    try {
+      const pdfBase64 = await gerarInfograficoPdfBase64(modalDiretoria.dados);
+      await enviarEmailHomologacaoDireto({
+        para: modalDiretoria.para.trim(),
+        cc: (modalDiretoria.cc || '').trim(),
+        assunto: modalDiretoria.assunto,
+        corpo: modalDiretoria.corpo,
+        tipo: 'diretoria',
+        anexo_pdf_base64: pdfBase64,
+        anexo_nome: `infografico-diretoria-${String(modalDiretoria.dados.dataGeracao || '').replace(/\//g, '-')}.pdf`,
+      });
+      const atualizadas = await listarCobrancasBanco().catch(() => cobrancas);
+      setCobrancas(atualizadas);
+      toast.success('Resumo & Infográfico PDF enviados à diretoria!');
+      setModalDiretoria(null);
+    } catch (err) {
+      console.error('Erro ao enviar resumo diretoria:', err);
+      toast.error(err.message || 'Falha ao enviar resumo para a diretoria.');
+    } finally {
+      setEnviandoDiretoria(false);
+    }
+  }
+
+  function abrirEncerramentoCascata(item, statusAlvo = 'homologado') {
+    const { funcionario: funcCad, dadosFuncionario: dFunc } = cruzarComCadastro(item, funcionarios);
+    setModalEncerramento({
+      item,
+      funcCad,
+      statusAlvo,
+      desligarFunc: Boolean(funcCad && !dFunc.desligado),
+      desligarMonitor: true,
+      abrirEstoque: Boolean(String(item.ativos_info || '').trim()),
+      abrirEmailKit: true,
+    });
+  }
+
+  async function confirmarEncerramentoCascata() {
+    if (!modalEncerramento) return;
+    setExecutandoEncerramento(true);
+    const { item, funcCad, statusAlvo, desligarFunc, desligarMonitor, abrirEstoque, abrirEmailKit } = modalEncerramento;
+    try {
+      await atualizarItem(item, {
+        status: statusAlvo,
+        ...(desligarMonitor ? { monitorando: false } : {}),
+      });
+      if (desligarFunc && funcCad) {
+        const atual = await marcarFuncionarioDesligado(funcCad, item);
+        setFuncionarios((prev) => prev.map((f) => (f.id === atual.id ? atual : f)));
+      }
+      if (desligarMonitor) {
+        await desligarMonitoramentoDaContratacao(item);
+        if (item.email_message_id) {
+          setEmailsMonitorados((prev) =>
+            prev.map((e) => (e.email_message_id === item.email_message_id ? { ...e, monitorando: false } : e)),
+          );
+        }
+      }
+      toast.success(`Processo concluído em cascata (${statusAlvo === 'remoto' ? 'Remota' : 'Feita'})!`);
+      const itemAtual = { ...item, status: statusAlvo, monitorando: desligarMonitor ? false : item.monitorando };
+      setModalEncerramento(null);
+      setSelecionadoId(null);
+      if (abrirEstoque && String(item.ativos_info || '').trim()) {
+        abrirModalDevolucaoEstoque(itemAtual);
+      } else if (abrirEmailKit) {
+        abrirModalEmail(itemAtual, 'entrega');
+      }
+    } catch (err) {
+      console.error('Erro no encerramento em cascata:', err);
+      toast.error(err.message || 'Falha em uma das etapas do encerramento.');
+    } finally {
+      setExecutandoEncerramento(false);
+    }
+  }
+
   async function dispararBoletimWhatsApp() {
     setEnviandoBoletim(true);
     try {
@@ -1484,8 +1692,21 @@ export default function Contratacoes() {
     }
   }
 
+  const empresasDisponiveis = [...new Set(
+    lista.map((i) => String(i.empresa_nome || '').trim()).filter(Boolean),
+  )].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
   const contagensFila = useMemo(() => {
-    const c = { todos: lista.length, pd: 0, desligamento: 0, admissao: 0, exames: exames.length, examesAbertos: 0 };
+    const c = {
+      todos: lista.length,
+      pd: 0,
+      desligamento: 0,
+      admissao: 0,
+      exames: exames.length,
+      examesAbertos: 0,
+      emails: emailsMonitorados.length,
+      emailsMonitorando: 0,
+    };
     for (const it of lista) {
       const f = filaDoProcesso(it);
       c[f] += 1;
@@ -1495,15 +1716,21 @@ export default function Contratacoes() {
         c.examesAbertos += 1;
       }
     }
+    for (const em of emailsMonitorados) {
+      if (em.monitorando) c.emailsMonitorando += 1;
+    }
     return c;
-  }, [lista, exames]);
+  }, [lista, exames, emailsMonitorados]);
 
   const filtrados = ordenarPorUrgencia(
     lista.filter((item) => {
       if (resultadoAssunto && !resultadoAssunto.ids.includes(item.id)) {
         return false;
       }
-      if (filaAtiva !== 'todos' && filaAtiva !== 'exames' && filaDoProcesso(item) !== filaAtiva) {
+      if (filaAtiva !== 'todos' && filaAtiva !== 'exames' && filaAtiva !== 'emails' && filaDoProcesso(item) !== filaAtiva) {
+        return false;
+      }
+      if (filtroCliente !== 'todos' && String(item.empresa_nome || '').trim() !== filtroCliente) {
         return false;
       }
       if (filtroFluxo !== 'todos' && categoriaProcesso(item.tipo_contratacao) !== filtroFluxo) {
@@ -1521,8 +1748,15 @@ export default function Contratacoes() {
     }),
   );
 
+  const emailsFiltrados = emailsMonitorados.filter((em) => {
+    if (categoriaEmailFiltro !== 'todas' && em.categoria !== categoriaEmailFiltro) return false;
+    if (!qBusca) return true;
+    return normalizarTexto([em.assunto, em.remetente, em.empresa_nome, em.trecho].join(' ')).includes(qBusca);
+  });
+
   const examesFiltrados = ordenarExamesPorUrgencia(
     exames.filter((ex) => {
+      if (filtroCliente !== 'todos' && String(ex.empresa_nome || '').trim() !== filtroCliente) return false;
       if (!qBusca) return true;
       return normalizarTexto([ex.colaborador_nome, ex.cpf, ex.empresa_nome, ex.clinica_nome, ex.tipo_exame].join(' ')).includes(qBusca);
     }),
@@ -1541,6 +1775,8 @@ export default function Contratacoes() {
     setBusca('');
     setAbaLista('todas');
     setFilaAtiva('todos');
+    setCategoriaEmailFiltro('todas');
+    setFiltroCliente('todos');
     setFiltroFluxo('todos');
     setFiltroAssunto('');
     setResultadoAssunto(null);
@@ -1556,6 +1792,8 @@ export default function Contratacoes() {
     busca.trim() ||
       abaLista !== 'todas' ||
       filaAtiva !== 'todos' ||
+      categoriaEmailFiltro !== 'todas' ||
+      filtroCliente !== 'todos' ||
       filtroFluxo !== 'todos' ||
       filtroAssunto.trim() ||
       resultadoAssunto ||
@@ -2063,6 +2301,34 @@ export default function Contratacoes() {
       </div>
       )}
 
+      {/* Radar do Dia + Resumo Diretoria */}
+      {!carregando && (lista.length > 0 || exames.length > 0 || emailsMonitorados.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line-soft bg-slate-50/70 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-slate-600">
+            <span className="inline-flex items-center gap-1.5">
+              <span className={`h-2 w-2 rounded-full ${contagens.urgentes > 0 ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+              CLT crítico: <strong className="text-ink tabular-nums">{contagens.urgentes}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Calendar className="h-3.5 w-3.5 text-slate-400" />
+              Hoje/Amanhã: <strong className="text-ink tabular-nums">{hojeAmanha.length}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Stethoscope className="h-3.5 w-3.5 text-sky-500" />
+              ASOs abertos: <strong className="text-ink tabular-nums">{contagensFila.examesAbertos}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Bell className="h-3.5 w-3.5 text-slate-400" />
+              Monitorando: <strong className="text-ink tabular-nums">{contagensFila.emailsMonitorando}</strong>
+            </span>
+          </div>
+          <Button size="sm" variant="secondary" onClick={abrirModalDiretoria}>
+            <BarChart3 className="h-3.5 w-3.5 text-brand-700" />
+            Resumo Diretoria
+          </Button>
+        </div>
+      )}
+
       {/* Lembrete sutil de hoje / amanhã */}
       {hojeAmanha.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
@@ -2101,6 +2367,12 @@ export default function Contratacoes() {
             alerta: contagensFila.examesAbertos > 0,
           },
           { id: 'admissao', label: 'Admissões', count: contagensFila.admissao },
+          {
+            id: 'emails',
+            label: 'E-mails',
+            count: contagensFila.emails,
+            alerta: contagensFila.emailsMonitorando > 0,
+          },
         ].map((f) => {
           const ativa = filaAtiva === f.id;
           return (
@@ -2230,7 +2502,156 @@ export default function Contratacoes() {
 
       {/* Lista minimalista com 3 abas underline */}
       <Panel bodyClassName="p-0">
-        {filaAtiva === 'exames' ? (
+        {filaAtiva === 'emails' ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft px-5 py-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'todas', label: 'Todas' },
+                  ...CATEGORIAS_ASSUNTO,
+                ].map((cat) => {
+                  const ativa = categoriaEmailFiltro === cat.id;
+                  const qtd = cat.id === 'todas'
+                    ? emailsMonitorados.length
+                    : emailsMonitorados.filter((e) => e.categoria === cat.id).length;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setCategoriaEmailFiltro(cat.id)}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        ativa
+                          ? 'bg-ink text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                      }`}
+                    >
+                      {cat.label} <span className="tabular-nums opacity-70">{qtd}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="relative w-52 sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={busca}
+                  onChange={(e) => setBusca(e.target.value)}
+                  placeholder="Filtrar assunto ou remetente..."
+                  className="h-8 w-full rounded-lg border border-transparent bg-slate-100/80 pl-8 pr-7 text-xs text-ink placeholder:text-slate-400 focus:border-line focus:bg-white focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {emailsFiltrados.length === 0 ? (
+              <div className="p-8 text-sm text-slate-500">
+                Nenhum e-mail classificado nesta categoria ainda. Clique em <strong>Sincronizar E-mails</strong> para atualizar.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-line-soft text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="px-5 py-2.5">Assunto &amp; Categoria</th>
+                      <th className="px-5 py-2.5">Data / Anexos</th>
+                      <th className="px-5 py-2.5">Monitorar</th>
+                      <th className="px-5 py-2.5 text-right"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line-soft">
+                    {emailsFiltrados.map((em) => {
+                      const cat = CATEGORIAS_ASSUNTO.find((c) => c.id === em.categoria) || CATEGORIAS_ASSUNTO[CATEGORIAS_ASSUNTO.length - 1];
+                      const anexosArr = Array.isArray(em.anexos) ? em.anexos : [];
+                      const dtMatch = /(\d{2})\/(\d{2})\/(\d{4})/.exec(em.assunto || '');
+                      const dtIso = dtMatch ? `${dtMatch[3]}-${dtMatch[2]}-${dtMatch[1]}` : '';
+                      return (
+                        <tr key={em.id} className="hover:bg-slate-50/70">
+                          <td className="px-5 py-3 align-middle">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${cat.badgeClass}`}>
+                                {cat.label}
+                              </span>
+                              <span className="font-medium text-ink">{em.assunto}</span>
+                              {em.total_extraidos > 0 && (
+                                <span className="text-[11px] text-emerald-700">
+                                  · {em.total_extraidos} extraído(s)
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 truncate text-xs text-slate-500 max-w-xl">
+                              {[em.empresa_nome || null, em.remetente || null].filter(Boolean).join(' · ') || '—'}
+                            </p>
+                          </td>
+                          <td className="px-5 py-3 align-middle text-xs text-slate-500 tabular-nums">
+                            <div>{em.ultima_data ? formatarDataHoraCurta(em.ultima_data) : '—'}</div>
+                            {anexosArr.length > 0 && (
+                              <div className="mt-0.5 text-[11px] text-slate-400">
+                                {anexosArr.length} anexo(s)
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-5 py-3 align-middle">
+                            <button
+                              type="button"
+                              onClick={() => alternarMonitoramentoEmail(em)}
+                              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition-colors ${
+                                em.monitorando
+                                  ? 'bg-emerald-50 text-emerald-700 ring-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-slate-100 text-slate-500 ring-slate-200 hover:bg-slate-200/70'
+                              }`}
+                              title={em.monitorando ? 'Clique para parar de monitorar nas próximas leituras' : 'Clique para voltar a monitorar'}
+                            >
+                              {em.monitorando ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
+                              {em.monitorando ? 'ON' : 'OFF'}
+                            </button>
+                          </td>
+                          <td className="px-5 py-3 text-right align-middle">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTextoEmail(`Assunto: ${em.assunto || ''}\n${anexosArr.length ? `Anexos: ${anexosArr.join(', ')}\n` : ''}\n${em.trecho || ''}`);
+                                  setModalTexto(true);
+                                }}
+                                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+                                title="Reanalisar texto com IA"
+                              >
+                                <ClipboardPaste className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNovoForm({
+                                    ...candidatoEmBranco(),
+                                    empresa_nome: em.empresa_nome || '',
+                                    data_desligamento: dtIso,
+                                    observacoes: em.assunto || '',
+                                  });
+                                  setModalNovo(true);
+                                }}
+                                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+                                title="Cadastrar manual"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removerEmailMonitorado(em)}
+                                className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                title="Excluir"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        ) : filaAtiva === 'exames' ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft px-5 py-2.5">
               <span className="inline-flex items-center gap-2 text-sm font-medium text-ink">
@@ -2440,7 +2861,20 @@ export default function Contratacoes() {
             })}
           </div>
 
-          <div className="flex items-center gap-2 py-2">
+          <div className="flex flex-wrap items-center gap-2 py-2">
+            {empresasDisponiveis.length > 1 && (
+              <select
+                value={filtroCliente}
+                onChange={(e) => setFiltroCliente(e.target.value)}
+                className="h-8 max-w-[180px] rounded-lg border border-line bg-white px-2 text-xs text-slate-600"
+                aria-label="Filtrar por cliente"
+              >
+                <option value="todos">Todos os clientes</option>
+                {empresasDisponiveis.map((emp) => (
+                  <option key={emp} value={emp}>{emp}</option>
+                ))}
+              </select>
+            )}
             {temAdmissao && (
               <select
                 value={filtroFluxo}
@@ -2791,6 +3225,17 @@ export default function Contratacoes() {
                   )}
 
                   <div className="flex items-center gap-1.5">
+                    {pendenteStatus && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => abrirEncerramentoCascata(item, 'homologado')}
+                        title="Concluir homologação e ações em 1 clique"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                        Concluir 1 clique
+                      </Button>
+                    )}
                     <Button size="sm" onClick={() => abrirModalEmail(item)}>
                       <Send className="h-3.5 w-3.5" />
                       E-mail
@@ -3499,18 +3944,39 @@ export default function Contratacoes() {
               </button>
             </div>
             <div className="space-y-4 p-5">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={incluirRemotosLote}
-                  onChange={(e) => {
-                    setIncluirRemotosLote(e.target.checked);
-                    setRascunhosSetor({});
-                  }}
-                  className="rounded border-line"
-                />
-                Incluir homologações marcadas como <strong>Remota</strong> na cobrança
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={incluirRemotosLote}
+                    onChange={(e) => {
+                      setIncluirRemotosLote(e.target.checked);
+                      setRascunhosSetor({});
+                    }}
+                    className="rounded border-line"
+                  />
+                  Incluir homologações marcadas como <strong>Remota</strong> na cobrança
+                </label>
+                {(() => {
+                  const elegiveis = cobrancasPorSetor.filter((s) => {
+                    const ed = rascunhosSetor[s.id];
+                    const paraSetor = (ed?.para ?? s.email ?? '').trim();
+                    const temRecente = s.itens.some((it) => avaliarStatusCobranca(it, cobrancas).recente24h);
+                    return Boolean(paraSetor) && !temRecente;
+                  });
+                  if (elegiveis.length < 2) return null;
+                  return (
+                    <Button
+                      size="sm"
+                      disabled={enviandoTodosSetores || enviandoSetor}
+                      onClick={() => enviarTodosSetoresElegiveis(elegiveis)}
+                    >
+                      {enviandoTodosSetores ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                      {enviandoTodosSetores ? 'Enviando...' : `Enviar todos elegíveis (${elegiveis.length})`}
+                    </Button>
+                  );
+                })()}
+              </div>
 
               {!setorSelecionado ? (
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
@@ -3748,6 +4214,293 @@ export default function Contratacoes() {
               <Button disabled={salvandoEstoque} onClick={confirmarDevolucaoEstoque}>
                 {salvandoEstoque ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                 {salvandoEstoque ? 'Lançando...' : 'Confirmar Devolução'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Resumo & Infográfico p/ Diretoria */}
+      {modalDiretoria && (() => {
+        const d = modalDiretoria.dados;
+        const k = d.kpis;
+        const maxMod = Math.max(1, ...d.porModalidade.map((m) => m.count));
+        const maxCli = Math.max(1, ...d.porCliente.map((c) => c.total));
+        const maxSet = Math.max(1, ...d.gargalosPorSetor.map((g) => g.count));
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-line bg-white shadow-2xl">
+              <div className="flex items-center justify-between border-b border-line-soft bg-[#731c24] px-6 py-4 text-white">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-200">
+                    Resumo &amp; Infográfico Executivo
+                  </p>
+                  <h3 className="text-lg font-semibold">{d.titulo}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalDiretoria(null)}
+                  className="rounded-lg p-1.5 text-rose-100 hover:bg-white/10"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="space-y-5 p-6">
+                {/* 5 KPIs */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  {[
+                    { label: 'Total pessoas', val: k.totalPessoas, cor: 'text-ink' },
+                    { label: 'Concluídas', val: k.concluidas, cor: 'text-emerald-700' },
+                    { label: 'Pendentes', val: k.pendentes, cor: 'text-amber-700' },
+                    { label: 'CLT crítico', val: k.cltCriticos, cor: k.cltCriticos > 0 ? 'text-rose-600' : 'text-emerald-700' },
+                    { label: 'ASOs abertos', val: k.examesAbertos, cor: 'text-sky-700' },
+                  ].map((card) => (
+                    <div key={card.label} className="rounded-xl border border-line-soft bg-slate-50/70 p-3">
+                      <p className="text-[11px] font-medium text-slate-500">{card.label}</p>
+                      <p className={`mt-1 text-2xl font-bold tabular-nums ${card.cor}`}>{card.val}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Conformidade média */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-xs">
+                    <span className="font-medium text-ink">Conformidade documental média</span>
+                    <span className="font-semibold tabular-nums text-slate-700">{k.conformidadeMediaPct}%</span>
+                  </div>
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div
+                      className={`h-full rounded-full ${
+                        k.conformidadeMediaPct >= 80
+                          ? 'bg-emerald-500'
+                          : k.conformidadeMediaPct >= 50
+                            ? 'bg-amber-500'
+                            : 'bg-rose-500'
+                      }`}
+                      style={{ width: `${Math.max(3, k.conformidadeMediaPct)}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* 3 gráficos */}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <div className="rounded-xl border border-line p-4">
+                    <h4 className="mb-3 text-xs font-semibold text-ink">Por Modalidade</h4>
+                    <div className="space-y-2.5 text-xs">
+                      {d.porModalidade.length === 0 ? (
+                        <p className="text-slate-400">Sem dados.</p>
+                      ) : d.porModalidade.map((m) => (
+                        <div key={m.label}>
+                          <div className="mb-1 flex justify-between">
+                            <span className="font-medium text-slate-700">{m.label}</span>
+                            <span className="tabular-nums text-slate-500">{m.count} ({m.pct}%)</span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-100">
+                            <div className="h-full rounded-full bg-violet-600" style={{ width: `${(m.count / maxMod) * 100}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-line p-4">
+                    <h4 className="mb-3 text-xs font-semibold text-ink">Por Cliente</h4>
+                    <div className="space-y-2.5 text-xs">
+                      {d.porCliente.length === 0 ? (
+                        <p className="text-slate-400">Sem dados.</p>
+                      ) : d.porCliente.map((c) => (
+                        <div key={c.label}>
+                          <div className="mb-1 flex justify-between gap-2">
+                            <span className="truncate font-medium text-slate-700">{c.label}</span>
+                            <span className="shrink-0 tabular-nums text-slate-500">{c.total} ({c.pendentes} p.)</span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-100">
+                            <div className="h-full rounded-full bg-blue-600" style={{ width: `${(c.total / maxCli) * 100}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-line p-4">
+                    <h4 className="mb-3 text-xs font-semibold text-ink">Gargalos por Setor</h4>
+                    <div className="space-y-2.5 text-xs">
+                      {d.gargalosPorSetor.map((g) => (
+                        <div key={g.label}>
+                          <div className="mb-1 flex justify-between">
+                            <span className="font-medium text-slate-700">{g.label}</span>
+                            <span className="tabular-nums text-slate-500">{g.count} pend.</span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-100">
+                            <div className="h-full rounded-full bg-rose-500" style={{ width: `${(g.count / maxSet) * 100}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Envio por e-mail SMTP */}
+                <div className="space-y-3 rounded-xl border border-line-soft bg-slate-50/70 p-4">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-600">Para (Diretoria)</label>
+                      <input
+                        type="text"
+                        value={modalDiretoria.para}
+                        onChange={(e) => setModalDiretoria((p) => ({ ...p, para: e.target.value }))}
+                        className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-600">CC</label>
+                      <input
+                        type="text"
+                        value={modalDiretoria.cc}
+                        onChange={(e) => setModalDiretoria((p) => ({ ...p, cc: e.target.value }))}
+                        className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">Assunto</label>
+                    <input
+                      type="text"
+                      value={modalDiretoria.assunto}
+                      onChange={(e) => setModalDiretoria((p) => ({ ...p, assunto: e.target.value }))}
+                      className="h-9 w-full rounded-lg border border-line bg-white px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">Mensagem executiva</label>
+                    <textarea
+                      rows={6}
+                      value={modalDiretoria.corpo}
+                      onChange={(e) => setModalDiretoria((p) => ({ ...p, corpo: e.target.value }))}
+                      className="w-full rounded-lg border border-line bg-white p-3 text-xs"
+                    />
+                  </div>
+                </div>
+
+                {/* Ações 1 clique */}
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-4">
+                  <Button
+                    variant="secondary"
+                    onClick={async () => {
+                      await baixarInfograficoPdf(d);
+                      toast.success('Infográfico PDF baixado!');
+                    }}
+                  >
+                    <FileDown className="h-4 w-4" />
+                    Baixar PDF
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={async () => {
+                      await baixarInfograficoPng(d);
+                      toast.success('Infográfico PNG (WhatsApp) baixado!');
+                    }}
+                  >
+                    <ImageDown className="h-4 w-4" />
+                    Baixar PNG
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      navigator.clipboard.writeText(modalDiretoria.resumoWhatsApp).then(
+                        () => toast.success('Resumo executivo copiado para WhatsApp!'),
+                        () => toast.error('Não consegui copiar.'),
+                      );
+                    }}
+                  >
+                    <Copy className="h-4 w-4" />
+                    Copiar WhatsApp
+                  </Button>
+                  <Button disabled={enviandoDiretoria} onClick={enviarResumoDiretoriaEmail}>
+                    {enviandoDiretoria ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                    {enviandoDiretoria ? 'Gerando PDF e enviando...' : 'Enviar E-mail c/ PDF'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal Encerramento em Cascata (1 clique) */}
+      {modalEncerramento && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-line bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-line-soft px-5 py-4">
+              <h3 className="text-base font-semibold text-ink">
+                Concluir em 1 clique — {modalEncerramento.item.candidato_nome}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModalEncerramento(null)}
+                className="text-slate-400 hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-3 p-5 text-xs text-slate-700">
+              <div className="flex gap-2">
+                {['homologado', 'remoto'].map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setModalEncerramento((p) => ({ ...p, statusAlvo: st }))}
+                    className={`flex-1 rounded-lg border px-3 py-2 font-medium ${
+                      modalEncerramento.statusAlvo === st
+                        ? 'border-ink bg-ink text-white'
+                        : 'border-line bg-white text-slate-600'
+                    }`}
+                  >
+                    {st === 'homologado' ? 'Concluída (Feita)' : 'Homologação Remota'}
+                  </button>
+                ))}
+              </div>
+              {modalEncerramento.funcCad && (
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                  <input
+                    type="checkbox"
+                    checked={modalEncerramento.desligarFunc}
+                    onChange={(e) => setModalEncerramento((p) => ({ ...p, desligarFunc: e.target.checked }))}
+                  />
+                  Marcar como <strong>Desligado</strong> em Funcionários
+                </label>
+              )}
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                <input
+                  type="checkbox"
+                  checked={modalEncerramento.desligarMonitor}
+                  onChange={(e) => setModalEncerramento((p) => ({ ...p, desligarMonitor: e.target.checked }))}
+                />
+                Desligar monitoramento desta conversa nas próximas leituras
+              </label>
+              {String(modalEncerramento.item.ativos_info || '').trim() && (
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                  <input
+                    type="checkbox"
+                    checked={modalEncerramento.abrirEstoque}
+                    onChange={(e) => setModalEncerramento((p) => ({ ...p, abrirEstoque: e.target.checked }))}
+                  />
+                  Abrir devolução de ativos ao Estoque
+                </label>
+              )}
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                <input
+                  type="checkbox"
+                  checked={modalEncerramento.abrirEmailKit}
+                  onChange={(e) => setModalEncerramento((p) => ({ ...p, abrirEmailKit: e.target.checked }))}
+                />
+                Abrir E-mail de Entrega de Kit pronto para envio
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-line-soft px-5 py-4">
+              <Button variant="secondary" onClick={() => setModalEncerramento(null)}>Cancelar</Button>
+              <Button disabled={executandoEncerramento} onClick={confirmarEncerramentoCascata}>
+                {executandoEncerramento ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                {executandoEncerramento ? 'Executando...' : 'Confirmar tudo'}
               </Button>
             </div>
           </div>

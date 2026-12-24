@@ -1937,3 +1937,261 @@ export async function excluirExameBanco(id) {
   const { error } = await supabase.from('exames_medicos').delete().eq('id', id);
   if (error) throw error;
 }
+
+export const CATEGORIAS_ASSUNTO = [
+  { id: 'pd', label: 'PD', badgeClass: 'bg-violet-50 text-violet-700 ring-violet-200' },
+  { id: 'desligamento', label: 'Desligamentos', badgeClass: 'bg-rose-50 text-rose-700 ring-rose-200' },
+  { id: 'exame_aso', label: 'Exames (ASO)', badgeClass: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  { id: 'admissao', label: 'Admissões', badgeClass: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  { id: 'ativos', label: 'Ativos', badgeClass: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  { id: 'ressalva', label: 'Ressalvas', badgeClass: 'bg-orange-50 text-orange-800 ring-orange-200' },
+  { id: 'triagem', label: 'Triagem', badgeClass: 'bg-slate-100 text-slate-600 ring-slate-200' },
+];
+
+export async function listarEmailsMonitoradosBanco() {
+  const { data, error } = await supabase
+    .from('emails_monitorados')
+    .select('*')
+    .order('ultima_data', { ascending: false, nullsFirst: false })
+    .order('analisado_em', { ascending: false })
+    .limit(200);
+  if (error) throw error;
+  return data || [];
+}
+
+export async function alternarMonitoramentoEmailBanco(id, monitorando) {
+  const { data, error } = await supabase
+    .from('emails_monitorados')
+    .update({ monitorando: Boolean(monitorando), atualizado_em: new Date().toISOString() })
+    .eq('id', id)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function excluirEmailMonitoradoBanco(id) {
+  const { error } = await supabase.from('emails_monitorados').delete().eq('id', id);
+  if (error) throw error;
+}
+
+export async function desligarMonitoramentoDaContratacao(item) {
+  if (item?.id) {
+    await supabase
+      .from('contratacoes_homologacao')
+      .update({ monitorando: false, atualizado_em: new Date().toISOString() })
+      .eq('id', item.id);
+  }
+  if (item?.email_message_id) {
+    await supabase
+      .from('emails_monitorados')
+      .update({ monitorando: false, atualizado_em: new Date().toISOString() })
+      .eq('email_message_id', item.email_message_id);
+  }
+}
+
+/**
+ * Agrega KPIs, distribuição por modalidade/cliente e gargalos por setor
+ * para geração de Resumo & Infográfico Executivo para Diretoria.
+ */
+export function montarDadosInfograficoDiretoria(
+  itens = [],
+  exames = [],
+  { titulo = 'Resumo Executivo — Homologações & Pessoas', subtitulo = '', referencia = new Date() } = {},
+) {
+  const lista = (Array.isArray(itens) ? itens : []).filter((i) => i?.status !== 'cancelado');
+  const totalPessoas = lista.length;
+  const concluidas = lista.filter((i) => i?.status === 'homologado' || i?.status === 'remoto').length;
+  const pendentes = totalPessoas - concluidas;
+  const ressalvas = lista.filter((i) => Boolean(String(i?.ressalva_pos_homologacao || '').trim())).length;
+
+  let cltCriticos = 0;
+  let somaPct = 0;
+
+  const modCounts = new Map([
+    ['PD', 0],
+    ['DSJC', 0],
+    ['APT', 0],
+    ['TC', 0],
+    ['Admissão', 0],
+  ]);
+  const cliCounts = new Map();
+  const setorPend = new Map([
+    ['DP Ponto', 0],
+    ['Financeiro BKO', 0],
+    ['Homologação Trade', 0],
+    ['RH / ASO', 0],
+  ]);
+
+  const pessoas = lista.map((item) => {
+    const conf = confrontarDocumentosLegais(item?.documentos_entregues, item?.tipo_contratacao, item);
+    const prazoClt = calcularPrazoClt10Dias(item, referencia);
+    const encerrado = item?.status === 'homologado' || item?.status === 'remoto';
+    if (!encerrado && prazoClt && (prazoClt.vencido || prazoClt.urgente)) {
+      cltCriticos += 1;
+    }
+    somaPct += conf.percentualConformidade;
+
+    const tipoStr = String(item?.tipo_contratacao || '');
+    let mod = 'Admissão';
+    if (tipoStr === 'Homologação (PD)') mod = 'PD';
+    else if (tipoStr === 'Homologação (DSJC)') mod = 'DSJC';
+    else if (tipoStr === 'Homologação (APT)') mod = 'APT';
+    else if (tipoStr === 'Homologação (TC)') mod = 'TC';
+    else if (ehHomologacao(tipoStr)) mod = 'TC';
+    modCounts.set(mod, (modCounts.get(mod) || 0) + 1);
+
+    const cli = String(item?.empresa_nome || 'Não informado').trim() || 'Não informado';
+    const cur = cliCounts.get(cli) || { label: cli, total: 0, pendentes: 0 };
+    cur.total += 1;
+    if (!encerrado) cur.pendentes += 1;
+    cliCounts.set(cli, cur);
+
+    if (!encerrado && ehHomologacao(tipoStr)) {
+      const idsFalt = new Set(conf.faltantes.map((d) => d.id));
+      if (idsFalt.has('folha_ponto')) setorPend.set('DP Ponto', (setorPend.get('DP Ponto') || 0) + 1);
+      if (idsFalt.has('espelho_saldo')) setorPend.set('Financeiro BKO', (setorPend.get('Financeiro BKO') || 0) + 1);
+      if (idsFalt.has('trct') || idsFalt.has('sd')) {
+        setorPend.set('Homologação Trade', (setorPend.get('Homologação Trade') || 0) + 1);
+      }
+      if (
+        idsFalt.has('termo_desligamento') ||
+        idsFalt.has('agendamento_homologacao') ||
+        idsFalt.has('termo_convenio') ||
+        idsFalt.has('aso_dm') ||
+        idsFalt.has('devolucao_ativos') ||
+        idsFalt.has('entrevista_desligamento')
+      ) {
+        setorPend.set('RH / ASO', (setorPend.get('RH / ASO') || 0) + 1);
+      }
+    }
+
+    return {
+      id: item?.id,
+      nome: item?.candidato_nome || '—',
+      empresa: cli,
+      modalidade: mod,
+      status: item?.status || 'pendente',
+      dataHomologacao: item?.data_homologacao ? formatarDataBr(item.data_homologacao) : 'A agendar',
+      prazoClt: prazoClt?.dataLimiteClt ? formatarDataBr(prazoClt.dataLimiteClt) : '—',
+      cltVencido: Boolean(prazoClt?.vencido),
+      cltUrgente: Boolean(prazoClt?.urgente),
+      pctDocs: conf.percentualConformidade,
+      docsResumo: `${conf.totalAtendidos}/${conf.totalObrigatorios}`,
+      faltantes: conf.faltantes.length,
+      ressalva: String(item?.ressalva_pos_homologacao || '').trim(),
+    };
+  });
+
+  const examesAbertos = (Array.isArray(exames) ? exames : []).filter((e) =>
+    ['solicitar', 'encaminhado', 'agendado', 'faltou'].includes(e?.status),
+  ).length;
+
+  const porModalidade = [...modCounts.entries()]
+    .filter(([, count]) => count > 0)
+    .map(([label, count]) => ({
+      label,
+      count,
+      pct: totalPessoas > 0 ? Math.round((count / totalPessoas) * 100) : 0,
+    }));
+
+  const porCliente = [...cliCounts.values()]
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 6)
+    .map((c) => ({
+      ...c,
+      pct: totalPessoas > 0 ? Math.round((c.total / totalPessoas) * 100) : 0,
+    }));
+
+  const maxSetor = Math.max(1, ...setorPend.values());
+  const gargalosPorSetor = [...setorPend.entries()].map(([label, count]) => ({
+    label,
+    count,
+    pct: Math.round((count / maxSetor) * 100),
+  }));
+
+  const dia = String(referencia.getDate()).padStart(2, '0');
+  const mes = String(referencia.getMonth() + 1).padStart(2, '0');
+  const ano = referencia.getFullYear();
+
+  return {
+    titulo,
+    subtitulo: subtitulo || `Posição consolidada em ${dia}/${mes}/${ano}`,
+    dataGeracao: `${dia}/${mes}/${ano}`,
+    kpis: {
+      totalPessoas,
+      concluidas,
+      pendentes,
+      cltCriticos,
+      conformidadeMediaPct: totalPessoas > 0 ? Math.round(somaPct / totalPessoas) : 100,
+      examesAbertos,
+      ressalvas,
+    },
+    porModalidade,
+    porCliente,
+    gargalosPorSetor,
+    pessoas,
+  };
+}
+
+export function gerarTextoResumoDiretoria(dados) {
+  const k = dados?.kpis || {
+    totalPessoas: 0,
+    concluidas: 0,
+    pendentes: 0,
+    cltCriticos: 0,
+    conformidadeMediaPct: 100,
+    examesAbertos: 0,
+    ressalvas: 0,
+  };
+  const assunto = `${dados?.titulo || 'Resumo Executivo'} — ${dados?.dataGeracao || ''} | Tarhget Fortaleza`;
+
+  const linhasMod = (dados?.porModalidade || []).map((m) => `• ${m.label}: ${m.count} (${m.pct}%)`);
+  const linhasCli = (dados?.porCliente || []).map(
+    (c) => `• ${c.label}: ${c.total} pessoa(s) (${c.pendentes} pendente(s))`,
+  );
+  const linhasGarg = (dados?.gargalosPorSetor || [])
+    .filter((g) => g.count > 0)
+    .map((g) => `• ${g.label}: ${g.count} pendência(s)`);
+  const linhasPessoas = (dados?.pessoas || []).slice(0, 25).map((p) => {
+    const st = p.status === 'homologado' ? 'Concluída' : p.status === 'remoto' ? 'Remota' : 'Pendente';
+    const alertaClt = p.cltVencido ? ' [CLT VENCIDO]' : p.cltUrgente ? ' [CLT URGENTE]' : '';
+    return `• ${p.nome} (${p.empresa} · ${p.modalidade}) — ${st} · ${p.docsResumo} docs · Homol.: ${p.dataHomologacao}${alertaClt}`;
+  });
+
+  const corpoEmail = [
+    'Prezados(as) da Diretoria,',
+    '',
+    `Segue o resumo executivo atualizado — ${dados?.subtitulo || dados?.dataGeracao || ''}:`,
+    '',
+    SEPARADOR_COMUNICACAO,
+    'INDICADORES PRINCIPAIS',
+    `• Total de pessoas: ${k.totalPessoas}`,
+    `• Concluídas / Remotas: ${k.concluidas}`,
+    `• Pendentes em andamento: ${k.pendentes}`,
+    `• Prazo CLT 10d crítico/vencido: ${k.cltCriticos}`,
+    `• Conformidade documental média: ${k.conformidadeMediaPct}%`,
+    ...(k.examesAbertos > 0 ? [`• Exames ASO em aberto: ${k.examesAbertos}`] : []),
+    ...(k.ressalvas > 0 ? [`• Ressalvas pós-homologação: ${k.ressalvas}`] : []),
+    SEPARADOR_COMUNICACAO,
+    ...(linhasMod.length > 0 ? ['', 'DISTRIBUIÇÃO POR MODALIDADE', ...linhasMod] : []),
+    ...(linhasCli.length > 0 ? ['', 'VOLUME POR CLIENTE / PROJETO', ...linhasCli] : []),
+    ...(linhasGarg.length > 0 ? ['', 'GARGALOS POR SETOR', ...linhasGarg] : []),
+    ...(linhasPessoas.length > 0 ? ['', 'DETALHAMENTO DA EQUIPE', ...linhasPessoas] : []),
+    '',
+    'Segue em anexo o infográfico executivo completo em PDF.',
+    '',
+    ...ASSINATURA_TARHGET,
+  ].join('\n');
+
+  const resumoWhatsApp = [
+    `*${dados?.titulo || 'Resumo Executivo'}* (${dados?.dataGeracao || ''})`,
+    `• Total: *${k.totalPessoas}* | Concluídas: *${k.concluidas}* | Pendentes: *${k.pendentes}*`,
+    `• CLT 10d crítico: *${k.cltCriticos}* | Conformidade: *${k.conformidadeMediaPct}%*`,
+    ...(k.examesAbertos > 0 ? [`• ASOs em aberto: *${k.examesAbertos}*`] : []),
+    ...(linhasMod.length > 0 ? ['', '*Modalidades:*', ...linhasMod] : []),
+    ...(linhasGarg.length > 0 ? ['', '*Gargalos:*', ...linhasGarg] : []),
+  ].join('\n');
+
+  return { assunto, corpoEmail, resumoWhatsApp };
+}

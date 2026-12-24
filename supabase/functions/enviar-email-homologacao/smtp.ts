@@ -96,6 +96,12 @@ class SessaoSmtp {
   }
 }
 
+export interface AnexoSmtp {
+  filename: string;
+  contentType: string;
+  contentBase64: string;
+}
+
 export interface ParamsEnvioSmtp {
   host: string;
   port: number;
@@ -106,10 +112,11 @@ export interface ParamsEnvioSmtp {
   assunto: string;
   corpo: string;
   replyTo?: string;
+  anexos?: AnexoSmtp[];
 }
 
 export async function enviarEmailSmtp(params: ParamsEnvioSmtp): Promise<{ messageId: string; destinatarios: string[] }> {
-  const { host, port, user, pass, para, cc = [], assunto, corpo, replyTo } = params;
+  const { host, port, user, pass, para, cc = [], assunto, corpo, replyTo, anexos = [] } = params;
   if (!para.length) throw new Error('Informe ao menos um destinatário.');
 
   const fromAddr = parsearEmails(user)[0];
@@ -120,22 +127,70 @@ export async function enviarEmailSmtp(params: ParamsEnvioSmtp): Promise<{ messag
   const messageId = `<${crypto.randomUUID()}@${dominio}>`;
   const dataRfc = new Date().toUTCString().replace('GMT', '+0000');
 
-  const headers = [
-    `From: ${codificarSubjectRfc2047('Tarhget Homologação')} <${fromAddr}>`,
-    `To: ${para.join(', ')}`,
-    ...(cc.length > 0 ? [`Cc: ${cc.join(', ')}`] : []),
-    ...(replyTo ? [`Reply-To: ${parsearEmails(replyTo).join(', ')}`] : []),
-    `Date: ${dataRfc}`,
-    `Message-ID: ${messageId}`,
-    `Subject: ${codificarSubjectRfc2047(assunto)}`,
-    'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-  ];
-
   const corpoNormalizado = String(corpo || '').replace(/\r?\n/g, '\r\n');
   const corpoBase64 = quebrarBase64(base64Utf8(corpoNormalizado));
-  const payload = `${headers.join('\r\n')}\r\n\r\n${corpoBase64}\r\n.\r\n`;
+
+  const anexosValidos = anexos.filter((a) => a && a.filename && a.contentBase64);
+  let headers: string[];
+  let bodyMime: string;
+
+  if (anexosValidos.length > 0) {
+    const boundary = `----=_Part_${crypto.randomUUID().replace(/-/g, '')}`;
+    headers = [
+      `From: ${codificarSubjectRfc2047('Tarhget Homologação')} <${fromAddr}>`,
+      `To: ${para.join(', ')}`,
+      ...(cc.length > 0 ? [`Cc: ${cc.join(', ')}`] : []),
+      ...(replyTo ? [`Reply-To: ${parsearEmails(replyTo).join(', ')}`] : []),
+      `Date: ${dataRfc}`,
+      `Message-ID: ${messageId}`,
+      `Subject: ${codificarSubjectRfc2047(assunto)}`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    ];
+
+    const partes: string[] = [
+      [
+        `--${boundary}`,
+        'Content-Type: text/plain; charset=UTF-8',
+        'Content-Transfer-Encoding: base64',
+        '',
+        corpoBase64,
+      ].join('\r\n'),
+    ];
+
+    for (const anexo of anexosValidos) {
+      const nomeLimpo = sanitizarLinhaHeader(anexo.filename).replace(/"/g, '');
+      const b64Limpo = anexo.contentBase64.replace(/[^A-Za-z0-9+/=]/g, '');
+      partes.push(
+        [
+          `--${boundary}`,
+          `Content-Type: ${anexo.contentType || 'application/octet-stream'}; name="${nomeLimpo}"`,
+          `Content-Disposition: attachment; filename="${nomeLimpo}"`,
+          'Content-Transfer-Encoding: base64',
+          '',
+          quebrarBase64(b64Limpo),
+        ].join('\r\n'),
+      );
+    }
+    partes.push(`--${boundary}--`);
+    bodyMime = partes.join('\r\n');
+  } else {
+    headers = [
+      `From: ${codificarSubjectRfc2047('Tarhget Homologação')} <${fromAddr}>`,
+      `To: ${para.join(', ')}`,
+      ...(cc.length > 0 ? [`Cc: ${cc.join(', ')}`] : []),
+      ...(replyTo ? [`Reply-To: ${parsearEmails(replyTo).join(', ')}`] : []),
+      `Date: ${dataRfc}`,
+      `Message-ID: ${messageId}`,
+      `Subject: ${codificarSubjectRfc2047(assunto)}`,
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
+    ];
+    bodyMime = corpoBase64;
+  }
+
+  const payload = `${headers.join('\r\n')}\r\n\r\n${bodyMime}\r\n.\r\n`;
 
   const conn = await Deno.connectTls({ hostname: host, port });
   const smtp = new SessaoSmtp(conn);

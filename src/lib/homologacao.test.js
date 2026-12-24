@@ -19,6 +19,8 @@ import {
   gerarEmailEntregaTarhget,
   gerarMensagemCobrancaDocs,
   gerarMensagemWhatsAppExame,
+  gerarTextoResumoDiretoria,
+  montarDadosInfograficoDiretoria,
   ordenarExamesPorUrgencia,
   ordenarPorUrgencia,
   parsearAtivosParaEstoque,
@@ -596,5 +598,61 @@ describe('homologacao', () => {
     expect(mail.corpo).toContain('• CPF: 017.411.693-48');
     expect(mail.corpo).toContain('não compareceu');
     expect(mail.corpo).toContain('Tarhget Log Consultoria e Serviços LTDA');
+  });
+
+  it('agrega dados do infográfico executivo e gera resumo para Diretoria', () => {
+    const ref = new Date(2026, 11, 24);
+    const dados = montarDadosInfograficoDiretoria(
+      [
+        {
+          id: '1',
+          candidato_nome: 'MARIA',
+          empresa_nome: 'M. DIAS',
+          tipo_contratacao: 'Homologação (PD)',
+          status: 'pendente',
+          data_desligamento: '2026-12-10',
+          documentos_entregues: ['termo_desligamento'],
+        },
+        {
+          id: '2',
+          candidato_nome: 'JOAO',
+          empresa_nome: 'SANOFI',
+          tipo_contratacao: 'Homologação (APT)',
+          status: 'homologado',
+          data_homologacao: '2026-12-11',
+          documentos_entregues: [
+            'termo_desligamento',
+            'agendamento_homologacao',
+            'termo_convenio',
+            'aso_dm',
+            'devolucao_ativos',
+            'entrevista_desligamento',
+            'folha_ponto',
+            'espelho_saldo',
+            'trct',
+            'sd',
+          ],
+          ressalva_pos_homologacao: 'Nome cortado no SD',
+        },
+      ],
+      [{ id: 'e1', status: 'agendado' }],
+      { titulo: 'Desligamentos Dezembro', referencia: ref },
+    );
+
+    expect(dados.kpis.totalPessoas).toBe(2);
+    expect(dados.kpis.concluidas).toBe(1);
+    expect(dados.kpis.pendentes).toBe(1);
+    expect(dados.kpis.cltCriticos).toBe(1);
+    expect(dados.kpis.examesAbertos).toBe(1);
+    expect(dados.kpis.ressalvas).toBe(1);
+    expect(dados.porModalidade.map((m) => m.label)).toEqual(['PD', 'APT']);
+    expect(dados.porCliente.length).toBe(2);
+    expect(dados.gargalosPorSetor.find((g) => g.label === 'DP Ponto')?.count).toBe(1);
+
+    const txt = gerarTextoResumoDiretoria(dados);
+    expect(txt.assunto).toContain('Desligamentos Dezembro');
+    expect(txt.corpoEmail).toContain('INDICADORES PRINCIPAIS');
+    expect(txt.corpoEmail).toContain('Tarhget Log Consultoria e Serviços LTDA');
+    expect(txt.resumoWhatsApp).toContain('Total: *2*');
   });
 });

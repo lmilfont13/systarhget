@@ -3,7 +3,7 @@
 import { clienteServico, CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 import { enviarEmailSmtp, parsearEmails } from './smtp.ts';
 
-const TIPOS_VALIDOS = ['cobranca', 'entrega', 'lote_setor'] as const;
+const TIPOS_VALIDOS = ['cobranca', 'entrega', 'lote_setor', 'diretoria'] as const;
 type TipoCobranca = (typeof TIPOS_VALIDOS)[number];
 
 const REGEX_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,6 +68,19 @@ Deno.serve(async (req) => {
     : null;
   const idsFinais = idsBrutos.length > 0 ? [...new Set(idsBrutos)] : (idUnico ? [idUnico] : []);
 
+  const anexoPdfBase64 = typeof body.anexo_pdf_base64 === 'string'
+    ? body.anexo_pdf_base64.replace(/[^A-Za-z0-9+/=]/g, '')
+    : '';
+  const anexoNome = String(body.anexo_nome || 'resumo-diretoria-tarhget.pdf')
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .slice(0, 80) || 'resumo-diretoria-tarhget.pdf';
+  if (anexoPdfBase64.length > 4_000_000) {
+    return resposta({ erro: 'Anexo PDF excede o limite permitido (~3 MB).' }, 400);
+  }
+  const anexos = anexoPdfBase64.length > 100
+    ? [{ filename: anexoNome.endsWith('.pdf') ? anexoNome : `${anexoNome}.pdf`, contentType: 'application/pdf', contentBase64: anexoPdfBase64 }]
+    : undefined;
+
   try {
     const envio = await enviarEmailSmtp({
       host: smtpHost,
@@ -78,6 +91,7 @@ Deno.serve(async (req) => {
       cc,
       assunto,
       corpo,
+      ...(anexos ? { anexos } : {}),
     });
 
     const enviadoPor = user.email || smtpUser;
