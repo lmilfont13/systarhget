@@ -52,10 +52,16 @@ export const custoUsd = (c: Consumo) => (c.entrada * PRECO_USD_MTOK.entrada + c.
 async function perguntar(sistema: string, conteudo: string, consumo?: Consumo): Promise<Record<string, unknown>> {
   const chave = Deno.env.get('ANTHROPIC_API_KEY');
   if (!chave) throw new ErroAgente('A chave da IA (ANTHROPIC_API_KEY) não está configurada no Supabase.');
+  const workspaceId = (Deno.env.get('ANTHROPIC_WORKSPACE_ID') || '').trim();
 
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
-    headers: { 'x-api-key': chave, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    headers: {
+      'x-api-key': chave,
+      'anthropic-version': '2023-06-01',
+      ...(workspaceId ? { 'anthropic-workspace-id': workspaceId } : {}),
+      'content-type': 'application/json',
+    },
     body: JSON.stringify({
       model: MODELO,
       max_tokens: 2000,

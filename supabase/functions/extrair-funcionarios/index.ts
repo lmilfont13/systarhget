@@ -49,6 +49,7 @@ Deno.serve(async (req) => {
   // Tolera espaço, quebra de linha ou aspas coladas junto com a chave.
   const chave = (Deno.env.get('ANTHROPIC_API_KEY') || '').trim().replace(/^["']+|["']+$/g, '').trim();
   if (!chave) return resposta({ erro: 'A chave da IA (ANTHROPIC_API_KEY) não está configurada no Supabase.' }, 500);
+  const workspaceId = (Deno.env.get('ANTHROPIC_WORKSPACE_ID') || '').trim();
 
   const bloco = tipo === 'application/pdf'
     ? { type: 'document', source: { type: 'base64', media_type: tipo, data: arquivo } }
@@ -58,7 +59,12 @@ Deno.serve(async (req) => {
   try {
     r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
-      headers: { 'x-api-key': chave, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      headers: {
+        'x-api-key': chave,
+        'anthropic-version': '2023-06-01',
+        ...(workspaceId ? { 'anthropic-workspace-id': workspaceId } : {}),
+        'content-type': 'application/json',
+      },
       body: JSON.stringify({
         model: MODELO,
         max_tokens: 8000,

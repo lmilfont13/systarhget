@@ -407,11 +407,13 @@ async function extrairComIA(
   texto: string,
   apiKey: string,
 ): Promise<{ candidatos: CandidatoExtraido[]; exames: ExameExtraido[] }> {
+  const workspaceId = (Deno.env.get('ANTHROPIC_WORKSPACE_ID') || '').trim();
   const resp = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
       'x-api-key': apiKey,
       'anthropic-version': '2023-06-01',
+      ...(workspaceId ? { 'anthropic-workspace-id': workspaceId } : {}),
       'content-type': 'application/json',
     },
     body: JSON.stringify({
