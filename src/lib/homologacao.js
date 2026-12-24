@@ -2001,7 +2001,9 @@ export function montarDadosInfograficoDiretoria(
 ) {
   const lista = (Array.isArray(itens) ? itens : []).filter((i) => i?.status !== 'cancelado');
   const totalPessoas = lista.length;
-  const concluidas = lista.filter((i) => i?.status === 'homologado' || i?.status === 'remoto').length;
+  const feitas = lista.filter((i) => i?.status === 'homologado').length;
+  const remotas = lista.filter((i) => i?.status === 'remoto').length;
+  const concluidas = feitas + remotas;
   const pendentes = totalPessoas - concluidas;
   const ressalvas = lista.filter((i) => Boolean(String(i?.ressalva_pos_homologacao || '').trim())).length;
 
@@ -2087,11 +2089,20 @@ export function montarDadosInfograficoDiretoria(
     ['solicitar', 'encaminhado', 'agendado', 'faltou'].includes(e?.status),
   ).length;
 
+  const coresModalidade = {
+    PD: '#6d28d9',
+    DSJC: '#be123c',
+    APT: '#0f766e',
+    TC: '#0369a1',
+    Admissão: '#15803d',
+  };
+
   const porModalidade = [...modCounts.entries()]
     .filter(([, count]) => count > 0)
     .map(([label, count]) => ({
       label,
       count,
+      cor: coresModalidade[label] || '#475569',
       pct: totalPessoas > 0 ? Math.round((count / totalPessoas) * 100) : 0,
     }));
 
@@ -2100,6 +2111,7 @@ export function montarDadosInfograficoDiretoria(
     .slice(0, 6)
     .map((c) => ({
       ...c,
+      concluidas: c.total - c.pendentes,
       pct: totalPessoas > 0 ? Math.round((c.total / totalPessoas) * 100) : 0,
     }));
 
@@ -2109,6 +2121,39 @@ export function montarDadosInfograficoDiretoria(
     count,
     pct: Math.round((count / maxSetor) * 100),
   }));
+
+  const taxaConclusaoPct = totalPessoas > 0 ? Math.round((concluidas / totalPessoas) * 100) : 100;
+  const conformidadeMediaPct = totalPessoas > 0 ? Math.round(somaPct / totalPessoas) : 100;
+
+  const destaques = [];
+  destaques.push(
+    totalPessoas === 0
+      ? 'Nenhum registro ativo neste recorte para análise executiva.'
+      : `Taxa de conclusão em ${taxaConclusaoPct}% (${feitas} presencial, ${remotas} remota) com ${conformidadeMediaPct}% de conformidade documental média.`,
+  );
+
+  const maiorGargalo = [...gargalosPorSetor].sort((a, b) => b.count - a.count)[0];
+  if (maiorGargalo && maiorGargalo.count > 0) {
+    destaques.push(
+      `Principal gargalo operacional: ${maiorGargalo.label} concentra ${maiorGargalo.count} pendência(s) aguardando retorno.`,
+    );
+  } else if (totalPessoas > 0) {
+    destaques.push('Nenhum gargalo de setor em aberto — fluxo documental 100% desimpedido.');
+  }
+
+  if (cltCriticos > 0) {
+    destaques.push(
+      `Atenção prioritária: ${cltCriticos} colaborador(es) com prazo legal CLT (10 dias) vencido ou em vencimento imediato.`,
+    );
+  } else if (examesAbertos > 0) {
+    destaques.push(
+      `${examesAbertos} exame(s) médico(s) (ASO) em andamento aguardando agendamento ou emissão de resultado.`,
+    );
+  } else if (porCliente[0]) {
+    destaques.push(
+      `Maior volume concentrado em ${porCliente[0].label} (${porCliente[0].total} registro(s), ${porCliente[0].pct}% do total).`,
+    );
+  }
 
   const dia = String(referencia.getDate()).padStart(2, '0');
   const mes = String(referencia.getMonth() + 1).padStart(2, '0');
@@ -2120,13 +2165,17 @@ export function montarDadosInfograficoDiretoria(
     dataGeracao: `${dia}/${mes}/${ano}`,
     kpis: {
       totalPessoas,
+      feitas,
+      remotas,
       concluidas,
       pendentes,
+      taxaConclusaoPct,
       cltCriticos,
-      conformidadeMediaPct: totalPessoas > 0 ? Math.round(somaPct / totalPessoas) : 100,
+      conformidadeMediaPct,
       examesAbertos,
       ressalvas,
     },
+    destaques,
     porModalidade,
     porCliente,
     gargalosPorSetor,

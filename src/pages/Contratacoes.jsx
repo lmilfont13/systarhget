@@ -80,6 +80,7 @@ import {
   baixarInfograficoPng,
   gerarInfograficoPdfBase64,
 } from '../pdf/infograficoDiretoria';
+import InfograficoDiretoriaPreview from '../components/InfograficoDiretoriaPreview';
 import { PageHeader, Panel, Button } from '../components/ui';
 
 const RANK_STATUS = {
@@ -4223,121 +4224,30 @@ export default function Contratacoes() {
       {/* Modal Resumo & Infográfico p/ Diretoria */}
       {modalDiretoria && (() => {
         const d = modalDiretoria.dados;
-        const k = d.kpis;
-        const maxMod = Math.max(1, ...d.porModalidade.map((m) => m.count));
-        const maxCli = Math.max(1, ...d.porCliente.map((c) => c.total));
-        const maxSet = Math.max(1, ...d.gargalosPorSetor.map((g) => g.count));
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-line bg-white shadow-2xl">
-              <div className="flex items-center justify-between border-b border-line-soft bg-[#731c24] px-6 py-4 text-white">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-200">
-                    Resumo &amp; Infográfico Executivo
-                  </p>
-                  <h3 className="text-lg font-semibold">{d.titulo}</h3>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]">
+            <div className="max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-line bg-[#f8f9fb] shadow-2xl">
+              <div className="sticky top-0 z-10 flex items-center justify-between border-b border-line-soft bg-white/95 px-6 py-3.5 backdrop-blur">
+                <div className="flex items-center gap-2.5">
+                  <BarChart3 className="h-4 w-4 text-[#6b1822]" />
+                  <span className="text-sm font-semibold text-ink">
+                    Prévia do Infográfico Executivo
+                  </span>
+                  <span className="hidden rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200 sm:inline-flex">
+                    Padrão Diretoria
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setModalDiretoria(null)}
-                  className="rounded-lg p-1.5 text-rose-100 hover:bg-white/10"
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
                 >
                   <X className="h-5 w-5" />
                 </button>
               </div>
 
               <div className="space-y-5 p-6">
-                {/* 5 KPIs */}
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                  {[
-                    { label: 'Total pessoas', val: k.totalPessoas, cor: 'text-ink' },
-                    { label: 'Concluídas', val: k.concluidas, cor: 'text-emerald-700' },
-                    { label: 'Pendentes', val: k.pendentes, cor: 'text-amber-700' },
-                    { label: 'CLT crítico', val: k.cltCriticos, cor: k.cltCriticos > 0 ? 'text-rose-600' : 'text-emerald-700' },
-                    { label: 'ASOs abertos', val: k.examesAbertos, cor: 'text-sky-700' },
-                  ].map((card) => (
-                    <div key={card.label} className="rounded-xl border border-line-soft bg-slate-50/70 p-3">
-                      <p className="text-[11px] font-medium text-slate-500">{card.label}</p>
-                      <p className={`mt-1 text-2xl font-bold tabular-nums ${card.cor}`}>{card.val}</p>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Conformidade média */}
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-xs">
-                    <span className="font-medium text-ink">Conformidade documental média</span>
-                    <span className="font-semibold tabular-nums text-slate-700">{k.conformidadeMediaPct}%</span>
-                  </div>
-                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                    <div
-                      className={`h-full rounded-full ${
-                        k.conformidadeMediaPct >= 80
-                          ? 'bg-emerald-500'
-                          : k.conformidadeMediaPct >= 50
-                            ? 'bg-amber-500'
-                            : 'bg-rose-500'
-                      }`}
-                      style={{ width: `${Math.max(3, k.conformidadeMediaPct)}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* 3 gráficos */}
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <div className="rounded-xl border border-line p-4">
-                    <h4 className="mb-3 text-xs font-semibold text-ink">Por Modalidade</h4>
-                    <div className="space-y-2.5 text-xs">
-                      {d.porModalidade.length === 0 ? (
-                        <p className="text-slate-400">Sem dados.</p>
-                      ) : d.porModalidade.map((m) => (
-                        <div key={m.label}>
-                          <div className="mb-1 flex justify-between">
-                            <span className="font-medium text-slate-700">{m.label}</span>
-                            <span className="tabular-nums text-slate-500">{m.count} ({m.pct}%)</span>
-                          </div>
-                          <div className="h-2 rounded-full bg-slate-100">
-                            <div className="h-full rounded-full bg-violet-600" style={{ width: `${(m.count / maxMod) * 100}%` }} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-line p-4">
-                    <h4 className="mb-3 text-xs font-semibold text-ink">Por Cliente</h4>
-                    <div className="space-y-2.5 text-xs">
-                      {d.porCliente.length === 0 ? (
-                        <p className="text-slate-400">Sem dados.</p>
-                      ) : d.porCliente.map((c) => (
-                        <div key={c.label}>
-                          <div className="mb-1 flex justify-between gap-2">
-                            <span className="truncate font-medium text-slate-700">{c.label}</span>
-                            <span className="shrink-0 tabular-nums text-slate-500">{c.total} ({c.pendentes} p.)</span>
-                          </div>
-                          <div className="h-2 rounded-full bg-slate-100">
-                            <div className="h-full rounded-full bg-blue-600" style={{ width: `${(c.total / maxCli) * 100}%` }} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-line p-4">
-                    <h4 className="mb-3 text-xs font-semibold text-ink">Gargalos por Setor</h4>
-                    <div className="space-y-2.5 text-xs">
-                      {d.gargalosPorSetor.map((g) => (
-                        <div key={g.label}>
-                          <div className="mb-1 flex justify-between">
-                            <span className="font-medium text-slate-700">{g.label}</span>
-                            <span className="tabular-nums text-slate-500">{g.count} pend.</span>
-                          </div>
-                          <div className="h-2 rounded-full bg-slate-100">
-                            <div className="h-full rounded-full bg-rose-500" style={{ width: `${(g.count / maxSet) * 100}%` }} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                <InfograficoDiretoriaPreview dados={d} />
 
                 {/* Envio por e-mail SMTP */}
                 <div className="space-y-3 rounded-xl border border-line-soft bg-slate-50/70 p-4">

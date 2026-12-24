@@ -640,13 +640,19 @@ describe('homologacao', () => {
     );
 
     expect(dados.kpis.totalPessoas).toBe(2);
+    expect(dados.kpis.feitas).toBe(1);
+    expect(dados.kpis.remotas).toBe(0);
     expect(dados.kpis.concluidas).toBe(1);
     expect(dados.kpis.pendentes).toBe(1);
+    expect(dados.kpis.taxaConclusaoPct).toBe(50);
     expect(dados.kpis.cltCriticos).toBe(1);
     expect(dados.kpis.examesAbertos).toBe(1);
     expect(dados.kpis.ressalvas).toBe(1);
+    expect(dados.destaques.length).toBeGreaterThanOrEqual(2);
     expect(dados.porModalidade.map((m) => m.label)).toEqual(['PD', 'APT']);
+    expect(dados.porModalidade[0].cor).toMatch(/^#/);
     expect(dados.porCliente.length).toBe(2);
+    expect(dados.porCliente.find((c) => c.label === 'SANOFI')?.concluidas).toBe(1);
     expect(dados.gargalosPorSetor.find((g) => g.label === 'DP Ponto')?.count).toBe(1);
 
     const txt = gerarTextoResumoDiretoria(dados);
