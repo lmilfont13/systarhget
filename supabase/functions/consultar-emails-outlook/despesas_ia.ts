@@ -174,7 +174,6 @@ export async function extrairDespesasComIA(
     body: JSON.stringify({
       model: modeloInicial,
       max_tokens: 1800,
-      temperature: 0,
       system: PROMPT_SISTEMA_DESPESAS,
       messages: [{ role: 'user', content: contentBlocks }],
     }),
