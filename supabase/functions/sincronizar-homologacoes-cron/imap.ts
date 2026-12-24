@@ -1,8 +1,7 @@
 // Cliente IMAP mínimo (somente leitura via EXAMINE) sobre Deno.connectTls.
 // Sem dependências externas, compatível com Supabase Edge Runtime.
-// Lê INBOX e Sent, filtra ruído financeiro/marketing pelo assunto, decodifica MIME
-// (quoted-printable/base64 + RFC 2047), extrai texto de anexos (.docx, .xlsx, .csv, .txt)
-// e coleta PDFs/imagens relevantes (prints de tabela) para análise multimodal.
+// Otimizado com FETCH em lotes (headers, BODYSTRUCTURE e partes de texto exatas),
+// leitura de anexos (.docx, .xlsx, .csv, .txt) e download cirúrgico de PDFs/prints.
 
 const MESES_IMAP = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -27,7 +26,10 @@ export interface MensagemImap {
 const REGEX_ASSUNTO_RELEVANTE =
   /(homolog|deslig|rescis|demiss|blitz|equipe|encerramento|t[eé]rmino|dispensa|kit\s+rescis|kits\s+rescis|documentos?\s+rescis|\bpd\b|\bapt\b|\btc\b|\bdsjc\b|\bdjc\b|\bdm\b|\bapi\b|trct|aviso\s+pr[eé]vio|folha\s+de\s+ponto|espelho\s+de\s+saldo|novos?\s+admitid|admiss|contrata|candidat|promotor|repositor|demonstrador|agend|\baso\b|exame|cl[ií]nica|encaminhamento|peri[oó]dico|admissional|demissional|retorno\s+ao\s+trabalho|mudan[cç]a\s+de\s+fun[cç][aã]o|medicina\s+do\s+trabalho|\bsst\b|experi[eê]ncia|log[ií]stica\s+reversa|devolu[cç][aã]o)/i;
 
-const REGEX_ASSUNTO_LOTE = /(blitz|equipe|deslig|rescis|kit|admiss|exame|aso|lista|rela[cç])/i;
+const REGEX_ASSUNTO_LISTA_LOTE = /\b(blitz|equipe|lote|lista|rela[cç][aã]o|encerramento|coletiv)/i;
+
+const REGEX_PDF_KIT_CONHECIDO =
+  /(trct|rescis|seguro[\s_-]*desemprego|folha[\s_-]*de[\s_-]*ponto|ponto|comprovante|boleto|espelho|aviso[\s_-]*pr[eé]vio|\bpd[\s_-]|\bctps\b)/i;
 
 const REGEX_ASSUNTO_RUIDO =
   /(\bnd\s*\d|\bnd5|nota\s+de\s+d[eé]bito|reserva\s+de\s+sala|armazenamento|taxa\s+de\s+comiss|undelivered|n[aã]o\s+[eé]\s+poss[ií]vel\s+entregar|atacad[aã]o|instagram|riachuelo|portal\s+gps360|open\s+house\s+coworking|fastrh|fechamento\s+correio|verbas\s+iniciais|cota[cç][aã]o|fatura\s+cart[aã]o|nova\s+candidatura:\s*banco\s+de\s+talentos|reforma\s+tribut)/i;
@@ -336,6 +338,85 @@ function parsearCabecalhosBatch(raw: string): { seq: string; uid: string; subjec
   return itens;
 }
 
+/**
+ * Parser RFC 3501 para lotes `FETCH s1,s2,... (BODY.PEEK[part]<...>)` que respeita
+ * literais `{LEN}\r\n` (avançando exatamente `LEN` bytes em UTF-8/latin1) e strings
+ * entre aspas, evitando cortar dentro do corpo de mensagens.
+ */
+function parsearFetchPartesBatch(raw: string): Map<string, string> {
+  const mapa = new Map<string, string>();
+  const utf8Bytes = new TextEncoder().encode(raw);
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let pos = 0;
+
+  while (pos < raw.length) {
+    const idx = raw.indexOf('* ', pos);
+    if (idx < 0) break;
+    if (idx > 0 && raw[idx - 1] !== '\n') {
+      pos = idx + 2;
+      continue;
+    }
+    const linePrefix = raw.slice(idx, Math.min(raw.length, idx + 80));
+    const head = /^\*\s+(\d+)\s+FETCH\s+\(/i.exec(linePrefix);
+    if (!head) {
+      pos = idx + 2;
+      continue;
+    }
+    const seq = head[1];
+    let cursor = idx + head[0].length;
+
+    let depth = 1;
+    let payload = '';
+    while (cursor < raw.length && depth > 0) {
+      const ch = raw[cursor];
+      if (ch === '{') {
+        const endBrace = raw.indexOf('}', cursor);
+        if (endBrace > cursor && raw.slice(endBrace + 1, endBrace + 3) === '\r\n') {
+          const byteLen = Number(raw.slice(cursor + 1, endBrace));
+          if (Number.isFinite(byteLen) && byteLen >= 0) {
+            const litStartChar = endBrace + 3;
+            const prefixBytes = new TextEncoder().encode(raw.slice(0, litStartChar)).length;
+            const endByte = Math.min(utf8Bytes.length, prefixBytes + byteLen);
+            if (endByte >= prefixBytes) {
+              const fatia = decoder.decode(utf8Bytes.subarray(prefixBytes, endByte));
+              if (!payload) payload = fatia;
+              cursor = Math.min(raw.length, litStartChar + fatia.length);
+              continue;
+            }
+          }
+        }
+      } else if (ch === '"') {
+        let s = '';
+        cursor += 1;
+        while (cursor < raw.length && raw[cursor] !== '"') {
+          if (raw[cursor] === '\\' && cursor + 1 < raw.length) {
+            s += raw[cursor + 1];
+            cursor += 2;
+          } else {
+            s += raw[cursor];
+            cursor += 1;
+          }
+        }
+        if (!payload && s.length > 0 && raw.slice(Math.max(idx, cursor - s.length - 12), cursor - s.length).includes(']')) {
+          payload = s;
+        }
+        cursor += 1;
+        continue;
+      } else if (ch === '(') {
+        depth += 1;
+      } else if (ch === ')') {
+        depth -= 1;
+      }
+      cursor += 1;
+    }
+
+    mapa.set(seq, payload);
+    pos = cursor;
+  }
+
+  return mapa;
+}
+
 type SexpNode = string | SexpNode[];
 
 interface ParteTexto {
@@ -492,7 +573,7 @@ function coletarPartes(node: SexpNode, partNum: string, out: PartesMapeadas) {
     (filename && /\.pdf$/i.test(filename)) ||
     mediaType === 'application/pdf'
   ) {
-    if (size === 0 || size <= 1_600_000) {
+    if (size === 0 || size <= 900_000) {
       out.binaryParts.push({
         partNum: num,
         filename: filename || `anexo-${num}.pdf`,
@@ -507,7 +588,7 @@ function coletarPartes(node: SexpNode, partNum: string, out: PartesMapeadas) {
 
   if (mediaType === 'image/png' || mediaType === 'image/jpeg' || mediaType === 'image/jpg') {
     const nome = filename || `imagem-${num}.${mediaType === 'image/png' ? 'png' : 'jpg'}`;
-    if (!REGEX_NOME_ASSINATURA.test(nome) && size >= 35_000 && size <= 1_200_000) {
+    if (!REGEX_NOME_ASSINATURA.test(nome) && size >= 35_000 && size <= 900_000) {
       out.binaryParts.push({
         partNum: num,
         filename: nome,
@@ -540,7 +621,7 @@ function mapearPartesDeBodyStructure(raw: string): PartesMapeadas {
       docxParts: vazio.docxParts.slice(0, 3),
       xlsxParts: vazio.xlsxParts.slice(0, 2),
       csvParts: vazio.csvParts.slice(0, 2),
-      binaryParts: vazio.binaryParts.slice(0, 2),
+      binaryParts: vazio.binaryParts.slice(0, 1),
     };
   } catch {
     return vazio;
@@ -763,8 +844,8 @@ async function varrerPastaCabecalhos(
   const recentes = ids.slice(-limiteCabecalhos);
   const relevantes: { pastaImap: string; pasta: 'INBOX' | 'SENT'; seq: string; uid: string; subject: string; from: string; to: string; date: string }[] = [];
 
-  for (let i = 0; i < recentes.length; i += 50) {
-    const lote = recentes.slice(i, i + 50);
+  for (let i = 0; i < recentes.length; i += 100) {
+    const lote = recentes.slice(i, i + 100);
     if (lote.length === 0) continue;
     try {
       const raw = await imap.comando(
@@ -793,7 +874,7 @@ export async function buscarEmailsImap({
   dataFinal,
   assunto,
   dias = 15,
-  limite = 120,
+  limite,
   onProgress,
 }: {
   host: string;
@@ -834,6 +915,7 @@ export async function buscarEmailsImap({
     const termosAssunto = normalizarParaBusca(assunto || '')
       .split(/\s+/)
       .filter(Boolean);
+    const limiteEfetivo = limite ?? (termosAssunto.length > 0 ? 120 : 90);
     const limiteCabInbox = termosAssunto.length > 0 ? 500 : 350;
     const limiteCabSent = termosAssunto.length > 0 ? 250 : 180;
 
@@ -872,8 +954,8 @@ export async function buscarEmailsImap({
     }
 
     const totalPeriodo = inboxRes.total + sentRes.total;
-    const limiteSent = Math.min(40, Math.floor(limite * 0.35));
-    const limiteInbox = Math.max(0, limite - limiteSent);
+    const limiteSent = Math.min(40, Math.floor(limiteEfetivo * 0.35));
+    const limiteInbox = Math.max(0, limiteEfetivo - limiteSent);
     const sentSelecionados = [...sentRes.relevantes]
       .sort((a, b) => timestampDeData(b.date) - timestampDeData(a.date))
       .slice(0, limiteSent);
@@ -902,140 +984,226 @@ export async function buscarEmailsImap({
     let idx = 0;
     for (const [pastaImap, itens] of porPasta.entries()) {
       await imap.comando(`EXAMINE ${escaparImap(pastaImap)}`);
-      for (const h of itens) {
-        idx += 1;
+
+      // 1) Busca BODYSTRUCTURE em lotes de 25 mensagens
+      const metaPorSeq = new Map<
+        string,
+        {
+          h: (typeof itens)[number];
+          attachments: string[];
+          partes: PartesMapeadas;
+          melhorTexto: ParteTexto | null;
+          htmlFallback: ParteTexto | null;
+          body: string;
+        }
+      >();
+
+      for (let i = 0; i < itens.length; i += 25) {
+        const lote = itens.slice(i, i + 25);
+        const seqs = lote.map((x) => x.seq).join(',');
+        const itemPorSeq = new Map(lote.map((x) => [x.seq, x]));
         try {
-          const raw = await imap.comando(
-            `FETCH ${h.seq} (UID BODYSTRUCTURE BODY.PEEK[TEXT]<0.48000>)`,
-          );
-          const attachments = extrairAnexosDeBodyStructure(raw);
-          const partes = mapearPartesDeBodyStructure(raw);
-          let body = decodificarTextoMime(raw);
+          const rawBs = await imap.comando(`FETCH ${seqs} (UID BODYSTRUCTURE)`);
+          const blocos = rawBs.split(/(?=^\*\s+\d+\s+FETCH\s+)/im);
+          for (const bloco of blocos) {
+            const head = /^\*\s+(\d+)\s+FETCH\s+\(/i.exec(bloco);
+            if (!head) continue;
+            const seq = head[1];
+            const h = itemPorSeq.get(seq);
+            if (!h) continue;
+            const attachments = extrairAnexosDeBodyStructure(bloco);
+            const partes = mapearPartesDeBodyStructure(bloco);
+            const plain = partes.textParts.find((p) => p.subtype === 'PLAIN') || null;
+            const html = partes.textParts.find((p) => p.subtype === 'HTML') || null;
+            metaPorSeq.set(seq, {
+              h,
+              attachments,
+              partes,
+              melhorTexto: plain || html,
+              htmlFallback: plain && html ? html : null,
+              body: '',
+            });
+          }
+        } catch {
+          for (const h of lote) {
+            metaPorSeq.set(h.seq, {
+              h,
+              attachments: [],
+              partes: { textParts: [], docxParts: [], xlsxParts: [], csvParts: [], binaryParts: [] },
+              melhorTexto: null,
+              htmlFallback: null,
+              body: '',
+            });
+          }
+        }
+      }
 
-          // Fallback direto nas partes TEXT/PLAIN e TEXT/HTML quando o corpo vier vazio ou truncado
-          if (body.trim().length < 150 || raw.length >= 47000) {
-            const plainParts = partes.textParts.filter((p) => p.subtype === 'PLAIN');
-            const htmlParts = partes.textParts.filter((p) => p.subtype === 'HTML');
-            const preferidas = plainParts.length > 0 ? plainParts : htmlParts;
-            const trechos: string[] = [];
-            for (const tp of preferidas.slice(0, 2)) {
-              try {
-                const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${tp.partNum}]<0.65000>)`);
-                const payload = extrairPayloadImap(partRaw);
-                const dec = decodificarTextoPorEncoding(payload, tp.encoding, tp.charset);
-                const limpo = tp.subtype === 'HTML' ? limparHtmlBasico(dec) : dec.trim();
-                if (limpo) trechos.push(limpo);
-              } catch {
-                // ignora falha pontual na parte de texto
+      // 2) Agrupa mensagens que compartilham a mesma parte de texto e baixa em lotes de 12
+      const gruposPorParte = new Map<string, string[]>();
+      for (const [seq, meta] of metaPorSeq.entries()) {
+        const chave = meta.melhorTexto ? meta.melhorTexto.partNum : 'TEXT';
+        const lista = gruposPorParte.get(chave) || [];
+        lista.push(seq);
+        gruposPorParte.set(chave, lista);
+      }
+
+      for (const [partKey, seqsGrupo] of gruposPorParte.entries()) {
+        const ehFallbackText = partKey === 'TEXT';
+        const cmdParte = ehFallbackText
+          ? 'BODY.PEEK[TEXT]<0.28000>'
+          : `BODY.PEEK[${partKey}]<0.32000>`;
+        for (let i = 0; i < seqsGrupo.length; i += 12) {
+          const sub = seqsGrupo.slice(i, i + 12);
+          try {
+            const rawText = await imap.comando(`FETCH ${sub.join(',')} (${cmdParte})`);
+            const parsedMap = parsearFetchPartesBatch(rawText);
+            for (const seq of sub) {
+              const meta = metaPorSeq.get(seq);
+              if (!meta) continue;
+              const payload = parsedMap.get(seq) || '';
+              if (!payload) continue;
+              if (ehFallbackText) {
+                meta.body = decodificarTextoMime(payload);
+              } else if (meta.melhorTexto) {
+                const dec = decodificarTextoPorEncoding(
+                  payload,
+                  meta.melhorTexto.encoding,
+                  meta.melhorTexto.charset,
+                );
+                meta.body = meta.melhorTexto.subtype === 'HTML' ? limparHtmlBasico(dec) : dec.trim();
               }
             }
-            const combinado = trechos.join('\n\n').slice(0, 24000);
-            if (combinado.length > body.trim().length) {
-              body = combinado;
-            }
+          } catch {
+            // ignora falha pontual no lote de texto
           }
+        }
+      }
 
-          if (attachments.length === 0 && REGEX_REACAO_AUTOMATICA.test(body.trim())) {
-            continue;
+      // 3) Finaliza cada mensagem: fallback HTML pontual, leitura de anexos texto e binários cirúrgicos
+      for (const meta of metaPorSeq.values()) {
+        idx += 1;
+        const { h, attachments, partes } = meta;
+        let body = meta.body || '';
+
+        if (body.trim().length < 120 && meta.htmlFallback) {
+          try {
+            const partRaw = await imap.comando(
+              `FETCH ${h.seq} (BODY.PEEK[${meta.htmlFallback.partNum}]<0.32000>)`,
+            );
+            const payload = extrairPayloadImap(partRaw);
+            const dec = decodificarTextoPorEncoding(
+              payload,
+              meta.htmlFallback.encoding,
+              meta.htmlFallback.charset,
+            );
+            const limpo = limparHtmlBasico(dec);
+            if (limpo.length > body.trim().length) body = limpo;
+          } catch {
+            // ignora fallback pontual
           }
+        }
 
-          let extraiuPlanilhaOuDocx = false;
+        if (attachments.length === 0 && REGEX_REACAO_AUTOMATICA.test(body.trim())) {
+          continue;
+        }
 
-          // Leitura automática de .docx relevantes
-          for (const dp of partes.docxParts) {
-            try {
-              const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${dp.partNum}])`);
-              const payload = extrairPayloadImap(partRaw);
-              if (dp.encoding === 'BASE64' && payload.length <= 420_000) {
-                const zipBytes = decodificarBase64Bytes(payload);
-                const textoDocx = await extrairTextoDocxZip(zipBytes);
-                if (textoDocx.length >= 15) {
-                  body += `\n\n[CONTEÚDO DO ANEXO ${dp.filename}]:\n${textoDocx}`;
-                  extraiuPlanilhaOuDocx = true;
-                }
-              }
-            } catch {
-              // ignora falha pontual na leitura de anexo .docx
-            }
-          }
+        let extraiuPlanilhaOuDocx = false;
 
-          // Leitura automática de planilhas .xlsx
-          for (const xp of partes.xlsxParts) {
-            try {
-              const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${xp.partNum}])`);
-              const payload = extrairPayloadImap(partRaw);
-              if (xp.encoding === 'BASE64' && payload.length <= 580_000) {
-                const zipBytes = decodificarBase64Bytes(payload);
-                const textoXlsx = await extrairTextoXlsxZip(zipBytes);
-                if (textoXlsx.length >= 10) {
-                  body += `\n\n[CONTEÚDO DA PLANILHA ${xp.filename}]:\n${textoXlsx}`;
-                  extraiuPlanilhaOuDocx = true;
-                }
-              }
-            } catch {
-              // ignora falha pontual na leitura de planilha .xlsx
-            }
-          }
-
-          // Leitura automática de .csv / .txt
-          for (const cp of partes.csvParts) {
-            try {
-              const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${cp.partNum}])`);
-              const payload = extrairPayloadImap(partRaw);
-              const textoCsv = decodificarTextoPorEncoding(payload, cp.encoding, cp.charset)
-                .trim()
-                .slice(0, 3500);
-              if (textoCsv.length >= 10) {
-                body += `\n\n[CONTEÚDO DO ANEXO ${cp.filename}]:\n${textoCsv}`;
+        for (const dp of partes.docxParts) {
+          try {
+            const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${dp.partNum}])`);
+            const payload = extrairPayloadImap(partRaw);
+            if (dp.encoding === 'BASE64' && payload.length <= 420_000) {
+              const zipBytes = decodificarBase64Bytes(payload);
+              const textoDocx = await extrairTextoDocxZip(zipBytes);
+              if (textoDocx.length >= 15) {
+                body += `\n\n[CONTEÚDO DO ANEXO ${dp.filename}]:\n${textoDocx}`;
                 extraiuPlanilhaOuDocx = true;
               }
-            } catch {
-              // ignora falha pontual na leitura de .csv/.txt
             }
+          } catch {
+            // ignora falha pontual na leitura de .docx
           }
+        }
 
-          // Coleta seletiva de PDFs e prints de tabela para leitura multimodal pela IA
-          const anexosBinarios: AnexoBinario[] = [];
-          const precisaBinario =
-            !extraiuPlanilhaOuDocx ||
-            body.trim().length < 1500 ||
-            REGEX_ASSUNTO_LOTE.test(h.subject);
-          if (precisaBinario && partes.binaryParts.length > 0) {
-            for (const bp of partes.binaryParts) {
-              try {
-                const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${bp.partNum}])`);
-                const payload = extrairPayloadImap(partRaw);
-                if (bp.encoding === 'BASE64') {
-                  const dataBase64 = payload.replace(/[^A-Za-z0-9+/=]/g, '');
-                  if (dataBase64.length >= 100 && dataBase64.length <= 2_200_000) {
-                    anexosBinarios.push({
-                      filename: bp.filename,
-                      mediaType: bp.mediaType as AnexoBinario['mediaType'],
-                      dataBase64,
-                    });
-                  }
-                }
-              } catch {
-                // ignora falha pontual no download de anexo binário
+        for (const xp of partes.xlsxParts) {
+          try {
+            const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${xp.partNum}])`);
+            const payload = extrairPayloadImap(partRaw);
+            if (xp.encoding === 'BASE64' && payload.length <= 580_000) {
+              const zipBytes = decodificarBase64Bytes(payload);
+              const textoXlsx = await extrairTextoXlsxZip(zipBytes);
+              if (textoXlsx.length >= 10) {
+                body += `\n\n[CONTEÚDO DA PLANILHA ${xp.filename}]:\n${textoXlsx}`;
+                extraiuPlanilhaOuDocx = true;
               }
             }
+          } catch {
+            // ignora falha pontual na leitura de .xlsx
           }
-
-          mensagens.push({
-            id: `${h.pasta.toLowerCase()}-${h.uid}`,
-            pasta: h.pasta,
-            subject: h.subject,
-            from: h.from,
-            to: h.to,
-            date: h.date,
-            attachments,
-            body,
-            ...(anexosBinarios.length > 0 ? { anexosBinarios } : {}),
-          });
-        } catch {
-          // ignora falha pontual em uma mensagem
         }
-        if (idx % 3 === 0 || idx === candidatosCabecalho.length) {
+
+        for (const cp of partes.csvParts) {
+          try {
+            const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${cp.partNum}])`);
+            const payload = extrairPayloadImap(partRaw);
+            const textoCsv = decodificarTextoPorEncoding(payload, cp.encoding, cp.charset)
+              .trim()
+              .slice(0, 3500);
+            if (textoCsv.length >= 10) {
+              body += `\n\n[CONTEÚDO DO ANEXO ${cp.filename}]:\n${textoCsv}`;
+              extraiuPlanilhaOuDocx = true;
+            }
+          } catch {
+            // ignora falha pontual na leitura de .csv/.txt
+          }
+        }
+
+        // Download cirúrgico de PDF / print de tabela (máx. 1 por mensagem)
+        const anexosBinarios: AnexoBinario[] = [];
+        const ehListaOuBusca = REGEX_ASSUNTO_LISTA_LOTE.test(h.subject) || termosAssunto.length > 0;
+        const precisaBinario =
+          !extraiuPlanilhaOuDocx &&
+          (body.trim().length < 450 || ehListaOuBusca);
+        if (precisaBinario && partes.binaryParts.length > 0) {
+          const candidatosBin = ehListaOuBusca
+            ? partes.binaryParts
+            : partes.binaryParts.filter(
+                (bp) => bp.mediaType !== 'application/pdf' || !REGEX_PDF_KIT_CONHECIDO.test(bp.filename),
+              );
+          for (const bp of candidatosBin.slice(0, 1)) {
+            try {
+              const partRaw = await imap.comando(`FETCH ${h.seq} (BODY.PEEK[${bp.partNum}])`);
+              const payload = extrairPayloadImap(partRaw);
+              if (bp.encoding === 'BASE64') {
+                const dataBase64 = payload.replace(/[^A-Za-z0-9+/=]/g, '');
+                if (dataBase64.length >= 100 && dataBase64.length <= 1_250_000) {
+                  anexosBinarios.push({
+                    filename: bp.filename,
+                    mediaType: bp.mediaType as AnexoBinario['mediaType'],
+                    dataBase64,
+                  });
+                }
+              }
+            } catch {
+              // ignora falha pontual no download de anexo binário
+            }
+          }
+        }
+
+        mensagens.push({
+          id: `${h.pasta.toLowerCase()}-${h.uid}`,
+          pasta: h.pasta,
+          subject: h.subject,
+          from: h.from,
+          to: h.to,
+          date: h.date,
+          attachments,
+          body: body.slice(0, 24000),
+          ...(anexosBinarios.length > 0 ? { anexosBinarios } : {}),
+        });
+
+        if (idx % 5 === 0 || idx === candidatosCabecalho.length) {
           onProgress?.({
             etapa: 'baixando',
             totalPeriodo,

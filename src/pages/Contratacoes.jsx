@@ -545,6 +545,7 @@ export default function Contratacoes() {
   const [filtroFluxo, setFiltroFluxo] = useState('todos');
   const [resultadoAssunto, setResultadoAssunto] = useState(null);
   const [mostrarOpcoesEmail, setMostrarOpcoesEmail] = useState(false);
+  const [forcarReanalise, setForcarReanalise] = useState(false);
   const [painelSyncAberto, setPainelSyncAberto] = useState(false);
   const [menuMaisAberto, setMenuMaisAberto] = useState(false);
   const [statusMenuId, setStatusMenuId] = useState(null);
@@ -1023,6 +1024,7 @@ export default function Contratacoes() {
           data_final,
           caixa_email: caixaEmail.trim(),
           assunto: assuntoBusca,
+          forcar: forcarReanalise,
           stream: true,
         }),
       });
@@ -1075,24 +1077,31 @@ export default function Contratacoes() {
       }
 
       if (resultadoFinal) {
-        const idsAfetados = await importarCandidatosExtraidos(resultadoFinal.candidatos || []);
-        if (Array.isArray(resultadoFinal.exames) && resultadoFinal.exames.length > 0) {
-          await importarExamesExtraidos(resultadoFinal.exames);
+        const cands = resultadoFinal.candidatos || [];
+        const exs = Array.isArray(resultadoFinal.exames) ? resultadoFinal.exames : [];
+        const pulados = Number(resultadoFinal.pulados_cache) || 0;
+        if (cands.length === 0 && exs.length === 0 && pulados > 0) {
+          toast.info(`Nenhuma novidade nos e-mails (${pulados} conversa(s) já estavam atualizadas).`);
+        } else {
+          const idsAfetados = await importarCandidatosExtraidos(cands);
+          if (exs.length > 0) {
+            await importarExamesExtraidos(exs);
+          }
+          if (assuntoBusca) {
+            setResultadoAssunto({ termo: assuntoBusca, ids: idsAfetados });
+            setAbaLista('todas');
+            setFiltroFluxo('todos');
+            setFilaAtiva('todos');
+            setBusca('');
+          } else {
+            setResultadoAssunto(null);
+          }
         }
         const naoExt = Array.isArray(resultadoFinal.emails_nao_extraidos)
           ? resultadoFinal.emails_nao_extraidos
           : [];
         setEmailsNaoExtraidos(naoExt);
         if (naoExt.length > 0) setTriagemAberta(true);
-        if (assuntoBusca) {
-          setResultadoAssunto({ termo: assuntoBusca, ids: idsAfetados });
-          setAbaLista('todas');
-          setFiltroFluxo('todos');
-          setFilaAtiva('todos');
-          setBusca('');
-        } else {
-          setResultadoAssunto(null);
-        }
       }
     } catch (err) {
       console.error('Erro ao consultar Outlook:', err);
@@ -1833,6 +1842,15 @@ export default function Contratacoes() {
                 Auto-sync: <strong className="text-slate-700">{formatarDataHoraCurta(syncLogs[0].executado_em)}</strong>
               </span>
             )}
+            <label className="flex w-full cursor-pointer items-center gap-2 pt-1 text-[11px] text-slate-600">
+              <input
+                type="checkbox"
+                checked={forcarReanalise}
+                onChange={(e) => setForcarReanalise(e.target.checked)}
+                className="rounded border-line"
+              />
+              Reanalisar conversas já sincronizadas (ignora cache)
+            </label>
           </div>
         )}
 

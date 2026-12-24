@@ -1,10 +1,55 @@
 // Consulta e-mails via IMAP (Hostinger / Outlook Windows) varrendo INBOX e Sent,
 // agrupa threads por assunto normalizado e extrai candidatos/colaboradores, datas de
 // homologação, status e documentos entregues usando IA (Anthropic).
-import { CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
+import { clienteServico, CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 import { buscarEmailsImap, type AnexoBinario, type MensagemImap } from './imap.ts';
 
-const MODELO_IA = 'claude-sonnet-5-5';
+const MODELO_IA_RAPIDO = 'claude-haiku-5-5';
+const MODELO_IA_COMPLEXO = 'claude-sonnet-5-5';
+const CONCORRENCIA_IA = 5;
+const REGEX_ASSUNTO_COMPLEXO = /(blitz|equipe|lote|kit\s+rescis|kits\s+rescis)/i;
+const REGEX_RETRY_SONNET = /(blitz|equipe|deslig|rescis|admiss|exame|aso)/i;
+
+async function mapearComConcorrencia<T, R>(
+  itens: T[],
+  limite: number,
+  fn: (item: T, idx: number) => Promise<R>,
+): Promise<R[]> {
+  if (itens.length === 0) return [];
+  const resultados = new Array<R>(itens.length);
+  let proximo = 0;
+  const workers = Array.from({ length: Math.min(limite, itens.length) }, async () => {
+    while (proximo < itens.length) {
+      const idx = proximo;
+      proximo += 1;
+      resultados[idx] = await fn(itens[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return resultados;
+}
+
+async function buscarIdsThreadsJaSincronizadas(): Promise<Set<string>> {
+  const ids = new Set<string>();
+  try {
+    const db = clienteServico();
+    const [{ data: conts }, { data: exs }] = await Promise.all([
+      db.from('contratacoes_homologacao').select('email_message_id').not('email_message_id', 'is', null),
+      db.from('exames_medicos').select('email_message_id').not('email_message_id', 'is', null),
+    ]);
+    for (const r of conts || []) {
+      const id = String((r as { email_message_id?: string }).email_message_id || '').trim();
+      if (id) ids.add(id);
+    }
+    for (const r of exs || []) {
+      const id = String((r as { email_message_id?: string }).email_message_id || '').trim();
+      if (id) ids.add(id);
+    }
+  } catch (err) {
+    console.warn('consultar-emails-outlook cache incremental indisponível:', err);
+  }
+  return ids;
+}
 
 const TIPOS_HOMOLOGACAO = [
   'Homologação (PD)',
@@ -469,9 +514,17 @@ async function extrairComIA(
   texto: string,
   apiKey: string,
   anexosBinarios: AnexoBinario[] = [],
+  opcoes: { complexo?: boolean; assunto?: string } = {},
 ): Promise<{ candidatos: CandidatoExtraido[]; exames: ExameExtraido[] }> {
   const workspaceId = (Deno.env.get('ANTHROPIC_WORKSPACE_ID') || '').trim();
-  const chamarAnthropic = (usarBinarios: boolean) => {
+  const usarComplexo =
+    anexosBinarios.length > 0 ||
+    Boolean(opcoes.complexo) ||
+    texto.length > 8000 ||
+    REGEX_ASSUNTO_COMPLEXO.test(opcoes.assunto || '');
+  const modeloInicial = usarComplexo ? MODELO_IA_COMPLEXO : MODELO_IA_RAPIDO;
+
+  const chamarAnthropic = (modelo: string, usarBinarios: boolean) => {
     const blocos: Record<string, unknown>[] = [];
     if (usarBinarios && anexosBinarios.length > 0) {
       for (const a of anexosBinarios) {
@@ -499,7 +552,7 @@ async function extrairComIA(
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        model: MODELO_IA,
+        model: modelo,
         max_tokens: 6000,
         system: PROMPT_SISTEMA,
         messages: [{ role: 'user', content: blocos.length > 0 ? blocos : texto.slice(0, 20000) }],
@@ -507,11 +560,11 @@ async function extrairComIA(
     });
   };
 
-  let resp = await chamarAnthropic(anexosBinarios.length > 0);
+  let resp = await chamarAnthropic(modeloInicial, anexosBinarios.length > 0);
   if (!resp.ok && resp.status === 400 && anexosBinarios.length > 0) {
     const errMultimodal = await resp.text();
     console.warn('consultar-emails-outlook fallback texto (400 multimodal):', errMultimodal.slice(0, 200));
-    resp = await chamarAnthropic(false);
+    resp = await chamarAnthropic(modeloInicial, false);
   }
 
   if (!resp.ok) {
@@ -538,6 +591,18 @@ async function extrairComIA(
   }
   const lista = Array.isArray(parsed?.candidatos) ? parsed.candidatos : [];
   const listaExames = Array.isArray(parsed?.exames) ? parsed.exames : [];
+
+  // Fallback automático para Sonnet se Haiku não extraiu nada de um assunto relevante
+  if (
+    modeloInicial === MODELO_IA_RAPIDO &&
+    !opcoes.complexo &&
+    lista.length === 0 &&
+    listaExames.length === 0 &&
+    REGEX_RETRY_SONNET.test(opcoes.assunto || '') &&
+    texto.trim().length >= 120
+  ) {
+    return await extrairComIA(texto, apiKey, anexosBinarios, { ...opcoes, complexo: true });
+  }
 
   const candidatos: CandidatoExtraido[] = lista
     .filter((c: Record<string, unknown>) => String(c?.candidato_nome || '').trim().length >= 2)
@@ -657,6 +722,7 @@ Deno.serve(async (req) => {
   const dataInicial = String(body.data_inicial || '').trim();
   const dataFinal = String(body.data_final || '').trim();
   const assunto = String(body.assunto || '').trim();
+  const forcar = body.forcar === true;
   const usarStream = body.stream === true;
   const prefixoFiltro = assunto
     ? `Filtro de assunto solicitado pelo usuário: "${assunto}". Extraia e retorne APENAS o(s) colaborador(es) diretamente ligados a este assunto/filtro.\n\n`
@@ -664,19 +730,27 @@ Deno.serve(async (req) => {
 
   if (!usarStream) {
     try {
-      const mensagens = await buscarEmailsImap({
-        host: imapHost,
-        port: imapPort,
-        user: imapUser,
-        pass: imapPass,
-        dataInicial,
-        dataFinal,
-        assunto,
-        dias,
-        limite: 120,
-      });
+      const [mensagens, idsSincronizados] = await Promise.all([
+        buscarEmailsImap({
+          host: imapHost,
+          port: imapPort,
+          user: imapUser,
+          pass: imapPass,
+          dataInicial,
+          dataFinal,
+          assunto,
+          dias,
+        }),
+        !assunto && !forcar ? buscarIdsThreadsJaSincronizadas() : Promise.resolve(new Set<string>()),
+      ]);
 
-      const threads = agruparEmThreads(mensagens).slice(0, 40);
+      const todasThreads = agruparEmThreads(mensagens);
+      const filtradasCache = !assunto && !forcar
+        ? todasThreads.filter((th) => !idsSincronizados.has(th.idReferencia))
+        : todasThreads;
+      const puladosCache = todasThreads.length - filtradasCache.length;
+      const threads = filtradasCache.slice(0, 35);
+
       const bruto: CandidatoExtraido[] = [];
       const examesBrutos: ExameExtraido[] = [];
       const emailsNaoExtraidos: {
@@ -687,8 +761,14 @@ Deno.serve(async (req) => {
         trecho: string;
       }[] = [];
 
-      for (const th of threads) {
-        const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey, th.anexosBinarios);
+      const resultados = await mapearComConcorrencia(threads, CONCORRENCIA_IA, async (th) => ({
+        th,
+        extraidos: await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey, th.anexosBinarios, {
+          assunto: th.assunto,
+        }),
+      }));
+
+      for (const { th, extraidos } of resultados) {
         for (const c of extraidos.candidatos) {
           bruto.push({
             ...c,
@@ -720,6 +800,7 @@ Deno.serve(async (req) => {
         candidatos: consolidados,
         exames: examesConsolidados,
         emails_nao_extraidos: emailsNaoExtraidos,
+        pulados_cache: puladosCache,
         total_emails: mensagens.length,
         total_threads: threads.length,
       });
@@ -747,56 +828,65 @@ Deno.serve(async (req) => {
       try {
         let totalPeriodo = 0;
         let totalRelevantes = 0;
-        const mensagens = await buscarEmailsImap({
-          host: imapHost,
-          port: imapPort,
-          user: imapUser,
-          pass: imapPass,
-          dataInicial,
-          dataFinal,
-          assunto,
-          dias,
-          limite: 120,
-          onProgress: (info) => {
-            if (info.totalPeriodo !== undefined) totalPeriodo = info.totalPeriodo;
-            if (info.relevantes !== undefined) totalRelevantes = info.relevantes;
-            if (info.etapa === 'conectando') {
-              enviar({
-                etapa: 'conectando',
-                progresso: 10,
-                titulo: 'Conectando ao servidor de e-mail',
-                detalhe: `Autenticando em ${imapUser} (INBOX + Enviados)...`,
-              });
-            } else if (info.etapa === 'buscando_periodo') {
-              enviar({
-                etapa: 'buscando_periodo',
-                progresso: 22,
-                titulo: 'Varrendo INBOX e Enviados',
-                detalhe: assunto
-                  ? `Buscando e-mails com assunto "${assunto}" no período...`
-                  : 'Filtrando cabeçalhos do período (PD, TC, APT, DSJC, Kits Rescisórios e Admissões)...',
-              });
-            } else if (info.etapa === 'baixando') {
-              const frac = info.totalLote ? (info.baixados || 0) / info.totalLote : 1;
-              enviar({
-                etapa: 'baixando',
-                progresso: Math.min(50, 25 + Math.round(frac * 25)),
-                titulo: 'Baixando mensagens e lista de anexos',
-                detalhe: `${info.totalPeriodo || 0} no período • ${info.relevantes || 0} relevante(s). Lendo ${info.baixados || 0} de ${info.totalLote || 0}...`,
-                totalPeriodo: info.totalPeriodo || 0,
-                relevantes: info.relevantes || 0,
-              });
-            }
-          },
-        });
+        const [mensagens, idsSincronizados] = await Promise.all([
+          buscarEmailsImap({
+            host: imapHost,
+            port: imapPort,
+            user: imapUser,
+            pass: imapPass,
+            dataInicial,
+            dataFinal,
+            assunto,
+            dias,
+            onProgress: (info) => {
+              if (info.totalPeriodo !== undefined) totalPeriodo = info.totalPeriodo;
+              if (info.relevantes !== undefined) totalRelevantes = info.relevantes;
+              if (info.etapa === 'conectando') {
+                enviar({
+                  etapa: 'conectando',
+                  progresso: 10,
+                  titulo: 'Conectando ao servidor de e-mail',
+                  detalhe: `Autenticando em ${imapUser} (INBOX + Enviados)...`,
+                });
+              } else if (info.etapa === 'buscando_periodo') {
+                enviar({
+                  etapa: 'buscando_periodo',
+                  progresso: 22,
+                  titulo: 'Varrendo INBOX e Enviados',
+                  detalhe: assunto
+                    ? `Buscando e-mails com assunto "${assunto}" no período...`
+                    : 'Filtrando cabeçalhos do período (PD, TC, APT, DSJC, Kits Rescisórios e Admissões)...',
+                });
+              } else if (info.etapa === 'baixando') {
+                const frac = info.totalLote ? (info.baixados || 0) / info.totalLote : 1;
+                enviar({
+                  etapa: 'baixando',
+                  progresso: Math.min(50, 25 + Math.round(frac * 25)),
+                  titulo: 'Baixando mensagens em lote',
+                  detalhe: `${info.totalPeriodo || 0} no período • ${info.relevantes || 0} relevante(s). Lendo ${info.baixados || 0} de ${info.totalLote || 0}...`,
+                  totalPeriodo: info.totalPeriodo || 0,
+                  relevantes: info.relevantes || 0,
+                });
+              }
+            },
+          }),
+          !assunto && !forcar ? buscarIdsThreadsJaSincronizadas() : Promise.resolve(new Set<string>()),
+        ]);
 
-        const threads = agruparEmThreads(mensagens).slice(0, 40);
+        const todasThreads = agruparEmThreads(mensagens);
+        const filtradasCache = !assunto && !forcar
+          ? todasThreads.filter((th) => !idsSincronizados.has(th.idReferencia))
+          : todasThreads;
+        const puladosCache = todasThreads.length - filtradasCache.length;
+        const threads = filtradasCache.slice(0, 35);
 
         enviar({
           etapa: 'filtrando',
           progresso: 54,
           titulo: 'Threads consolidadas (INBOX + Enviados)',
-          detalhe: `${threads.length} conversa(s) agrupada(s) a partir de ${mensagens.length} e-mail(s) com anexos.`,
+          detalhe: puladosCache > 0
+            ? `${threads.length} conversa(s) nova(s)/atualizada(s) • ${puladosCache} já sincronizada(s) pulada(s).`
+            : `${threads.length} conversa(s) agrupada(s) a partir de ${mensagens.length} e-mail(s).`,
           totalPeriodo: totalPeriodo || mensagens.length,
           relevantes: totalRelevantes || mensagens.length,
           totalAnalisar: threads.length,
@@ -814,23 +904,11 @@ Deno.serve(async (req) => {
           trecho: string;
         }[] = [];
 
-        for (let i = 0; i < threads.length; i += 1) {
-          const th = threads[i];
-          const progressoAtual = 56 + Math.round(((i + 0.3) / Math.max(1, threads.length)) * 37);
-          enviar({
-            etapa: 'analisando_ia',
-            progresso: Math.min(94, progressoAtual),
-            titulo: `Analisando conversa ${i + 1} de ${threads.length} com IA`,
-            detalhe: th.assunto,
-            totalPeriodo: totalPeriodo || mensagens.length,
-            relevantes: totalRelevantes || mensagens.length,
-            totalAnalisar: threads.length,
-            analisados: i,
-            candidatosEncontrados: encontradosBrutos.length,
-            examesEncontrados: examesBrutos.length,
+        let analisados = 0;
+        await mapearComConcorrencia(threads, CONCORRENCIA_IA, async (th) => {
+          const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey, th.anexosBinarios, {
+            assunto: th.assunto,
           });
-
-          const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey, th.anexosBinarios);
           for (const c of extraidos.candidatos) {
             encontradosBrutos.push({
               ...c,
@@ -854,10 +932,25 @@ Deno.serve(async (req) => {
               trecho: th.trechoResumo,
             });
           }
-        }
+          analisados += 1;
+          const progressoAtual = 56 + Math.round((analisados / Math.max(1, threads.length)) * 38);
+          enviar({
+            etapa: 'analisando_ia',
+            progresso: Math.min(94, progressoAtual),
+            titulo: `Analisando conversas em paralelo (${analisados}/${threads.length})`,
+            detalhe: th.assunto,
+            totalPeriodo: totalPeriodo || mensagens.length,
+            relevantes: totalRelevantes || mensagens.length,
+            totalAnalisar: threads.length,
+            analisados,
+            candidatosEncontrados: encontradosBrutos.length,
+            examesEncontrados: examesBrutos.length,
+          });
+        });
 
         const consolidados = consolidarCandidatos(encontradosBrutos);
         const examesConsolidados = consolidarExames(examesBrutos);
+        const sufixoCache = puladosCache > 0 ? ` • ${puladosCache} já sincronizada(s)` : '';
         const sufixoTriagem = emailsNaoExtraidos.length > 0
           ? ` • ${emailsNaoExtraidos.length} e-mail(s) para triagem manual.`
           : '';
@@ -868,7 +961,7 @@ Deno.serve(async (req) => {
           titulo: 'Busca e conferência concluídas',
           detalhe: assunto
             ? `${consolidados.length} colaborador(es) e ${examesConsolidados.length} exame(s) para "${assunto}" (${threads.length} conversa(s))${sufixoTriagem}`
-            : `${consolidados.length} colaborador(es) e ${examesConsolidados.length} exame(s) a partir de ${threads.length} conversa(s) (INBOX + Enviados)${sufixoTriagem}`,
+            : `${consolidados.length} colaborador(es) e ${examesConsolidados.length} exame(s) de ${threads.length} conversa(s)${sufixoCache}${sufixoTriagem}`,
           totalPeriodo: totalPeriodo || mensagens.length,
           relevantes: totalRelevantes || mensagens.length,
           totalAnalisar: threads.length,
@@ -878,6 +971,7 @@ Deno.serve(async (req) => {
           candidatos: consolidados,
           exames: examesConsolidados,
           emails_nao_extraidos: emailsNaoExtraidos,
+          pulados_cache: puladosCache,
           total_emails: mensagens.length,
           total_threads: threads.length,
         });

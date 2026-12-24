@@ -6,7 +6,52 @@ import { buscarEmailsImap, type AnexoBinario, type MensagemImap } from './imap.t
 import { enviarEmailSmtp, parsearEmails } from './smtp.ts';
 import { enviarBoletimWhatsApp, montarBoletimHomologacoes } from './whatsapp.ts';
 
-const MODELO_IA = 'claude-sonnet-5-5';
+const MODELO_IA_RAPIDO = 'claude-haiku-5-5';
+const MODELO_IA_COMPLEXO = 'claude-sonnet-5-5';
+const CONCORRENCIA_IA = 5;
+const REGEX_ASSUNTO_COMPLEXO = /(blitz|equipe|lote|kit\s+rescis|kits\s+rescis)/i;
+const REGEX_RETRY_SONNET = /(blitz|equipe|deslig|rescis|admiss|exame|aso)/i;
+
+async function mapearComConcorrencia<T, R>(
+  itens: T[],
+  limite: number,
+  fn: (item: T, idx: number) => Promise<R>,
+): Promise<R[]> {
+  if (itens.length === 0) return [];
+  const resultados = new Array<R>(itens.length);
+  let proximo = 0;
+  const workers = Array.from({ length: Math.min(limite, itens.length) }, async () => {
+    while (proximo < itens.length) {
+      const idx = proximo;
+      proximo += 1;
+      resultados[idx] = await fn(itens[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return resultados;
+}
+
+async function buscarIdsThreadsJaSincronizadas(): Promise<Set<string>> {
+  const ids = new Set<string>();
+  try {
+    const db = clienteServico();
+    const [{ data: conts }, { data: exs }] = await Promise.all([
+      db.from('contratacoes_homologacao').select('email_message_id').not('email_message_id', 'is', null),
+      db.from('exames_medicos').select('email_message_id').not('email_message_id', 'is', null),
+    ]);
+    for (const r of conts || []) {
+      const id = String((r as { email_message_id?: string }).email_message_id || '').trim();
+      if (id) ids.add(id);
+    }
+    for (const r of exs || []) {
+      const id = String((r as { email_message_id?: string }).email_message_id || '').trim();
+      if (id) ids.add(id);
+    }
+  } catch (err) {
+    console.warn('sincronizar-homologacoes-cron cache incremental indisponível:', err);
+  }
+  return ids;
+}
 
 const TIPOS_HOMOLOGACAO = [
   'Homologação (PD)',
@@ -396,9 +441,17 @@ async function extrairComIA(
   texto: string,
   apiKey: string,
   anexosBinarios: AnexoBinario[] = [],
+  opcoes: { complexo?: boolean; assunto?: string } = {},
 ): Promise<{ candidatos: CandidatoExtraido[]; exames: ExameExtraido[] }> {
   const workspaceId = (Deno.env.get('ANTHROPIC_WORKSPACE_ID') || '').trim();
-  const chamarAnthropic = (usarBinarios: boolean) => {
+  const usarComplexo =
+    anexosBinarios.length > 0 ||
+    Boolean(opcoes.complexo) ||
+    texto.length > 8000 ||
+    REGEX_ASSUNTO_COMPLEXO.test(opcoes.assunto || '');
+  const modeloInicial = usarComplexo ? MODELO_IA_COMPLEXO : MODELO_IA_RAPIDO;
+
+  const chamarAnthropic = (modelo: string, usarBinarios: boolean) => {
     const blocos: Record<string, unknown>[] = [];
     if (usarBinarios && anexosBinarios.length > 0) {
       for (const a of anexosBinarios) {
@@ -426,7 +479,7 @@ async function extrairComIA(
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        model: MODELO_IA,
+        model: modelo,
         max_tokens: 6000,
         system: PROMPT_SISTEMA,
         messages: [{ role: 'user', content: blocos.length > 0 ? blocos : texto.slice(0, 20000) }],
@@ -434,11 +487,11 @@ async function extrairComIA(
     });
   };
 
-  let resp = await chamarAnthropic(anexosBinarios.length > 0);
+  let resp = await chamarAnthropic(modeloInicial, anexosBinarios.length > 0);
   if (!resp.ok && resp.status === 400 && anexosBinarios.length > 0) {
     const errMultimodal = await resp.text();
     console.warn('sincronizar-homologacoes-cron fallback texto (400 multimodal):', errMultimodal.slice(0, 200));
-    resp = await chamarAnthropic(false);
+    resp = await chamarAnthropic(modeloInicial, false);
   }
 
   if (!resp.ok) {
@@ -464,6 +517,17 @@ async function extrairComIA(
   }
   const lista = Array.isArray(parsed?.candidatos) ? parsed.candidatos : [];
   const listaExames = Array.isArray(parsed?.exames) ? parsed.exames : [];
+
+  if (
+    modeloInicial === MODELO_IA_RAPIDO &&
+    !opcoes.complexo &&
+    lista.length === 0 &&
+    listaExames.length === 0 &&
+    REGEX_RETRY_SONNET.test(opcoes.assunto || '') &&
+    texto.trim().length >= 120
+  ) {
+    return await extrairComIA(texto, apiKey, anexosBinarios, { ...opcoes, complexo: true });
+  }
 
   const candidatos: CandidatoExtraido[] = lista
     .filter((c: Record<string, unknown>) => String(c?.candidato_nome || '').trim().length >= 2)
@@ -826,6 +890,7 @@ Deno.serve(async (req) => {
     ? modoRaw
     : 'sync_e_boletim';
   const dias = Math.min(30, Math.max(1, Number(body.dias) || 15));
+  const forcar = body.forcar === true;
   const origem = autenticadoViaCron ? 'cron' : (modo === 'apenas_boletim' ? 'boletim' : 'manual');
 
   const db = clienteServico();
@@ -834,6 +899,7 @@ Deno.serve(async (req) => {
   let examesNovos = 0;
   let examesAtualizados = 0;
   let totalEmails = 0;
+  let puladosCache = 0;
   let whatsappEnviado = false;
   let emailBoletimEnviado = false;
   let previa = '';
@@ -852,22 +918,36 @@ Deno.serve(async (req) => {
         throw new Error('Secrets IMAP_USER/IMAP_PASS ou ANTHROPIC_API_KEY ausentes.');
       }
 
-      const mensagens = await buscarEmailsImap({
-        host: imapHost,
-        port: imapPort,
-        user: imapUser,
-        pass: imapPass,
-        dias,
-        limite: 120,
-      });
+      const [mensagens, idsSincronizados] = await Promise.all([
+        buscarEmailsImap({
+          host: imapHost,
+          port: imapPort,
+          user: imapUser,
+          pass: imapPass,
+          dias,
+        }),
+        !forcar ? buscarIdsThreadsJaSincronizadas() : Promise.resolve(new Set<string>()),
+      ]);
       totalEmails = mensagens.length;
 
-      const threads = agruparEmThreads(mensagens).slice(0, 30);
+      const todasThreads = agruparEmThreads(mensagens);
+      const filtradasCache = !forcar
+        ? todasThreads.filter((th) => !idsSincronizados.has(th.idReferencia))
+        : todasThreads;
+      puladosCache = todasThreads.length - filtradasCache.length;
+      const threads = filtradasCache.slice(0, 25);
+
       const extraidosBrutos: CandidatoExtraido[] = [];
       const examesBrutos: ExameExtraido[] = [];
 
-      for (const th of threads) {
-        const extraidos = await extrairComIA(th.texto, anthropicKey, th.anexosBinarios);
+      const resultados = await mapearComConcorrencia(threads, CONCORRENCIA_IA, async (th) => ({
+        th,
+        extraidos: await extrairComIA(th.texto, anthropicKey, th.anexosBinarios, {
+          assunto: th.assunto,
+        }),
+      }));
+
+      for (const { th, extraidos } of resultados) {
         for (const c of extraidos.candidatos) {
           extraidosBrutos.push({
             ...c,
@@ -994,6 +1074,7 @@ Deno.serve(async (req) => {
       atualizados,
       exames_novos: examesNovos,
       exames_atualizados: examesAtualizados,
+      pulados_cache: puladosCache,
       total_emails: totalEmails,
       whatsapp_enviado: whatsappEnviado,
       email_boletim_enviado: emailBoletimEnviado,
