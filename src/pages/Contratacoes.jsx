@@ -584,6 +584,8 @@ export default function Contratacoes() {
 
   // Sinalizador ao vivo da busca de e-mails (SSE)
   const [buscaProgresso, setBuscaProgresso] = useState(null);
+  const [emailsNaoExtraidos, setEmailsNaoExtraidos] = useState([]);
+  const [triagemAberta, setTriagemAberta] = useState(true);
 
   useEffect(() => {
     if (!menuMaisAberto) return undefined;
@@ -1077,6 +1079,11 @@ export default function Contratacoes() {
         if (Array.isArray(resultadoFinal.exames) && resultadoFinal.exames.length > 0) {
           await importarExamesExtraidos(resultadoFinal.exames);
         }
+        const naoExt = Array.isArray(resultadoFinal.emails_nao_extraidos)
+          ? resultadoFinal.emails_nao_extraidos
+          : [];
+        setEmailsNaoExtraidos(naoExt);
+        if (naoExt.length > 0) setTriagemAberta(true);
         if (assuntoBusca) {
           setResultadoAssunto({ termo: assuntoBusca, ids: idsAfetados });
           setAbaLista('todas');
@@ -1528,6 +1535,7 @@ export default function Contratacoes() {
     setFiltroFluxo('todos');
     setFiltroAssunto('');
     setResultadoAssunto(null);
+    setEmailsNaoExtraidos([]);
     if (!consultandoEmail) setBuscaProgresso(null);
     if (focarAssunto) {
       setPainelSyncAberto(true);
@@ -2101,6 +2109,107 @@ export default function Contratacoes() {
         })}
       </div>
 
+      {/* Triagem de e-mails relevantes sem extração automática */}
+      {emailsNaoExtraidos.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/50">
+          <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+            <button
+              type="button"
+              onClick={() => setTriagemAberta((v) => !v)}
+              className="flex items-center gap-2 text-left text-xs font-semibold text-amber-900"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                E-mails relevantes sem extração automática ({emailsNaoExtraidos.length})
+              </span>
+              <span className="font-normal text-amber-700">
+                {triagemAberta ? '· recolher' : '· expandir'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setEmailsNaoExtraidos([])}
+              className="rounded p-1 text-amber-700 hover:bg-amber-100"
+              title="Dispensar todos"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {triagemAberta && (
+            <ul className="divide-y divide-amber-200/70 border-t border-amber-200/70 bg-white/80 rounded-b-xl">
+              {emailsNaoExtraidos.map((em, idx) => {
+                const dtMatch = /(\d{2})\/(\d{2})\/(\d{4})/.exec(em.assunto || '');
+                const dtIso = dtMatch ? `${dtMatch[3]}-${dtMatch[2]}-${dtMatch[1]}` : '';
+                return (
+                  <li key={`${em.assunto}-${idx}`} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3 text-xs">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="font-medium text-ink">{em.assunto || 'Sem assunto'}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {[em.remetente || null, em.data ? formatarDataHoraCurta(em.data) || em.data : null]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                      {Array.isArray(em.anexos) && em.anexos.length > 0 && (
+                        <p className="text-[11px] text-slate-600">
+                          Anexos: {em.anexos.join(', ')}
+                        </p>
+                      )}
+                      {em.trecho && (
+                        <p className="line-clamp-2 whitespace-pre-line text-[11px] text-slate-500">
+                          {em.trecho}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setTextoEmail(
+                            `Assunto: ${em.assunto || ''}\n${
+                              em.anexos?.length ? `Anexos: ${em.anexos.join(', ')}\n` : ''
+                            }\n${em.trecho || ''}`,
+                          );
+                          setModalTexto(true);
+                        }}
+                      >
+                        <ClipboardPaste className="h-3.5 w-3.5" />
+                        Colar / analisar
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setNovoForm({
+                            ...candidatoEmBranco(),
+                            data_desligamento: dtIso,
+                            observacoes: em.assunto || '',
+                          });
+                          setModalNovo(true);
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Cadastrar manual
+                      </Button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEmailsNaoExtraidos((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+                        title="Dispensar"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
       {/* Lista minimalista com 3 abas underline */}
       <Panel bodyClassName="p-0">
         {filaAtiva === 'exames' ? (
@@ -2522,12 +2631,22 @@ export default function Contratacoes() {
                         </div>
                       </td>
 
-                      {/* Ação discreta: Cobrar só em pendentes */}
+                      {/* Ação discreta: Cobrar em pendentes + seta para abrir gaveta */}
                       <td className="px-5 py-3.5 text-right align-middle" onClick={(e) => e.stopPropagation()}>
                         {pendenteStatus ? (
-                          <Button size="sm" onClick={() => abrirModalEmail(item)}>
-                            Cobrar
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <Button size="sm" onClick={() => abrirModalEmail(item)}>
+                              Cobrar
+                            </Button>
+                            <button
+                              type="button"
+                              onClick={() => abrirGaveta(item.id, 'checklist')}
+                              className="rounded-md p-1 text-slate-300 transition-colors hover:bg-slate-100 hover:text-ink group-hover:text-slate-500"
+                              title="Abrir detalhes"
+                            >
+                              <ChevronRight className="h-4 w-4" />
+                            </button>
+                          </div>
                         ) : (
                           <div className="inline-flex items-center justify-end gap-1">
                             <button

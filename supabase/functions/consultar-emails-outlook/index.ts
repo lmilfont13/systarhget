@@ -2,7 +2,7 @@
 // agrupa threads por assunto normalizado e extrai candidatos/colaboradores, datas de
 // homologação, status e documentos entregues usando IA (Anthropic).
 import { CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
-import { buscarEmailsImap, type MensagemImap } from './imap.ts';
+import { buscarEmailsImap, type AnexoBinario, type MensagemImap } from './imap.ts';
 
 const MODELO_IA = 'claude-sonnet-5-5';
 
@@ -123,7 +123,13 @@ ${CODIGOS_DOCS_ADMISSAO.join(', ')}
 - "tipo_exame": exatamente um de "Admissional", "Demissional", "Periódico", "Retorno ao Trabalho", "Mudança de Função".
 - "status": "solicitar" (pedido ainda sem guia) | "encaminhado" (guia/encaminhamento enviado à clínica ou colaborador) | "agendado" (com data/hora confirmadas) | "faltou" (não compareceu) | "realizado" (ASO concluído/anexado/Apto/Inapto) | "dispensado" (dispensa NR-7) | "cancelado".
 - Datas em "YYYY-MM-DD" (ou ""); "horario" no formato "HH:MM" (ou ""); "resultado": "Apto", "Inapto", "Apto com restrições" ou "".
-- ATENÇÃO: mero encaminhamento/guia de exame demissional/admissional entra como status "encaminhado" (NÃO marque "realizado" nem inclua "aso_dm"/"aso" em documentos_entregues até haver confirmação de realização ou anexo do ASO!).`;
+- ATENÇÃO: mero encaminhamento/guia de exame demissional/admissional entra como status "encaminhado" (NÃO marque "realizado" nem inclua "aso_dm"/"aso" em documentos_entregues até haver confirmação de realização ou anexo do ASO!).
+
+### 5. LISTAS EM LOTE, ENCAMINHADOS E ANEXOS (BLITZ / EQUIPE / PLANILHAS / IMAGENS)
+- E-mails com assunto de equipe ou lote (ex.: "BLITZ", "EQUIPE", "ENCERRAMENTO", "DESLIGAMENTO", "RESCISÃO", "KITS") e e-mails encaminhados ("ENC:", "FW:") frequentemente trazem tabelas no corpo, blocos "[CONTEÚDO DA PLANILHA ...]", "[CONTEÚDO DO ANEXO ...]", PDFs ou prints/imagens anexadas.
+- Extraia **TODOS** os colaboradores encontrados na tabela, planilha, PDF ou imagem — não omita nenhum nome!
+- Quando o assunto informar cliente e data (ex.: "M.DIAS DESLIGAMENTO BLITZ 24/12/2026"), aplique essa empresa em "empresa_nome" e essa data em "data_desligamento" para cada colaborador da lista que não trouxer outra data específica.
+- Para desligamentos em lote/blitz/temporários sem indicação explícita de justa/sem justa causa, classifique como "Homologação (TC)" (use "Homologação (DSJC)" se indicar demissão sem justa causa / API, ou "Homologação (PD)" se indicar pedido de demissão).`;
 
 interface CandidatoExtraido {
   candidato_nome: string;
@@ -188,9 +194,19 @@ function limparHtml(html: string): string {
   return html
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<\/t[dh]>/gi, ' | ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
@@ -220,10 +236,23 @@ function normalizarAssuntoThread(assunto: string): string {
   return normalizarTexto(s).replace(/[:\-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'sem-assunto';
 }
 
-function cortarCitacaoEmail(corpo: string): string {
-  // Corta thread citada após primeiro separador "De:" ou linha de underscores para economizar tokens e evitar duplicidade
-  const partes = corpo.split(/\r?\n_{5,}\r?\n|\r?\nDe:\s|\r?\nEnviad[ao]\s+em:\s/i);
-  return (partes[0] || corpo).trim();
+function cortarCitacaoEmail(corpo: string, preservarEncaminhado = false): string {
+  const texto = String(corpo || '').trim();
+  if (preservarEncaminhado) return texto;
+
+  const sepRe = /\r?\n_{5,}\r?\n|\r?\nDe:\s|\r?\nEnviad[ao]\s+em:\s/i;
+  const m = sepRe.exec(texto);
+  if (!m) return texto;
+
+  const topo = texto.slice(0, m.index).trim();
+  if (topo.length < 350) return texto;
+
+  const resto = texto.slice(m.index);
+  const idxAnexo = resto.search(/\n?\[CONTEÚDO (?:DO ANEXO|DA PLANILHA)\s/i);
+  if (idxAnexo >= 0) {
+    return `${topo}\n\n${resto.slice(idxAnexo).trim()}`;
+  }
+  return topo;
 }
 
 function agruparEmThreads(mensagens: MensagemImap[]): {
@@ -231,6 +260,11 @@ function agruparEmThreads(mensagens: MensagemImap[]): {
   assunto: string;
   idReferencia: string;
   remetenteResumo: string;
+  ultimoRemetente: string;
+  ultimaDataStr: string;
+  anexosNomes: string[];
+  trechoResumo: string;
+  anexosBinarios: AnexoBinario[];
   texto: string;
 }[] {
   const mapa = new Map<string, MensagemImap[]>();
@@ -246,6 +280,11 @@ function agruparEmThreads(mensagens: MensagemImap[]): {
     assunto: string;
     idReferencia: string;
     remetenteResumo: string;
+    ultimoRemetente: string;
+    ultimaDataStr: string;
+    anexosNomes: string[];
+    trechoResumo: string;
+    anexosBinarios: AnexoBinario[];
     texto: string;
     ultimaData: number;
   }[] = [];
@@ -258,9 +297,27 @@ function agruparEmThreads(mensagens: MensagemImap[]): {
     });
 
     const ultima = ordenadas[ordenadas.length - 1];
-    const blocos = ordenadas.map((m) => {
+    const anexosSet = new Set<string>();
+    const anexosBinarios: AnexoBinario[] = [];
+    let primeiroTrecho = '';
+
+    for (let i = ordenadas.length - 1; i >= 0; i -= 1) {
+      const msg = ordenadas[i];
+      for (const nome of msg.attachments) anexosSet.add(nome);
+      if (Array.isArray(msg.anexosBinarios)) {
+        for (const bin of msg.anexosBinarios) {
+          if (anexosBinarios.length >= 2) break;
+          anexosBinarios.push(bin);
+        }
+      }
+    }
+
+    const blocos = ordenadas.map((m, idx) => {
       const marcador = m.pasta === 'SENT' ? '[ENVIADO PELA TARHGET]' : '[RECEBIDO]';
-      const corpoLimpo = cortarCitacaoEmail(limparHtml(m.body)).slice(0, 2200);
+      const ehEncaminhado = /^\s*(enc|fw|fwd)\s*[:\-]/i.test(m.subject);
+      const preservar = ordenadas.length === 1 || idx === 0 || ehEncaminhado;
+      const corpoLimpo = cortarCitacaoEmail(limparHtml(m.body), preservar).slice(0, 6000);
+      if (!primeiroTrecho && corpoLimpo) primeiroTrecho = corpoLimpo;
       const anexosStr = m.attachments.length > 0 ? `Anexos: [${m.attachments.join(', ')}]` : 'Anexos: []';
       return [
         `${marcador} Data: ${m.date}`,
@@ -277,7 +334,12 @@ function agruparEmThreads(mensagens: MensagemImap[]): {
       assunto: ultima.subject || 'Sem assunto',
       idReferencia: `thread-${chave.slice(0, 48)}-${ultima.id}`,
       remetenteResumo: `${ultima.subject} (${ordenadas.length} msg)`,
-      texto: textoConsolidado.slice(0, 11500),
+      ultimoRemetente: ultima.from || '',
+      ultimaDataStr: ultima.date || '',
+      anexosNomes: [...anexosSet],
+      trechoResumo: primeiroTrecho.slice(0, 700),
+      anexosBinarios,
+      texto: textoConsolidado.slice(0, 20000),
       ultimaData: Date.parse(ultima.date) || 0,
     });
   }
@@ -406,23 +468,51 @@ function consolidarExames(lista: ExameExtraido[]): ExameExtraido[] {
 async function extrairComIA(
   texto: string,
   apiKey: string,
+  anexosBinarios: AnexoBinario[] = [],
 ): Promise<{ candidatos: CandidatoExtraido[]; exames: ExameExtraido[] }> {
   const workspaceId = (Deno.env.get('ANTHROPIC_WORKSPACE_ID') || '').trim();
-  const resp = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-      ...(workspaceId ? { 'anthropic-workspace-id': workspaceId } : {}),
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: MODELO_IA,
-      max_tokens: 2800,
-      system: PROMPT_SISTEMA,
-      messages: [{ role: 'user', content: texto.slice(0, 12000) }],
-    }),
-  });
+  const chamarAnthropic = (usarBinarios: boolean) => {
+    const blocos: Record<string, unknown>[] = [];
+    if (usarBinarios && anexosBinarios.length > 0) {
+      for (const a of anexosBinarios) {
+        if (a.mediaType === 'application/pdf') {
+          blocos.push({
+            type: 'document',
+            source: { type: 'base64', media_type: 'application/pdf', data: a.dataBase64 },
+          });
+        } else {
+          blocos.push({
+            type: 'image',
+            source: { type: 'base64', media_type: a.mediaType, data: a.dataBase64 },
+          });
+        }
+      }
+      blocos.push({ type: 'text', text: texto.slice(0, 20000) });
+    }
+
+    return fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        ...(workspaceId ? { 'anthropic-workspace-id': workspaceId } : {}),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: MODELO_IA,
+        max_tokens: 6000,
+        system: PROMPT_SISTEMA,
+        messages: [{ role: 'user', content: blocos.length > 0 ? blocos : texto.slice(0, 20000) }],
+      }),
+    });
+  };
+
+  let resp = await chamarAnthropic(anexosBinarios.length > 0);
+  if (!resp.ok && resp.status === 400 && anexosBinarios.length > 0) {
+    const errMultimodal = await resp.text();
+    console.warn('consultar-emails-outlook fallback texto (400 multimodal):', errMultimodal.slice(0, 200));
+    resp = await chamarAnthropic(false);
+  }
 
   if (!resp.ok) {
     const errTxt = await resp.text();
@@ -430,10 +520,22 @@ async function extrairComIA(
   }
 
   const data = await resp.json();
-  const bruto = String(data?.content?.[0]?.text || '').trim();
+  const bruto = String(data?.content?.[0]?.text || '')
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
   const match = /\{[\s\S]*\}/.exec(bruto);
-  if (!match) return { candidatos: [], exames: [] };
-  const parsed = JSON.parse(match[0]);
+  if (!match) {
+    console.warn('consultar-emails-outlook IA sem JSON:', bruto.slice(0, 200));
+    return { candidatos: [], exames: [] };
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(match[0]);
+  } catch (parseErr) {
+    console.warn('consultar-emails-outlook JSON inválido:', parseErr, match[0].slice(0, 200));
+    return { candidatos: [], exames: [] };
+  }
   const lista = Array.isArray(parsed?.candidatos) ? parsed.candidatos : [];
   const listaExames = Array.isArray(parsed?.exames) ? parsed.exames : [];
 
@@ -571,15 +673,22 @@ Deno.serve(async (req) => {
         dataFinal,
         assunto,
         dias,
-        limite: 80,
+        limite: 120,
       });
 
-      const threads = agruparEmThreads(mensagens).slice(0, 25);
+      const threads = agruparEmThreads(mensagens).slice(0, 40);
       const bruto: CandidatoExtraido[] = [];
       const examesBrutos: ExameExtraido[] = [];
+      const emailsNaoExtraidos: {
+        assunto: string;
+        data: string;
+        remetente: string;
+        anexos: string[];
+        trecho: string;
+      }[] = [];
 
       for (const th of threads) {
-        const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey);
+        const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey, th.anexosBinarios);
         for (const c of extraidos.candidatos) {
           bruto.push({
             ...c,
@@ -594,6 +703,15 @@ Deno.serve(async (req) => {
             email_origem: th.remetenteResumo,
           });
         }
+        if (extraidos.candidatos.length === 0 && extraidos.exames.length === 0) {
+          emailsNaoExtraidos.push({
+            assunto: th.assunto,
+            data: th.ultimaDataStr,
+            remetente: th.ultimoRemetente,
+            anexos: th.anexosNomes,
+            trecho: th.trechoResumo,
+          });
+        }
       }
 
       const consolidados = consolidarCandidatos(bruto);
@@ -601,6 +719,7 @@ Deno.serve(async (req) => {
       return resposta({
         candidatos: consolidados,
         exames: examesConsolidados,
+        emails_nao_extraidos: emailsNaoExtraidos,
         total_emails: mensagens.length,
         total_threads: threads.length,
       });
@@ -637,7 +756,7 @@ Deno.serve(async (req) => {
           dataFinal,
           assunto,
           dias,
-          limite: 80,
+          limite: 120,
           onProgress: (info) => {
             if (info.totalPeriodo !== undefined) totalPeriodo = info.totalPeriodo;
             if (info.relevantes !== undefined) totalRelevantes = info.relevantes;
@@ -671,7 +790,7 @@ Deno.serve(async (req) => {
           },
         });
 
-        const threads = agruparEmThreads(mensagens).slice(0, 25);
+        const threads = agruparEmThreads(mensagens).slice(0, 40);
 
         enviar({
           etapa: 'filtrando',
@@ -687,6 +806,14 @@ Deno.serve(async (req) => {
 
         const encontradosBrutos: CandidatoExtraido[] = [];
         const examesBrutos: ExameExtraido[] = [];
+        const emailsNaoExtraidos: {
+          assunto: string;
+          data: string;
+          remetente: string;
+          anexos: string[];
+          trecho: string;
+        }[] = [];
+
         for (let i = 0; i < threads.length; i += 1) {
           const th = threads[i];
           const progressoAtual = 56 + Math.round(((i + 0.3) / Math.max(1, threads.length)) * 37);
@@ -703,7 +830,7 @@ Deno.serve(async (req) => {
             examesEncontrados: examesBrutos.length,
           });
 
-          const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey);
+          const extraidos = await extrairComIA(`${prefixoFiltro}${th.texto}`, anthropicKey, th.anexosBinarios);
           for (const c of extraidos.candidatos) {
             encontradosBrutos.push({
               ...c,
@@ -718,18 +845,30 @@ Deno.serve(async (req) => {
               email_origem: th.remetenteResumo,
             });
           }
+          if (extraidos.candidatos.length === 0 && extraidos.exames.length === 0) {
+            emailsNaoExtraidos.push({
+              assunto: th.assunto,
+              data: th.ultimaDataStr,
+              remetente: th.ultimoRemetente,
+              anexos: th.anexosNomes,
+              trecho: th.trechoResumo,
+            });
+          }
         }
 
         const consolidados = consolidarCandidatos(encontradosBrutos);
         const examesConsolidados = consolidarExames(examesBrutos);
+        const sufixoTriagem = emailsNaoExtraidos.length > 0
+          ? ` • ${emailsNaoExtraidos.length} e-mail(s) para triagem manual.`
+          : '';
 
         enviar({
           etapa: 'concluido',
           progresso: 100,
           titulo: 'Busca e conferência concluídas',
           detalhe: assunto
-            ? `${consolidados.length} colaborador(es) e ${examesConsolidados.length} exame(s) para "${assunto}" (${threads.length} conversa(s)).`
-            : `${consolidados.length} colaborador(es) e ${examesConsolidados.length} exame(s) a partir de ${threads.length} conversa(s) (INBOX + Enviados).`,
+            ? `${consolidados.length} colaborador(es) e ${examesConsolidados.length} exame(s) para "${assunto}" (${threads.length} conversa(s))${sufixoTriagem}`
+            : `${consolidados.length} colaborador(es) e ${examesConsolidados.length} exame(s) a partir de ${threads.length} conversa(s) (INBOX + Enviados)${sufixoTriagem}`,
           totalPeriodo: totalPeriodo || mensagens.length,
           relevantes: totalRelevantes || mensagens.length,
           totalAnalisar: threads.length,
@@ -738,6 +877,7 @@ Deno.serve(async (req) => {
           examesEncontrados: examesConsolidados.length,
           candidatos: consolidados,
           exames: examesConsolidados,
+          emails_nao_extraidos: emailsNaoExtraidos,
           total_emails: mensagens.length,
           total_threads: threads.length,
         });
