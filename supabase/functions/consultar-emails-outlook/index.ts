@@ -681,6 +681,27 @@ function consolidarExames(lista: ExameExtraido[]): ExameExtraido[] {
   return [...mapa.values()];
 }
 
+function sanitizarTextoJson(texto: string, maxLen = 20000): string {
+  const s = String(texto || '').slice(0, maxLen).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += s[i] + s[i + 1];
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += s[i];
+  }
+  return out;
+}
+
 async function extrairComIA(
   texto: string,
   apiKey: string,
@@ -711,7 +732,7 @@ async function extrairComIA(
           });
         }
       }
-      blocos.push({ type: 'text', text: texto.slice(0, 20000) });
+      blocos.push({ type: 'text', text: sanitizarTextoJson(texto, 20000) });
     }
 
     return fetch('https://api.anthropic.com/v1/messages', {
@@ -726,7 +747,7 @@ async function extrairComIA(
         model: modelo,
         max_tokens: 6000,
         system: PROMPT_SISTEMA,
-        messages: [{ role: 'user', content: blocos.length > 0 ? blocos : texto.slice(0, 20000) }],
+        messages: [{ role: 'user', content: blocos.length > 0 ? blocos : sanitizarTextoJson(texto, 20000) }],
       }),
     });
   };
@@ -1149,12 +1170,17 @@ Deno.serve(async (req) => {
           const brutas: DespesaExtraida[] = [];
           let analisados = 0;
           await mapearComConcorrencia(threads, CONCORRENCIA_IA, async (th) => {
-            const listaD = await extrairDespesasComIA(
-              `${prefixoFiltro}${th.texto}`,
-              anthropicKey,
-              th.anexosBinarios,
-              { assunto: th.assunto },
-            );
+            let listaD: DespesaExtraida[] = [];
+            try {
+              listaD = await extrairDespesasComIA(
+                `${prefixoFiltro}${th.texto}`,
+                anthropicKey,
+                th.anexosBinarios,
+                { assunto: th.assunto },
+              );
+            } catch (threadErr) {
+              console.warn('consultar-emails-outlook despesa thread erro:', th.assunto, threadErr);
+            }
             for (const d of listaD) {
               brutas.push({
                 ...d,

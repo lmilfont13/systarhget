@@ -123,6 +123,27 @@ function normalizarDataIso(v: unknown): string {
   return '';
 }
 
+function sanitizarTextoJson(texto: string, maxLen = 20000): string {
+  const s = String(texto || '').slice(0, maxLen).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += s[i] + s[i + 1];
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += s[i];
+  }
+  return out;
+}
+
 export async function extrairDespesasComIA(
   texto: string,
   apiKey: string,
@@ -159,7 +180,7 @@ export async function extrairDespesasComIA(
       });
     }
   }
-  contentBlocks.push({ type: 'text', text: texto.slice(0, 20000) });
+  contentBlocks.push({ type: 'text', text: sanitizarTextoJson(texto, 20000) });
 
   const headers: Record<string, string> = {
     'content-type': 'application/json',
