@@ -22,23 +22,21 @@ export async function extrairTextoPdfLocal(file, { maxPaginas = 40 } = {}) {
       const page = await pdf.getPage(p);
       const content = await page.getTextContent();
       const itens = (content.items || [])
-        .filter((it) => it && typeof it.str === 'string' && it.str.trim() !== '')
+        .filter((it) => it && typeof it.str === 'string' && it.str.replace(/\u00A0/g, ' ').trim() !== '')
         .map((it) => ({
-          str: it.str,
+          str: it.str.replace(/\u00A0/g, ' '),
           x: Array.isArray(it.transform) ? Number(it.transform[4]) || 0 : 0,
           y: Array.isArray(it.transform) ? Number(it.transform[5]) || 0 : 0,
         }));
 
-      // Agrupa em linhas visuais por coordenada Y (tolerância <= 3px)
-      itens.sort((a, b) => {
-        if (Math.abs(b.y - a.y) > 3) return b.y - a.y;
-        return a.x - b.x;
-      });
+      // Ordenação estritamente transitiva por Y (topo -> base)
+      itens.sort((a, b) => b.y - a.y);
 
+      // Agrupa itens consecutivos em linhas visuais com tolerância de 4.5px (fontes negrito/regular)
       const linhas = [];
       let linhaAtual = null;
       for (const it of itens) {
-        if (!linhaAtual || Math.abs(linhaAtual.y - it.y) > 3) {
+        if (!linhaAtual || Math.abs(linhaAtual.y - it.y) > 4.5) {
           linhaAtual = { y: it.y, partes: [it] };
           linhas.push(linhaAtual);
         } else {
@@ -48,7 +46,7 @@ export async function extrairTextoPdfLocal(file, { maxPaginas = 40 } = {}) {
 
       const linhasStr = linhas.map((l) => {
         l.partes.sort((a, b) => a.x - b.x);
-        return l.partes.map((part) => part.str.trim()).join(' ').replace(/\s+/g, ' ').trim();
+        return l.partes.map((part) => part.str.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
       }).filter(Boolean);
 
       if (linhasStr.length > 0) {

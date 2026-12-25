@@ -177,6 +177,20 @@ Pagamento efetuado ENERGIA 200,00
     expect(txs[1].valor).toBe(-200);
     expect(txs[1].tipo).toBe('DEBIT');
   });
+
+  it('suporta valor na linha seguinte, NBSP e prioriza "Transferência Recebida" sobre seção anterior', () => {
+    const texto = `
+Total de saídas 23 DEZ 2026 - 500,00
+Transferência Recebida TOP SERVICE SERVICOS E SISTEMA - 00.973.749
+7.045,00\u00A0
+`;
+    const txs = parsearTextoExtratoPdf(texto);
+    expect(txs).toHaveLength(1);
+    expect(txs[0].data).toBe('2026-12-23');
+    expect(txs[0].valor).toBe(7045);
+    expect(txs[0].tipo).toBe('CREDIT');
+    expect(txs[0].descricao).toContain('TOP SERVICE');
+  });
 });
 
 describe('normalizarTransacoesExtrato', () => {

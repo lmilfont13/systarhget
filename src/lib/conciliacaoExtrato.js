@@ -255,10 +255,10 @@ const REGEX_LINHA_SALDO =
   /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|bloqueado|total|inicial|em\s+conta|cc)|sdo\s+(ant|atual|disp)|subtotal|total\s+(geral|entradas|saidas|creditos|debitos|do\s+mes|periodo)|limite\s+(de\s+credito|disponivel|cheque))\b/i;
 
 const REGEX_DEBITO_DESC =
-  /\b(pix\s+enviad|pix\s+debit|pix\s+trans|ted\s+enviad|doc\s+enviad|pagamento|pagto|pgto|boleto\s+pago|tarifa|debito|saque|compra|iof|juros|anuidade|mensalidade|fatura\s+cartao|transf\s+enviad)\b/i;
+  /\b(pix\s+enviad[oa]?|pix\s+debit[oa]?|pix\s+trans\w*|ted\s+enviad[oa]?|doc\s+enviad[oa]?|transferencia\s+enviad[oa]?|transf\.?\s+enviad[oa]?|pagamento|pagto|pgto|boleto\s+pago|tarifa|debito|saque|compra|iof|juros|anuidade|mensalidade|fatura\s+cartao)\b/i;
 
 const REGEX_CREDITO_DESC =
-  /\b(pix\s+recebid|pix\s+cred|ted\s+recebid|doc\s+recebid|deposito|credito|resgate|estorno|devolucao|recebimento|rendimento|transferencia\s+recebid)\b/i;
+  /\b(pix\s+recebid[oa]?|pix\s+cred\w*|ted\s+recebid[oa]?|doc\s+recebid[oa]?|transferencia\s+recebid[oa]?|transf\.?\s+recebid[oa]?|deposito|credito|resgate|estorno|devolucao|recebimento|rendimento)\b/i;
 
 const MESES_CAB_PDF = {
   janeiro: 1, jan: 1, fevereiro: 2, fev: 2, marco: 3, mar: 3, abril: 4, abr: 4,
@@ -372,6 +372,28 @@ const REGEX_RUIDO_PDF =
 
 const REGEX_SECAO_ENTRADAS = /\btotal\s+(?:de\s+)?entradas\b/i;
 const REGEX_SECAO_SAIDAS = /\btotal\s+(?:de\s+)?saidas\b/i;
+const REGEX_SO_MOEDA = /^\s*(?:[+-]|\u2212)?\s*(?:R\$\s*)?(?:\(\s*[\d.,]+\s*\)|[\d.,]+)(?:\s*[DC])?\s*$/i;
+
+function extrairDataEmQualquerPosicao(linha, anoPadrao) {
+  const mText = /\b(\d{1,2})\s+(?:de\s+)?(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-zç]*(?:\s+(?:de\s+)?(20\d{2}))?\b/i.exec(linha);
+  if (mText) {
+    const dia = Number(mText[1]);
+    const mes = MESES_CAB_PDF[normalizarTexto(mText[2])];
+    const ano = mText[3] ? Number(mText[3]) : anoPadrao;
+    if (dia >= 1 && dia <= 31 && mes) {
+      return `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+    }
+  }
+  const mBr = /\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b/.exec(linha);
+  if (mBr) {
+    const dia = Number(mBr[1]);
+    const mes = Number(mBr[2]);
+    if (dia >= 1 && dia <= 31 && mes >= 1 && mes <= 12) {
+      return `${mBr[3]}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+    }
+  }
+  return '';
+}
 
 /**
  * Faz o parse local de texto extraído de extratos bancários brasileiros em PDF
@@ -379,7 +401,7 @@ const REGEX_SECAO_SAIDAS = /\btotal\s+(?:de\s+)?saidas\b/i;
  * Suporta tanto linhas com data individual quanto blocos agrupados por data.
  */
 export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
-  const bruto = String(texto || '');
+  const bruto = String(texto || '').replace(/\u00A0/g, ' ');
   if (!bruto.trim()) return [];
 
   const anoPadrao = inferirAnoExtrato(bruto, referencia);
@@ -406,19 +428,23 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
     const descNorm = normalizarTexto(descricao);
     if (REGEX_LINHA_SALDO.test(descNorm)) return false;
 
+    const ehCredDesc = REGEX_CREDITO_DESC.test(descNorm) && !REGEX_DEBITO_DESC.test(descNorm);
+    const ehDebDesc = REGEX_DEBITO_DESC.test(descNorm) && !REGEX_CREDITO_DESC.test(descNorm);
+
     let valor = escolhido.valor;
     let tipo = escolhido.sinalExplicito;
+    // Prioridade: sinal explícito (+/- ou C/D) > palavra-chave explícita ("Recebida"/"Enviada") > seção > sinal numérico
     if (!tipo) {
-      if (tipoDefault === 'DEBIT') {
+      if (ehCredDesc) {
+        tipo = 'CREDIT';
+        valor = Math.abs(valor);
+      } else if (ehDebDesc) {
+        tipo = 'DEBIT';
+        valor = -Math.abs(valor);
+      } else if (tipoDefault === 'DEBIT') {
         tipo = 'DEBIT';
         valor = -Math.abs(valor);
       } else if (tipoDefault === 'CREDIT') {
-        tipo = 'CREDIT';
-        valor = Math.abs(valor);
-      } else if (REGEX_DEBITO_DESC.test(descNorm) && !REGEX_CREDITO_DESC.test(descNorm)) {
-        tipo = 'DEBIT';
-        valor = -Math.abs(valor);
-      } else if (REGEX_CREDITO_DESC.test(descNorm) && !REGEX_DEBITO_DESC.test(descNorm)) {
         tipo = 'CREDIT';
         valor = Math.abs(valor);
       } else {
@@ -429,7 +455,7 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
     if (valor === 0) return false;
 
     transacoes.push({
-      id: `pdf-${dataUso}-${transacoes.length}`,
+      id: `pdf-${dataUso || 'semdata'}-${transacoes.length}`,
       data: dataUso,
       valor,
       descricao: descricao.slice(0, 180),
@@ -469,10 +495,9 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
       if (valores.length === 0 && i + 1 < linhas.length) {
         const prox = linhas[i + 1];
         if (!extrairDataInicioLinha(prox, anoPadrao) && !REGEX_LINHA_SALDO.test(normalizarTexto(prox))) {
-          const valsProx = extrairValoresDaLinha(prox);
-          if (valsProx.length > 0) {
+          if (extrairValoresDaLinha(prox).length > 0) {
             corpo = `${corpo} ${prox}`.trim();
-            valores = valsProx;
+            valores = extrairValoresDaLinha(corpo);
             i += 1;
           }
         }
@@ -487,10 +512,14 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
     // Linhas sem data inicial (formato agrupado por data, ex.: Nubank PJ/PF, Inter, Cora)
     const linhaNorm = normalizarTexto(linha);
     if (REGEX_SECAO_ENTRADAS.test(linhaNorm)) {
+      const dtMeio = extrairDataEmQualquerPosicao(linha, anoPadrao);
+      if (dtMeio) dataAtual = dtMeio;
       secaoTipo = 'CREDIT';
       continue;
     }
     if (REGEX_SECAO_SAIDAS.test(linhaNorm)) {
+      const dtMeio = extrairDataEmQualquerPosicao(linha, anoPadrao);
+      if (dtMeio) dataAtual = dtMeio;
       secaoTipo = 'DEBIT';
       continue;
     }
@@ -498,14 +527,35 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
       secaoTipo = null;
       continue;
     }
-    if (!dataAtual || REGEX_RUIDO_PDF.test(linhaNorm)) {
+    if (REGEX_RUIDO_PDF.test(linhaNorm)) {
       continue;
     }
 
+    const ehExplicita = REGEX_CREDITO_DESC.test(linhaNorm) || REGEX_DEBITO_DESC.test(linhaNorm);
     const valoresSemData = extrairValoresDaLinha(linha);
-    if (valoresSemData.length > 0) {
+
+    if (valoresSemData.length > 0 && (dataAtual || ehExplicita)) {
       registrarTransacao(dataAtual, linha, valoresSemData, secaoTipo);
-    } else if (transacoes.length > 0 && transacoes[transacoes.length - 1].data === dataAtual) {
+      continue;
+    }
+
+    // Se a próxima linha for apenas o valor monetário (quebra de linha do Nubank), mescla e registra
+    if (
+      valoresSemData.length === 0 &&
+      i + 1 < linhas.length &&
+      REGEX_SO_MOEDA.test(linhas[i + 1]) &&
+      (dataAtual || ehExplicita)
+    ) {
+      const prox = linhas[i + 1];
+      if (extrairValoresDaLinha(prox).length > 0) {
+        const merged = `${linha} ${prox}`.trim();
+        registrarTransacao(dataAtual, merged, extrairValoresDaLinha(merged), secaoTipo);
+        i += 1;
+        continue;
+      }
+    }
+
+    if (dataAtual && transacoes.length > 0 && transacoes[transacoes.length - 1].data === dataAtual) {
       // Anexa continuação da descrição (CNPJ, banco, agência/conta)
       const ultima = transacoes[transacoes.length - 1];
       if (ultima.descricao.length < 180) {

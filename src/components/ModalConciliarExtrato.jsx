@@ -8,6 +8,8 @@ import {
   Loader2,
   ArrowDownLeft,
   ArrowUpRight,
+  Sparkles,
+  Search,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -51,11 +53,17 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
   const [etapaLeitura, setEtapaLeitura] = useState('');
   const [erroLeitura, setErroLeitura] = useState('');
   const [nomeArquivo, setNomeArquivo] = useState('');
+  const [ultimoArquivoPdf, setUltimoArquivoPdf] = useState(null);
+  const [ultimoTextoPdf, setUltimoTextoPdf] = useState('');
+  const [buscaSemMatch, setBuscaSemMatch] = useState('');
   const [transacoes, setTransacoes] = useState([]);
   const [direcao, setDirecao] = useState('a_receber');
   const [selecionadas, setSelecionadas] = useState({});
   const [overrides, setOverrides] = useState({});
   const [confirmando, setConfirmando] = useState(false);
+
+  const qtdCreditos = transacoes.filter((t) => Number(t.valor) > 0).length;
+  const qtdDebitos = transacoes.filter((t) => Number(t.valor) < 0).length;
 
   const abertasDirecao = (despesas || []).filter(
     (d) => d.status !== 'recebido' && d.status !== 'cancelado' && (d.direcao === 'a_pagar' ? 'a_pagar' : 'a_receber') === direcao,
@@ -75,9 +83,74 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
     setOverrides(proxOv);
   }
 
+  async function analisarPdfComIa(file, textoLocal = '') {
+    setErroLeitura('');
+    setLendoArquivo(true);
+    setEtapaLeitura(
+      textoLocal.length >= 80
+        ? 'Analisando texto do extrato com IA...'
+        : 'Analisando PDF do extrato com IA...',
+    );
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token;
+      if (!token) {
+        const msg = 'Sessão expirada. Entre novamente na sua conta para ler PDFs com IA.';
+        setErroLeitura(msg);
+        toast.error(msg);
+        return;
+      }
+
+      const payload = textoLocal.length >= 80
+        ? { modo: 'ler_extrato_pdf', texto_extrato: textoLocal.slice(0, 35_000), nome_arquivo: file.name }
+        : { modo: 'ler_extrato_pdf', arquivo_base64: await lerArquivoBase64(file), nome_arquivo: file.name };
+
+      const resp = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/consultar-emails-outlook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data?.erro) {
+        const msg = data?.erro || `Erro HTTP ${resp.status} ao analisar o extrato PDF.`;
+        setErroLeitura(msg);
+        toast.error(msg);
+        return;
+      }
+
+      const txs = normalizarTransacoesExtrato(data?.transacoes || []);
+      if (txs.length === 0) {
+        const msg = 'Nenhuma movimentação encontrada no PDF. Se possível, exporte o extrato em OFX ou CSV.';
+        setErroLeitura(msg);
+        toast.error(msg);
+        return;
+      }
+
+      setNomeArquivo(file.name);
+      setTransacoes(txs);
+      setBuscaSemMatch('');
+      inicializarSelecoes(txs, direcao);
+      toast.success(`${txs.length} lançamento(s) extraído(s) do PDF "${file.name}" via IA!`);
+    } catch (err) {
+      console.error('Erro ao ler extrato PDF:', err);
+      const msg = err instanceof Error ? err.message : 'Não consegui processar o extrato PDF.';
+      setErroLeitura(msg);
+      toast.error(msg);
+    } finally {
+      setLendoArquivo(false);
+      setEtapaLeitura('');
+    }
+  }
+
   async function processarArquivo(file) {
     if (!file) return;
     setErroLeitura('');
+    setBuscaSemMatch('');
     const nome = String(file.name || '').toLowerCase();
     const ehPdf = nome.endsWith('.pdf') || file.type === 'application/pdf';
 
@@ -88,11 +161,13 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
         toast.error(msg);
         return;
       }
+      setUltimoArquivoPdf(file);
       setLendoArquivo(true);
       setEtapaLeitura('Extraindo texto do PDF no navegador...');
       try {
         // 1) Tentativa 100% local via pdfjs-dist (instantâneo e sem custo/erro de servidor)
         const { texto } = await extrairTextoPdfLocal(file);
+        setUltimoTextoPdf(texto || '');
         const txsLocais = texto ? parsearTextoExtratoPdf(texto) : [];
         if (txsLocais.length > 0) {
           setNomeArquivo(file.name);
@@ -103,54 +178,7 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
         }
 
         // 2) Fallback inteligente via Edge Function (texto estruturado ou PDF escaneado)
-        setEtapaLeitura(
-          texto.length >= 80
-            ? 'Layout específico — analisando texto do extrato com IA...'
-            : 'PDF parece escaneado — analisando imagem com IA...',
-        );
-        const { data: sessionData } = await supabase.auth.getSession();
-        const token = sessionData?.session?.access_token;
-        if (!token) {
-          const msg = 'Sessão expirada. Entre novamente na sua conta para ler PDFs com IA.';
-          setErroLeitura(msg);
-          toast.error(msg);
-          return;
-        }
-
-        const payload = texto.length >= 80
-          ? { modo: 'ler_extrato_pdf', texto_extrato: texto.slice(0, 35_000), nome_arquivo: file.name }
-          : { modo: 'ler_extrato_pdf', arquivo_base64: await lerArquivoBase64(file), nome_arquivo: file.name };
-
-        const resp = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/consultar-emails-outlook`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-            apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
-          },
-          body: JSON.stringify(payload),
-        });
-
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || data?.erro) {
-          const msg = data?.erro || `Erro HTTP ${resp.status} ao analisar o extrato PDF.`;
-          setErroLeitura(msg);
-          toast.error(msg);
-          return;
-        }
-
-        const txs = normalizarTransacoesExtrato(data?.transacoes || []);
-        if (txs.length === 0) {
-          const msg = 'Nenhuma movimentação encontrada no PDF. Se possível, exporte o extrato em OFX ou CSV.';
-          setErroLeitura(msg);
-          toast.error(msg);
-          return;
-        }
-
-        setNomeArquivo(file.name);
-        setTransacoes(txs);
-        inicializarSelecoes(txs, direcao);
-        toast.success(`${txs.length} lançamento(s) extraído(s) do PDF "${file.name}"!`);
+        await analisarPdfComIa(file, texto || '');
       } catch (err) {
         console.error('Erro ao ler extrato PDF:', err);
         const msg = err instanceof Error ? err.message : 'Não consegui processar o extrato PDF.';
@@ -163,6 +191,8 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
       return;
     }
 
+    setUltimoArquivoPdf(null);
+    setUltimoTextoPdf('');
     try {
       const conteudo = await lerArquivoExtrato(file);
       const txs = parsearExtratoBancario(file.name, conteudo);
@@ -291,7 +321,7 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
                 }`}
               >
                 <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-600" />
-                Recebimentos (Créditos)
+                Recebimentos {transacoes.length > 0 ? `(${qtdCreditos})` : '(Créditos)'}
               </button>
               <button
                 type="button"
@@ -301,15 +331,29 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
                 }`}
               >
                 <ArrowUpRight className="h-3.5 w-3.5 text-rose-600" />
-                Pagamentos (Débitos)
+                Pagamentos {transacoes.length > 0 ? `(${qtdDebitos})` : '(Débitos)'}
               </button>
             </div>
 
             {nomeArquivo && (
-              <Button size="sm" variant="secondary" disabled={lendoArquivo} onClick={() => inputRef.current?.click()}>
-                {lendoArquivo ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                {lendoArquivo ? 'Lendo PDF...' : 'Trocar arquivo'}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {ultimoArquivoPdf && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={lendoArquivo}
+                    onClick={() => analisarPdfComIa(ultimoArquivoPdf, ultimoTextoPdf)}
+                    title="Reanalisar o extrato PDF usando IA caso algum lançamento não tenha sido reconhecido"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-brand-600" />
+                    Reanalisar com IA
+                  </Button>
+                )}
+                <Button size="sm" variant="secondary" disabled={lendoArquivo} onClick={() => inputRef.current?.click()}>
+                  {lendoArquivo ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                  {lendoArquivo ? 'Lendo PDF...' : 'Trocar arquivo'}
+                </Button>
+              </div>
             )}
           </div>
 
@@ -572,28 +616,52 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
                 </div>
               )}
 
-              {resultado.semMatch.length > 0 && (
-                <details className="rounded-xl border border-line-soft bg-slate-50/50 px-4 py-2.5 text-xs">
-                  <summary className="cursor-pointer font-medium text-slate-600">
-                    Ver {resultado.semMatch.length} transação(ões) sem correspondência
-                  </summary>
-                  <ul className="mt-2 max-h-40 divide-y divide-line-soft overflow-y-auto">
-                    {resultado.semMatch.map((tx) => (
-                      <li key={tx.id} className="flex items-center justify-between gap-2 py-1.5">
-                        <span className="truncate text-slate-600">
-                          <span className="tabular-nums text-slate-400">
-                            {tx.data ? `${formatarDataBr(tx.data)} · ` : ''}
+              {resultado.semMatch.length > 0 && (() => {
+                const q = buscaSemMatch.trim().toLowerCase();
+                const semMatchFiltradas = q
+                  ? resultado.semMatch.filter((tx) =>
+                      `${tx.descricao} ${tx.data} ${Math.abs(tx.valor).toFixed(2)} ${formatarMoeda(Math.abs(tx.valor))}`
+                        .toLowerCase()
+                        .includes(q),
+                    )
+                  : resultado.semMatch;
+                const abrirAuto = resultado.conciliados.length === 0 && (resultado.jaConciliados || []).length === 0;
+                return (
+                  <details open={abrirAuto} className="rounded-xl border border-line-soft bg-slate-50/50 px-4 py-2.5 text-xs">
+                    <summary className="cursor-pointer font-medium text-slate-600">
+                      Ver {resultado.semMatch.length} transação(ões) sem correspondência
+                    </summary>
+                    <div className="relative mt-2">
+                      <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        type="text"
+                        value={buscaSemMatch}
+                        onChange={(e) => setBuscaSemMatch(e.target.value)}
+                        placeholder="Filtrar transações por nome, valor ou data..."
+                        className="h-8 w-full rounded-lg border border-line bg-white pl-8 pr-3 text-xs text-ink"
+                      />
+                    </div>
+                    <ul className="mt-2 max-h-44 divide-y divide-line-soft overflow-y-auto">
+                      {semMatchFiltradas.map((tx) => (
+                        <li key={tx.id} className="flex items-center justify-between gap-2 py-1.5">
+                          <span className="truncate text-slate-600">
+                            <span className="tabular-nums text-slate-400">
+                              {tx.data ? `${formatarDataBr(tx.data)} · ` : ''}
+                            </span>
+                            {tx.descricao}
                           </span>
-                          {tx.descricao}
-                        </span>
-                        <span className="shrink-0 font-medium tabular-nums text-slate-700">
-                          {formatarMoeda(Math.abs(tx.valor))}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
+                          <span className="shrink-0 font-medium tabular-nums text-slate-700">
+                            {formatarMoeda(Math.abs(tx.valor))}
+                          </span>
+                        </li>
+                      ))}
+                      {semMatchFiltradas.length === 0 && (
+                        <li className="py-2 text-center text-slate-400">Nenhuma transação encontrada para &quot;{buscaSemMatch}&quot;.</li>
+                      )}
+                    </ul>
+                  </details>
+                );
+              })()}
             </>
           )}
         </div>
