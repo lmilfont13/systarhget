@@ -846,66 +846,84 @@ Deno.serve(async (req) => {
   }
 
   if (modo === 'ler_extrato_pdf') {
+    const textoExtrato = String(body.texto_extrato || '').trim().slice(0, 35_000);
     const arquivoBase64 = String(body.arquivo_base64 || '')
       .replace(/^data:application\/pdf;base64,/i, '')
       .replace(/\s+/g, '')
       .trim();
     const nomeArquivo = String(body.nome_arquivo || 'extrato.pdf').trim().slice(0, 120) || 'extrato.pdf';
+    const temTexto = textoExtrato.length >= 40;
+    const temPdf = arquivoBase64.length >= 100;
 
-    if (!arquivoBase64 || arquivoBase64.length < 100) {
-      return resposta({ erro: 'Arquivo PDF vazio ou inválido.' }, 400);
+    if (!temTexto && !temPdf) {
+      return resposta({ erro: 'Envie o texto extraído ou o arquivo PDF do extrato.' }, 400);
     }
-    if (arquivoBase64.length > 7_000_000) {
+    if (temPdf && !temTexto && arquivoBase64.length > 7_000_000) {
       return resposta({ erro: 'O extrato PDF excede o limite de 5 MB.' }, 400);
     }
 
-    const promptExtrato = `Você é um especialista em conciliação bancária brasileira.
-Analise o extrato bancário em PDF anexado e extraia TODAS as movimentações (entradas e saídas) individuais.
+    const promptExtrato = `Especialista em conciliação bancária brasileira.
+Extraia TODAS as movimentações (entradas e saídas) individuais do extrato bancário.
 
-Retorne SOMENTE um JSON válido no formato:
-{"transacoes":[{"data":"YYYY-MM-DD","descricao":"Texto completo da movimentação","valor":123.45,"tipo":"CREDIT","id":""}]}
+Retorne SOMENTE JSON compacto válido no formato:
+{"t":[["YYYY-MM-DD","descricao",123.45]]}
 
-REGRAS OBRIGATÓRIAS:
-1. "data": sempre no formato YYYY-MM-DD (converta DD/MM/AAAA para YYYY-MM-DD; se faltar o ano, use o ano do cabeçalho do extrato).
-2. "valor": número decimal. Créditos/entradas POSITIVOS (ex.: 600.00). Débitos/saídas NEGATIVOS (ex.: -149.90).
-3. "tipo": exatamente "CREDIT" para entrada/recebimento ou "DEBIT" para saída/pagamento.
-4. "descricao": copie fielmente o histórico, favorecido/pagador, PIX/TED/DOC, nº de ND/recibo se aparecer.
-5. IGNORE completamente linhas de cabeçalho, rodapé, limite, "SALDO ANTERIOR", "SALDO DO DIA", "SALDO ATUAL", "SALDO FINAL", "SDO DISP", "SUBTOTAL", "TOTAL".
-6. Se não houver movimentações legíveis, retorne {"transacoes":[]}.`;
+REGRAS:
+1. Elemento 0: data YYYY-MM-DD (converta DD/MM/AAAA; se faltar ano, use o do cabeçalho).
+2. Elemento 1: descrição fiel (favorecido/pagador, PIX/TED/DOC, nº ND/recibo).
+3. Elemento 2: valor decimal. Entradas POSITIVAS (ex.: 600.00). Saídas NEGATIVAS (ex.: -149.90).
+4. IGNORE linhas de cabeçalho, rodapé, limite, SALDO ANTERIOR/ATUAL/FINAL/DO DIA, SUBTOTAL e TOTAL.
+5. Sem movimentações legíveis, retorne {"t":[]}.`;
+
+    const tentarParseJsonTruncado = (raw: string): Record<string, unknown> | null => {
+      const limpo = raw.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+      const ini = limpo.indexOf('{');
+      if (ini < 0) return null;
+      const corpo = limpo.slice(ini);
+      try {
+        return JSON.parse(corpo);
+      } catch {
+        // Recupera JSON truncado no meio de um array "t":[ [...], [...]
+        const idxArray = corpo.indexOf('[');
+        if (idxArray < 0) return null;
+        const ultFecha = Math.max(corpo.lastIndexOf(']'), corpo.lastIndexOf('}'));
+        if (ultFecha <= idxArray) return null;
+        const reparado = `${corpo.slice(0, ultFecha + 1).replace(/,\s*$/, '')}]}`;
+        try {
+          return JSON.parse(reparado);
+        } catch {
+          return null;
+        }
+      }
+    };
 
     try {
       const resIa = await chamarIaComFallback({
         systemPrompt: promptExtrato,
-        texto: `Extraia todas as movimentações financeiras do extrato bancário "${nomeArquivo}".`,
-        anexosBinarios: [{
-          filename: nomeArquivo,
-          mediaType: 'application/pdf',
-          dataBase64: arquivoBase64,
-        }],
-        complexo: true,
-        maxTokens: 6000,
+        texto: temTexto
+          ? `Extrato bancário "${nomeArquivo}" (texto extraído):\n\n${textoExtrato}`
+          : `Extraia todas as movimentações financeiras do extrato bancário "${nomeArquivo}".`,
+        anexosBinarios: temTexto
+          ? []
+          : [{
+              filename: nomeArquivo,
+              mediaType: 'application/pdf',
+              dataBase64: arquivoBase64,
+            }],
+        complexo: !temTexto || textoExtrato.length > 10_000,
+        maxTokens: 12_000,
         responseJsonGemini: true,
         timeoutMs: 90_000,
         permitirFallbackSemAnexo: false,
       });
 
-      const bruto = resIa.texto
-        .replace(/```json\s*/gi, '')
-        .replace(/```\s*/g, '')
-        .trim();
-      const match = /\{[\s\S]*\}/.exec(bruto);
-      if (!match) {
-        return resposta({ erro: 'A IA não retornou transações em formato válido.' }, 502);
+      const parsed = tentarParseJsonTruncado(resIa.texto);
+      if (!parsed) {
+        return resposta({ erro: 'A IA não retornou transações em formato JSON válido. Tente usar um arquivo OFX/CSV ou um PDF menor.' }, 502);
       }
 
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(match[0]);
-      } catch {
-        return resposta({ erro: 'Não consegui interpretar o JSON devolvido pela IA.' }, 502);
-      }
-
-      const listaBruta = Array.isArray(parsed.transacoes) ? parsed.transacoes : [];
+      const listaCompacta = Array.isArray(parsed.t) ? parsed.t : null;
+      const listaObj = Array.isArray(parsed.transacoes) ? parsed.transacoes : [];
       const regexSaldo = /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|bloqueado|total)|sdo\s+(ant|atual|disp)|subtotal|total\s+(geral|entradas|saidas|creditos|debitos))\b/i;
 
       const parseData = (v: unknown): string => {
@@ -931,31 +949,29 @@ REGRAS OBRIGATÓRIAS:
         return Number(s);
       };
 
-      const transacoes = listaBruta
-        .map((raw, idx) => {
-          const item = (raw || {}) as Record<string, unknown>;
-          const descricao = String(item.descricao || '').replace(/\s+/g, ' ').trim();
-          const data = parseData(item.data);
-          let valor = parseVal(item.valor);
-          if (!Number.isFinite(valor) || valor === 0) return null;
-          if (regexSaldo.test(normalizarTexto(descricao))) return null;
+      const normalizarLinha = (dataRaw: unknown, descRaw: unknown, valRaw: unknown, tipoRaw: unknown, idRaw: unknown, idx: number) => {
+        const descricao = String(descRaw || '').replace(/\s+/g, ' ').trim();
+        const data = parseData(dataRaw);
+        let valor = parseVal(valRaw);
+        if (!Number.isFinite(valor) || valor === 0) return null;
+        if (regexSaldo.test(normalizarTexto(descricao))) return null;
 
-          const tipoRaw = String(item.tipo || '').trim().toUpperCase();
-          const tipo = tipoRaw === 'DEBIT' || tipoRaw === 'D' || tipoRaw === 'DEBITO' || valor < 0
-            ? 'DEBIT'
-            : 'CREDIT';
-          valor = tipo === 'DEBIT' ? -Math.abs(valor) : Math.abs(valor);
-          const id = String(item.id || '').trim() || `pdf-${data || 'semdata'}-${idx}`;
+        const tStr = String(tipoRaw || '').trim().toUpperCase();
+        const tipo = tStr === 'DEBIT' || tStr === 'D' || tStr === 'DEBITO' || valor < 0 ? 'DEBIT' : 'CREDIT';
+        valor = tipo === 'DEBIT' ? -Math.abs(valor) : Math.abs(valor);
+        const id = String(idRaw || '').trim() || `pdf-${data || 'semdata'}-${idx}`;
+        return { id, data, descricao: descricao || 'Movimentação bancária', valor, tipo };
+      };
 
-          return {
-            id,
-            data,
-            descricao: descricao || 'Movimentação bancária',
-            valor,
-            tipo,
-          };
-        })
-        .filter((x): x is { id: string; data: string; descricao: string; valor: number; tipo: string } => x !== null);
+      const transacoes = (listaCompacta
+        ? listaCompacta.map((arr, idx) =>
+            Array.isArray(arr) ? normalizarLinha(arr[0], arr[1], arr[2], arr[3], arr[4], idx) : null,
+          )
+        : listaObj.map((raw, idx) => {
+            const item = (raw || {}) as Record<string, unknown>;
+            return normalizarLinha(item.data, item.descricao, item.valor, item.tipo, item.id, idx);
+          })
+      ).filter((x): x is { id: string; data: string; descricao: string; valor: number; tipo: string } => x !== null);
 
       return resposta({
         transacoes,
@@ -968,6 +984,9 @@ REGRAS OBRIGATÓRIAS:
       console.error('consultar-emails-outlook ler_extrato_pdf:', msg);
       if (/credit balance|billing|quota|resource_exhausted/i.test(msg)) {
         return resposta({ erro: 'Créditos ou cota da IA esgotados. Recarregue ou configure GEMINI_API_KEY no Supabase.' }, 503);
+      }
+      if (/timeout|abort/i.test(msg)) {
+        return resposta({ erro: 'O extrato PDF é muito longo e excedeu o tempo limite da IA. Exporte em OFX/CSV ou divida o PDF por semana.' }, 504);
       }
       return resposta({ erro: `Falha ao ler extrato PDF: ${msg.slice(0, 220)}` }, 502);
     }

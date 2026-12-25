@@ -252,7 +252,200 @@ export function parsearCsvExtrato(conteudo) {
 }
 
 const REGEX_LINHA_SALDO =
-  /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|bloqueado|total)|sdo\s+(ant|atual|disp)|subtotal|total\s+(geral|entradas|saidas|creditos|debitos))\b/i;
+  /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|bloqueado|total|inicial|em\s+conta|cc)|sdo\s+(ant|atual|disp)|subtotal|total\s+(geral|entradas|saidas|creditos|debitos|do\s+mes|periodo)|limite\s+(de\s+credito|disponivel|cheque))\b/i;
+
+const REGEX_DEBITO_DESC =
+  /\b(pix\s+enviad|pix\s+debit|pix\s+trans|ted\s+enviad|doc\s+enviad|pagamento|pagto|pgto|boleto\s+pago|tarifa|debito|saque|compra|iof|juros|anuidade|mensalidade|fatura\s+cartao|transf\s+enviad)\b/i;
+
+const REGEX_CREDITO_DESC =
+  /\b(pix\s+recebid|pix\s+cred|ted\s+recebid|doc\s+recebid|deposito|credito|resgate|estorno|devolucao|recebimento|rendimento|transferencia\s+recebid)\b/i;
+
+const MESES_CAB_PDF = {
+  janeiro: 1, jan: 1, fevereiro: 2, fev: 2, marco: 3, mar: 3, abril: 4, abr: 4,
+  maio: 5, mai: 5, junho: 6, jun: 6, julho: 7, jul: 7, agosto: 8, ago: 8,
+  setembro: 9, set: 9, outubro: 10, out: 10, novembro: 11, nov: 11, dezembro: 12, dez: 12,
+};
+
+function inferirAnoExtrato(texto, referencia = new Date()) {
+  const amostra = String(texto || '').slice(0, 2500);
+  const fullDate = /\b\d{1,2}\/\d{1,2}\/(20\d{2})\b/.exec(amostra);
+  if (fullDate) return Number(fullDate[1]);
+
+  const mmYyyy = /\b(?:0?[1-9]|1[0-2])\/(20\d{2})\b/.exec(amostra);
+  if (mmYyyy) return Number(mmYyyy[1]);
+
+  const mesAno = /\b(janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)\s*(?:de\s+|\/|-|\s)\s*(20\d{2})\b/i.exec(amostra);
+  if (mesAno) {
+    const key = normalizarTexto(mesAno[1]);
+    if (MESES_CAB_PDF[key]) return Number(mesAno[2]);
+  }
+
+  return referencia.getFullYear();
+}
+
+function extrairDataInicioLinha(linha, anoPadrao) {
+  // ISO YYYY-MM-DD
+  const iso = /^(20\d{2})-(\d{2})-(\d{2})\b/.exec(linha);
+  if (iso) return { data: `${iso[1]}-${iso[2]}-${iso[3]}`, resto: linha.slice(iso[0].length).trim() };
+
+  // DD/MM/YYYY ou DD/MM/AA
+  const brFull = /^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/.exec(linha);
+  if (brFull) {
+    const dia = Number(brFull[1]);
+    const mes = Number(brFull[2]);
+    if (dia >= 1 && dia <= 31 && mes >= 1 && mes <= 12) {
+      const ano = brFull[3].length === 2 ? `20${brFull[3]}` : brFull[3];
+      return {
+        data: `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`,
+        resto: linha.slice(brFull[0].length).trim(),
+      };
+    }
+  }
+
+  // DD/MM (sem ano) ou "15 dez"
+  const brShort = /^(\d{1,2})\/(\d{1,2})\b/.exec(linha);
+  if (brShort) {
+    const dia = Number(brShort[1]);
+    const mes = Number(brShort[2]);
+    if (dia >= 1 && dia <= 31 && mes >= 1 && mes <= 12) {
+      return {
+        data: `${anoPadrao}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`,
+        resto: linha.slice(brShort[0].length).trim(),
+      };
+    }
+  }
+
+  const textual = /^(\d{1,2})\s+(?:de\s+)?(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-zç]*(?:\s+(?:de\s+)?(20\d{2}))?\b/i.exec(linha);
+  if (textual) {
+    const dia = Number(textual[1]);
+    const mes = MESES_CAB_PDF[normalizarTexto(textual[2])];
+    const ano = textual[3] ? Number(textual[3]) : anoPadrao;
+    if (dia >= 1 && dia <= 31 && mes) {
+      return {
+        data: `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`,
+        resto: linha.slice(textual[0].length).trim(),
+      };
+    }
+  }
+
+  return null;
+}
+
+const REGEX_MOEDA_LINHA =
+  /(?:([+-]|\u2212)\s*)?(?:R\$\s*)?(\(\s*\d{1,3}(?:\.\d{3})*,\d{2}\s*\)|\(\s*\d+\.\d{2}\s*\)|\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+\.\d{2})(?:\s*([DC]))?(?![\d.,])/gi;
+
+function extrairValoresDaLinha(texto) {
+  const achados = [];
+  REGEX_MOEDA_LINHA.lastIndex = 0;
+  let m;
+  while ((m = REGEX_MOEDA_LINHA.exec(texto)) !== null) {
+    const bruto = m[0].trim();
+    const sinalPrefix = (m[1] || '').replace('\u2212', '-');
+    const corpo = m[2].trim();
+    const sufixoDC = (m[3] || '').toUpperCase();
+
+    let valor = parsearValorNumerico(corpo);
+    if (!Number.isFinite(valor) || valor === 0) continue;
+
+    let sinalExplicito = null;
+    if (corpo.startsWith('(') || sinalPrefix === '-' || sufixoDC === 'D') {
+      valor = -Math.abs(valor);
+      sinalExplicito = 'DEBIT';
+    } else if (sinalPrefix === '+' || sufixoDC === 'C') {
+      valor = Math.abs(valor);
+      sinalExplicito = 'CREDIT';
+    }
+
+    achados.push({
+      raw: bruto,
+      index: m.index,
+      end: m.index + m[0].length,
+      valor,
+      sinalExplicito,
+    });
+  }
+  return achados;
+}
+
+/**
+ * Faz o parse local de texto extraído de extratos bancários brasileiros em PDF
+ * (Itaú, Bradesco, Santander, BB, Caixa, Inter, Nubank, Sicoob, Cora etc.).
+ */
+export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
+  const bruto = String(texto || '');
+  if (!bruto.trim()) return [];
+
+  const anoPadrao = inferirAnoExtrato(bruto, referencia);
+  const linhas = bruto
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+  const transacoes = [];
+  for (let i = 0; i < linhas.length; i += 1) {
+    const linha = linhas[i];
+    const cab = extrairDataInicioLinha(linha, anoPadrao);
+    if (!cab) continue;
+
+    let corpo = cab.resto;
+    let valores = extrairValoresDaLinha(corpo);
+
+    // Suporte a linha de continuação (quando o valor está na linha seguinte)
+    if (valores.length === 0 && i + 1 < linhas.length) {
+      const prox = linhas[i + 1];
+      if (!extrairDataInicioLinha(prox, anoPadrao)) {
+        const valsProx = extrairValoresDaLinha(prox);
+        if (valsProx.length > 0) {
+          corpo = `${corpo} ${prox}`.trim();
+          valores = valsProx;
+          i += 1;
+        }
+      }
+    }
+
+    if (valores.length === 0) continue;
+
+    // Se houver 2+ colunas de moeda (ex.: Valor + Saldo), pega a penúltima (valor da transação)
+    const escolhido = valores.length >= 2 ? valores[valores.length - 2] : valores[0];
+
+    // Remove os valores numéricos finais e limpa a descrição
+    let descricao = corpo.slice(0, escolhido.index).trim();
+    if (!descricao) {
+      descricao = corpo.slice(escolhido.end).trim();
+    }
+    descricao = descricao.replace(/\s+[-–—|]+$/, '').replace(/^[-–—|]+\s+/, '').trim();
+    if (!descricao) descricao = 'Movimentação bancária';
+
+    const descNorm = normalizarTexto(descricao);
+    if (REGEX_LINHA_SALDO.test(descNorm)) continue;
+
+    let valor = escolhido.valor;
+    let tipo = escolhido.sinalExplicito;
+    if (!tipo) {
+      if (REGEX_DEBITO_DESC.test(descNorm) && !REGEX_CREDITO_DESC.test(descNorm)) {
+        tipo = 'DEBIT';
+        valor = -Math.abs(valor);
+      } else if (REGEX_CREDITO_DESC.test(descNorm) && !REGEX_DEBITO_DESC.test(descNorm)) {
+        tipo = 'CREDIT';
+        valor = Math.abs(valor);
+      } else {
+        tipo = valor < 0 ? 'DEBIT' : 'CREDIT';
+      }
+    }
+
+    if (valor === 0) continue;
+
+    transacoes.push({
+      id: `pdf-${cab.data}-${transacoes.length}`,
+      data: cab.data,
+      valor,
+      descricao,
+      tipo,
+    });
+  }
+
+  return transacoes;
+}
 
 /**
  * Normaliza transações vindas de extração de PDF / IA, alinhando sinal ao tipo

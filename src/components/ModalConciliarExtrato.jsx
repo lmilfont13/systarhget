@@ -14,7 +14,9 @@ import {
   conciliarExtratoComDespesas,
   normalizarTransacoesExtrato,
   parsearExtratoBancario,
+  parsearTextoExtratoPdf,
 } from '../lib/conciliacaoExtrato';
+import { extrairTextoPdfLocal } from '../lib/extrairTextoPdfLocal';
 import { supabase } from '../lib/supabase';
 import { salvarDespesaBanco } from '../lib/despesas';
 import { formatarDataBr, formatarMoeda } from '../lib/mandabem';
@@ -46,6 +48,8 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
   const inputRef = useRef(null);
   const [arrastando, setArrastando] = useState(false);
   const [lendoArquivo, setLendoArquivo] = useState(false);
+  const [etapaLeitura, setEtapaLeitura] = useState('');
+  const [erroLeitura, setErroLeitura] = useState('');
   const [nomeArquivo, setNomeArquivo] = useState('');
   const [transacoes, setTransacoes] = useState([]);
   const [direcao, setDirecao] = useState('a_receber');
@@ -73,42 +77,88 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
 
   async function processarArquivo(file) {
     if (!file) return;
+    setErroLeitura('');
     const nome = String(file.name || '').toLowerCase();
     const ehPdf = nome.endsWith('.pdf') || file.type === 'application/pdf';
 
     if (ehPdf) {
       if (file.size > 5 * 1024 * 1024) {
-        toast.error('O extrato PDF deve ter no máximo 5 MB.');
+        const msg = 'O extrato PDF deve ter no máximo 5 MB.';
+        setErroLeitura(msg);
+        toast.error(msg);
         return;
       }
       setLendoArquivo(true);
+      setEtapaLeitura('Extraindo texto do PDF no navegador...');
       try {
-        const arquivo_base64 = await lerArquivoBase64(file);
-        const { data, error } = await supabase.functions.invoke('consultar-emails-outlook', {
-          body: {
-            modo: 'ler_extrato_pdf',
-            arquivo_base64,
-            nome_arquivo: file.name,
-          },
-        });
-        if (error || data?.erro) {
-          toast.error(data?.erro || error?.message || 'Não consegui ler o extrato PDF agora.');
+        // 1) Tentativa 100% local via pdfjs-dist (instantâneo e sem custo/erro de servidor)
+        const { texto } = await extrairTextoPdfLocal(file);
+        const txsLocais = texto ? parsearTextoExtratoPdf(texto) : [];
+        if (txsLocais.length > 0) {
+          setNomeArquivo(file.name);
+          setTransacoes(txsLocais);
+          inicializarSelecoes(txsLocais, direcao);
+          toast.success(`${txsLocais.length} lançamento(s) lido(s) do PDF "${file.name}" localmente!`);
           return;
         }
+
+        // 2) Fallback inteligente via Edge Function (texto estruturado ou PDF escaneado)
+        setEtapaLeitura(
+          texto.length >= 80
+            ? 'Layout específico — analisando texto do extrato com IA...'
+            : 'PDF parece escaneado — analisando imagem com IA...',
+        );
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData?.session?.access_token;
+        if (!token) {
+          const msg = 'Sessão expirada. Entre novamente na sua conta para ler PDFs com IA.';
+          setErroLeitura(msg);
+          toast.error(msg);
+          return;
+        }
+
+        const payload = texto.length >= 80
+          ? { modo: 'ler_extrato_pdf', texto_extrato: texto.slice(0, 35_000), nome_arquivo: file.name }
+          : { modo: 'ler_extrato_pdf', arquivo_base64: await lerArquivoBase64(file), nome_arquivo: file.name };
+
+        const resp = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/consultar-emails-outlook`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+          },
+          body: JSON.stringify(payload),
+        });
+
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data?.erro) {
+          const msg = data?.erro || `Erro HTTP ${resp.status} ao analisar o extrato PDF.`;
+          setErroLeitura(msg);
+          toast.error(msg);
+          return;
+        }
+
         const txs = normalizarTransacoesExtrato(data?.transacoes || []);
         if (txs.length === 0) {
-          toast.error('Nenhuma movimentação encontrada no PDF. Verifique se o arquivo é um extrato bancário legível.');
+          const msg = 'Nenhuma movimentação encontrada no PDF. Se possível, exporte o extrato em OFX ou CSV.';
+          setErroLeitura(msg);
+          toast.error(msg);
           return;
         }
+
         setNomeArquivo(file.name);
         setTransacoes(txs);
         inicializarSelecoes(txs, direcao);
         toast.success(`${txs.length} lançamento(s) extraído(s) do PDF "${file.name}"!`);
       } catch (err) {
         console.error('Erro ao ler extrato PDF:', err);
-        toast.error('Não consegui processar o extrato PDF.');
+        const msg = err instanceof Error ? err.message : 'Não consegui processar o extrato PDF.';
+        setErroLeitura(msg);
+        toast.error(msg);
       } finally {
         setLendoArquivo(false);
+        setEtapaLeitura('');
       }
       return;
     }
@@ -117,7 +167,9 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
       const conteudo = await lerArquivoExtrato(file);
       const txs = parsearExtratoBancario(file.name, conteudo);
       if (txs.length === 0) {
-        toast.error('Nenhuma transação encontrada no arquivo. Verifique se é um extrato PDF, OFX ou CSV válido.');
+        const msg = 'Nenhuma transação encontrada no arquivo. Verifique se é um extrato PDF, OFX ou CSV válido.';
+        setErroLeitura(msg);
+        toast.error(msg);
         return;
       }
       setNomeArquivo(file.name);
@@ -126,7 +178,9 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
       toast.success(`${txs.length} lançamento(s) lido(s) de "${file.name}" (100% local no navegador).`);
     } catch (err) {
       console.error('Erro ao ler extrato:', err);
-      toast.error('Não consegui ler o arquivo de extrato.');
+      const msg = 'Não consegui ler o arquivo de extrato.';
+      setErroLeitura(msg);
+      toast.error(msg);
     }
   }
 
@@ -210,7 +264,7 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
             <div>
               <h3 className="text-base font-semibold text-ink">Conciliar Extrato Bancário (PDF / OFX / CSV)</h3>
               <p className="text-xs text-slate-500">
-                OFX e CSV rodam 100% local no navegador; PDF usa leitura inteligente via IA sem armazenar o arquivo.
+                OFX, CSV e PDFs digitais rodam localmente no navegador; PDFs escaneados ou incomuns usam fallback via IA.
               </p>
             </div>
           </div>
@@ -271,12 +325,22 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
             }}
           />
 
+          {erroLeitura && (
+            <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold">Não consegui ler o extrato</p>
+                <p className="mt-0.5 break-words">{erroLeitura}</p>
+              </div>
+            </div>
+          )}
+
           {lendoArquivo ? (
             <div className="flex w-full flex-col items-center justify-center rounded-2xl border border-brand-200 bg-brand-50/40 px-6 py-12 text-center">
               <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
-              <p className="mt-3 text-sm font-semibold text-ink">Lendo extrato PDF com IA...</p>
+              <p className="mt-3 text-sm font-semibold text-ink">{etapaLeitura || 'Lendo extrato PDF...'}</p>
               <p className="mt-1 text-xs text-slate-500">
-                Identificando créditos, débitos, datas e descrições. Isso leva alguns segundos.
+                Identificando créditos, débitos, datas e descrições.
               </p>
             </div>
           ) : transacoes.length === 0 ? (

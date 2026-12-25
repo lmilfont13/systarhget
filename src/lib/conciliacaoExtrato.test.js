@@ -5,6 +5,7 @@ import {
   parsearCsvExtrato,
   parsearExtratoBancario,
   parsearOfx,
+  parsearTextoExtratoPdf,
 } from './conciliacaoExtrato';
 
 const OFX_SGML = `
@@ -107,6 +108,53 @@ describe('parsearExtratoBancario', () => {
   it('detecta OFX mesmo quando enviado com extensão .txt', () => {
     const txs = parsearExtratoBancario('extrato.txt', OFX_SGML);
     expect(txs).toHaveLength(2);
+  });
+});
+
+describe('parsearTextoExtratoPdf', () => {
+  it('interpreta linhas Itaú/Bradesco com coluna de saldo acumulado', () => {
+    const texto = `
+Extrato Mensal - Periodo: 01/12/2026 a 31/12/2026
+01/12/2026 SALDO ANTERIOR 5.000,00
+05/12/2026 PIX RECEBIDO WELLA ND 5395 380,00 5.380,00
+06/12/2026 PAGAMENTO BOLETO CORREIOS -149,90 5.230,10
+07/12/2026 SALDO ATUAL 5.230,10
+`;
+    const txs = parsearTextoExtratoPdf(texto);
+    expect(txs).toHaveLength(2);
+    expect(txs[0].data).toBe('2026-12-05');
+    expect(txs[0].valor).toBe(380);
+    expect(txs[0].tipo).toBe('CREDIT');
+    expect(txs[0].descricao).toContain('WELLA');
+    expect(txs[1].valor).toBe(-149.9);
+    expect(txs[1].tipo).toBe('DEBIT');
+  });
+
+  it('interpreta linhas BB/Caixa com sufixo C/D e datas curtas DD/MM', () => {
+    const texto = `
+Banco do Brasil - DEZEMBRO 2026
+10/12 TED RECEBIDA TIROLEZ 450,00 C
+11/12 TARIFA MENSALIDADE 45,90 D
+12/12 SALDO DO DIA 1.200,00 C
+`;
+    const txs = parsearTextoExtratoPdf(texto);
+    expect(txs).toHaveLength(2);
+    expect(txs[0]).toMatchObject({ data: '2026-12-10', valor: 450, tipo: 'CREDIT' });
+    expect(txs[1]).toMatchObject({ data: '2026-12-11', valor: -45.9, tipo: 'DEBIT' });
+  });
+
+  it('interpreta linhas Inter/Nubank com + R$ e - R$ e continuação de linha', () => {
+    const texto = `
+Extrato Cora 2026
+15/12/2026 PIX RECEBIDO EVER IRWIN + R$ 600,00
+16/12/2026 PIX ENVIADO FORNECEDOR
+- R$ 210,50
+TOTAL ENTRADAS 600,00
+`;
+    const txs = parsearTextoExtratoPdf(texto);
+    expect(txs).toHaveLength(2);
+    expect(txs[0]).toMatchObject({ data: '2026-12-15', valor: 600, tipo: 'CREDIT' });
+    expect(txs[1]).toMatchObject({ data: '2026-12-16', valor: -210.5, tipo: 'DEBIT' });
   });
 });
 
