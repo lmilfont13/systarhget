@@ -4,7 +4,7 @@ import {
   Plus, Search, X, Save, Trash2, CheckCircle2, Calendar,
   Send, Copy, MoreHorizontal, FileSpreadsheet, FileDown, Download, Wallet, MessageCircle,
   Users, History, ExternalLink, RefreshCw, ArrowDownLeft, ArrowUpRight,
-  Sparkles, Mail, ClipboardPaste, SlidersHorizontal, Loader2, ShieldCheck, AlertTriangle, Clock, Repeat,
+  Sparkles, Mail, ClipboardPaste, SlidersHorizontal, Loader2, ShieldCheck, AlertTriangle, Clock, Repeat, UserCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -43,7 +43,7 @@ import {
 } from '../lib/despesas';
 import { PageHeader, Panel, Button } from '../components/ui';
 import ModalConciliarExtrato from '../components/ModalConciliarExtrato';
-import { foiConciliadaNoExtrato } from '../lib/conciliacaoExtrato';
+import { extrairInfoConciliacaoExtrato, origemBaixaDespesa } from '../lib/conciliacaoExtrato';
 import ModalReguaCobranca from '../components/ModalReguaCobranca';
 import ModalRecorrentes from '../components/ModalRecorrentes';
 import { listarFilaReguaBanco } from '../lib/reguaCobranca';
@@ -793,6 +793,8 @@ export default function Despesas() {
     (d) => filtroMes === 'todos' || extrairCompetenciaDespesa(d) === filtroMes,
   );
   const resumo = calcularResumoDespesas(baseDirecaoMes);
+  const qtdConciliadas = baseDirecaoMes.filter((d) => origemBaixaDespesa(d) === 'extrato').length;
+  const qtdManuais = baseDirecaoMes.filter((d) => origemBaixaDespesa(d) === 'manual').length;
   const lotesVencidos = gerarCobrancaLoteDespesasPorCliente(despesas);
   const grupoAtivo = lotesVencidos.find((g) => g.id === loteAtivoId) || lotesVencidos[0] || null;
   const elegiveisLote = lotesVencidos.filter((g) => {
@@ -827,6 +829,10 @@ export default function Despesas() {
         if (d.status !== 'programado') return false;
       } else if (filaAtiva === 'recebido') {
         if (d.status !== 'recebido') return false;
+      } else if (filaAtiva === 'conciliadas') {
+        if (origemBaixaDespesa(d) !== 'extrato') return false;
+      } else if (filaAtiva === 'manuais') {
+        if (origemBaixaDespesa(d) !== 'manual') return false;
       }
       if (!qBusca) return true;
       return normalizarTexto(
@@ -1234,6 +1240,13 @@ export default function Despesas() {
             qtd: resumo.qtdRecebido,
             tone: 'border-emerald-200/80 bg-emerald-50/40 text-emerald-900',
             dot: 'bg-emerald-500',
+            extra: resumo.qtdRecebido > 0 ? (
+              <p className="mt-1 text-[11px] font-medium tabular-nums">
+                <span className="text-emerald-700">{qtdConciliadas} extrato</span>
+                {' · '}
+                <span className="text-amber-700">{qtdManuais} manual</span>
+              </p>
+            ) : null,
           },
         ].map((card) => {
           const ativa = filaAtiva === card.id;
@@ -1256,6 +1269,7 @@ export default function Despesas() {
               <p className="mt-2 text-xl font-semibold tracking-tight tabular-nums">
                 {formatarMoeda(card.valor)}
               </p>
+              {card.extra}
             </button>
           );
         })}
@@ -1271,6 +1285,8 @@ export default function Despesas() {
               { id: 'lancado', label: 'Lançadas', count: resumo.qtdLancado },
               { id: 'programado', label: 'Programadas', count: resumo.qtdProgramado },
               { id: 'recebido', label: 'Recebidas', count: resumo.qtdRecebido },
+              { id: 'conciliadas', label: 'Conciliadas', count: qtdConciliadas },
+              { id: 'manuais', label: 'Manuais', count: qtdManuais },
               { id: 'todas', label: 'Todas', count: baseDirecaoMes.length },
             ].map((f) => {
               const ativa = filaAtiva === f.id;
@@ -1492,15 +1508,32 @@ export default function Despesas() {
                               </div>
                             )}
                           </div>
-                          {foiConciliadaNoExtrato(d) && (
-                            <span
-                              className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200"
-                              title="Conciliado com o extrato bancário"
-                            >
-                              <CheckCircle2 className="h-3 w-3" />
-                              Extrato
-                            </span>
-                          )}
+                          {(() => {
+                            const origemBaixa = origemBaixaDespesa(d);
+                            if (origemBaixa === 'extrato') {
+                              return (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200"
+                                  title={extrairInfoConciliacaoExtrato(d) || 'Conciliado com o extrato bancário'}
+                                >
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Conciliado no extrato
+                                </span>
+                              );
+                            }
+                            if (origemBaixa === 'manual') {
+                              return (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200"
+                                  title="Baixa manual — ainda não conciliado com o extrato bancário"
+                                >
+                                  <UserCheck className="h-3 w-3" />
+                                  Marcado manualmente
+                                </span>
+                              );
+                            }
+                            return null;
+                          })()}
                         </div>
                       </td>
 
@@ -1583,6 +1616,41 @@ export default function Despesas() {
 
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
               <form id="form-edit-despesa" onSubmit={salvarEdicaoGaveta} className="space-y-4">
+                {editForm.status === 'recebido' && (() => {
+                  const origemEdit = origemBaixaDespesa(editForm);
+                  if (origemEdit === 'extrato') {
+                    const info = extrairInfoConciliacaoExtrato(editForm);
+                    return (
+                      <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900">
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                        <div className="min-w-0">
+                          <p className="font-semibold">Conciliado no extrato bancário</p>
+                          {info && <p className="mt-0.5 text-[11px] text-emerald-800/90">{info}</p>}
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
+                      <div className="flex items-center gap-2">
+                        <UserCheck className="h-4 w-4 shrink-0 text-amber-700" />
+                        <span className="font-semibold">Marcado manualmente (não conciliado no extrato)</span>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setSelecionadaId(null);
+                          setEditForm(null);
+                          setModalConciliar(true);
+                        }}
+                      >
+                        Conciliar extrato
+                      </Button>
+                    </div>
+                  );
+                })()}
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600">Descrição</label>
                   <input

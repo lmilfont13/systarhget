@@ -12,12 +12,14 @@ import {
   Search,
   Layers,
   Link2,
+  UserCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   conciliarExtratoComDespesas,
   foiConciliadaNoExtrato,
   normalizarTransacoesExtrato,
+  origemBaixaDespesa,
   parsearExtratoBancario,
   parsearTextoExtratoPdf,
 } from '../lib/conciliacaoExtrato';
@@ -88,6 +90,18 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
   const matchesPagar = resPagar ? resPagar.conciliados.length + (resPagar.jaConciliados || []).length : 0;
 
   const resultado = conciliarExtratoComDespesas(transacoes, despesas, { direcao });
+  const qtdJaNoExtrato = (resultado.jaConciliados || []).filter((it) => foiConciliadaNoExtrato(it.despesa)).length;
+  const qtdJaManuais = (resultado.jaConciliados || []).length - qtdJaNoExtrato;
+  const idsMatchedJa = new Set((resultado.jaConciliados || []).map((it) => it.despesa.id));
+  const manuaisSemExtrato = (despesas || []).filter((d) => {
+    if (origemBaixaDespesa(d) !== 'manual') return false;
+    if (idsMatchedJa.has(d.id)) return false;
+    if (direcao !== 'todos') {
+      const dirDesp = d.direcao === 'a_pagar' ? 'a_pagar' : 'a_receber';
+      if (dirDesp !== direcao) return false;
+    }
+    return true;
+  });
 
   function opcoesAbertasPorDirecao(dirTx) {
     return (despesas || []).filter(
@@ -584,6 +598,13 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
                   {resultado.totalValorJaConciliado > 0 && (
                     <p className="text-[10px] text-emerald-700 tabular-nums">{formatarMoeda(resultado.totalValorJaConciliado)}</p>
                   )}
+                  {(resultado.jaConciliados || []).length > 0 && (
+                    <p className="mt-0.5 text-[10px] font-medium tabular-nums">
+                      <span className="text-emerald-700">{qtdJaNoExtrato} no extrato</span>
+                      {' · '}
+                      <span className="text-amber-700">{qtdJaManuais} manual(is)</span>
+                    </p>
+                  )}
                 </div>
                 <div className="rounded-xl border border-line-soft bg-white p-3">
                   <p className="text-[11px] text-slate-500">Sem match</p>
@@ -812,11 +833,12 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
                                 {jaCarimbada ? (
                                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800">
                                     <CheckCircle2 className="h-3 w-3" />
-                                    Já conciliado no extrato
+                                    Conciliado no extrato
                                   </span>
                                 ) : (
                                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
-                                    Registrar no extrato
+                                    <UserCheck className="h-3 w-3" />
+                                    Marcado manualmente → Conciliar
                                     {item.despesa.data_recebimento ? ` · ${formatarDataBr(item.despesa.data_recebimento)}` : ''}
                                   </span>
                                 )}
@@ -828,6 +850,41 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
                     </table>
                   </div>
                 </div>
+              )}
+
+              {manuaisSemExtrato.length > 0 && (
+                <details className="rounded-xl border border-amber-200 bg-amber-50/40 px-4 py-2.5 text-xs">
+                  <summary className="cursor-pointer inline-flex items-center gap-1.5 font-semibold text-amber-900">
+                    <UserCheck className="h-3.5 w-3.5 text-amber-700" />
+                    Marcados manualmente sem correspondência neste extrato ({manuaisSemExtrato.length})
+                  </summary>
+                  <p className="mt-1.5 text-[11px] text-amber-800/90">
+                    Estes lançamentos foram baixados manualmente e não foram encontrados automaticamente neste extrato. Se foram pagos com outro valor ou descrição, vincule-os na seção abaixo.
+                  </p>
+                  <ul className="mt-2 max-h-44 divide-y divide-amber-200/70 overflow-y-auto rounded-lg border border-amber-200/70 bg-white/80">
+                    {manuaisSemExtrato.map((d) => (
+                      <li key={`man-${d.id}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium text-ink">
+                            {d.empresa_nome ? `${d.empresa_nome} — ` : ''}
+                            {d.titulo}
+                            {d.numero_documento ? (
+                              <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                                Doc. {d.numero_documento}
+                              </span>
+                            ) : null}
+                          </p>
+                          <p className="text-[10px] text-slate-400 tabular-nums">
+                            {d.data_recebimento ? `Pago em ${formatarDataBr(d.data_recebimento)}` : 'Sem data de pagamento'}
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-semibold tabular-nums text-amber-900">
+                          {formatarMoeda(Number(d.valor_recebido) || Number(d.valor) || 0)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               )}
 
               {resultado.semMatch.length > 0 && (() => {

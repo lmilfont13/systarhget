@@ -4,6 +4,7 @@ import {
   calcularResumoDespesas,
   ordenarDespesasPorUrgencia,
 } from '../lib/despesas';
+import { origemBaixaDespesa } from '../lib/conciliacaoExtrato';
 import { formatarDataBr, formatarMoeda } from '../lib/mandabem';
 
 const A4_W = 841.89; // paisagem
@@ -75,9 +76,12 @@ function desenharArcoPdf(page, cx, cy, raio, angIniRad, angFimRad, espessura, co
   }
 }
 
-function estiloSituacao(av, status) {
+function estiloSituacao(av, status, item = null) {
   if (status === 'recebido') {
-    return { label: 'Recebido', cor: VERDE, fundo: VERDE_FUNDO };
+    if (origemBaixaDespesa(item) === 'extrato') {
+      return { label: 'Concil. Extrato', cor: VERDE, fundo: VERDE_FUNDO };
+    }
+    return { label: 'Baixa Manual', cor: AMBAR, fundo: AMBAR_FUNDO };
   }
   if (status === 'cancelado') {
     return { label: 'Cancelado', cor: SLATE, fundo: SLATE_FUNDO };
@@ -168,7 +172,7 @@ export function montarDadosPdfDespesas(
 
   const itensOrdenados = ordenadas.map((item) => {
     const av = avaliarSituacaoDespesa(item, referencia);
-    const st = estiloSituacao(av, item.status);
+    const st = estiloSituacao(av, item.status, item);
     return { item, av, st };
   });
 

@@ -267,6 +267,26 @@ export function foiConciliadaNoExtrato(despesa) {
   return /conciliado\s+via\s+extrato/i.test(String(despesa?.observacoes || ''));
 }
 
+/**
+ * Retorna a origem da baixa de uma despesa:
+ * - 'extrato' se status === 'recebido' e possui carimbo de extrato bancário
+ * - 'manual' se status === 'recebido' sem carimbo de extrato bancário
+ * - null para despesas em aberto ou canceladas
+ */
+export function origemBaixaDespesa(despesa) {
+  if (despesa?.status !== 'recebido') return null;
+  return foiConciliadaNoExtrato(despesa) ? 'extrato' : 'manual';
+}
+
+/**
+ * Extrai o primeiro trecho "Conciliado via extrato..." das observações da despesa.
+ */
+export function extrairInfoConciliacaoExtrato(despesa) {
+  const obs = String(despesa?.observacoes || '');
+  const m = /conciliado\s+via\s+extrato[^|]*/i.exec(obs);
+  return m ? m[0].trim() : '';
+}
+
 const MESES_CAB_PDF = {
   janeiro: 1, jan: 1, fevereiro: 2, fev: 2, marco: 3, mar: 3, abril: 4, abr: 4,
   maio: 5, mai: 5, junho: 6, jun: 6, julho: 7, jul: 7, agosto: 8, ago: 8,

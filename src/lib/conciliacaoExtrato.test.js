@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   conciliarExtratoComDespesas,
+  extrairInfoConciliacaoExtrato,
   foiConciliadaNoExtrato,
   normalizarTransacoesExtrato,
+  origemBaixaDespesa,
   parsearCsvExtrato,
   parsearExtratoBancario,
   parsearOfx,
@@ -379,5 +381,27 @@ describe('conciliarExtratoComDespesas', () => {
     expect(foiConciliadaNoExtrato({ observacoes: 'Conciliado via extrato (nubank.pdf) em 23/12/2026 | Nota' })).toBe(true);
     expect(foiConciliadaNoExtrato({ observacoes: 'Pago via PIX sem registro' })).toBe(false);
     expect(foiConciliadaNoExtrato(null)).toBe(false);
+  });
+
+  it('classifica origemBaixaDespesa e extrai detalhes da conciliação no extrato', () => {
+    const comExtrato = {
+      status: 'recebido',
+      observacoes: 'Conciliado via extrato (nubank.pdf) em 23/12/2026 | Chamado 1944880',
+    };
+    const manual = { status: 'recebido', observacoes: 'Baixado pelo financeiro' };
+    const abertaComCarimboAntigo = { status: 'lancado', observacoes: comExtrato.observacoes };
+    const cancelada = { status: 'cancelado', observacoes: '' };
+
+    expect(origemBaixaDespesa(comExtrato)).toBe('extrato');
+    expect(origemBaixaDespesa(manual)).toBe('manual');
+    expect(origemBaixaDespesa(abertaComCarimboAntigo)).toBeNull();
+    expect(origemBaixaDespesa(cancelada)).toBeNull();
+    expect(origemBaixaDespesa(null)).toBeNull();
+
+    expect(extrairInfoConciliacaoExtrato(comExtrato)).toBe('Conciliado via extrato (nubank.pdf) em 23/12/2026');
+    expect(extrairInfoConciliacaoExtrato({
+      observacoes: 'Nota inicial | Conciliado via extrato em lote (extrato.pdf, R$ 913,40) em 08/12/2026 | Final',
+    })).toBe('Conciliado via extrato em lote (extrato.pdf, R$ 913,40) em 08/12/2026');
+    expect(extrairInfoConciliacaoExtrato(manual)).toBe('');
   });
 });
