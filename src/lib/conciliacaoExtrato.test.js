@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   conciliarExtratoComDespesas,
+  normalizarTransacoesExtrato,
   parsearCsvExtrato,
   parsearExtratoBancario,
   parsearOfx,
@@ -106,6 +107,37 @@ describe('parsearExtratoBancario', () => {
   it('detecta OFX mesmo quando enviado com extensão .txt', () => {
     const txs = parsearExtratoBancario('extrato.txt', OFX_SGML);
     expect(txs).toHaveLength(2);
+  });
+});
+
+describe('normalizarTransacoesExtrato', () => {
+  it('normaliza créditos/débitos da IA, alinha sinal pelo tipo e ignora linhas de saldo', () => {
+    const brutas = [
+      { data: '28/12/2026', descricao: 'PIX RECEBIDO WELLA 5395', valor: '380,00', tipo: 'CREDIT' },
+      { data: '2026-12-28', descricao: 'BOLETO CORREIOS', valor: 150, tipo: 'DEBIT' },
+      { data: '2026-12-28', descricao: 'SALDO ANTERIOR', valor: 5000, tipo: 'CREDIT' },
+      { data: '2026-12-28', descricao: 'Saldo do dia', valor: 5230, tipo: 'CREDIT' },
+      { data: '2026-12-28', descricao: 'LANCAMENTO ZERO', valor: 0, tipo: 'CREDIT' },
+    ];
+    const txs = normalizarTransacoesExtrato(brutas);
+    expect(txs).toHaveLength(2);
+    expect(txs[0]).toEqual({
+      id: 'pdf-2026-12-28-0',
+      data: '2026-12-28',
+      valor: 380,
+      descricao: 'PIX RECEBIDO WELLA 5395',
+      tipo: 'CREDIT',
+    });
+    expect(txs[1].valor).toBe(-150);
+    expect(txs[1].tipo).toBe('DEBIT');
+
+    const res = conciliarExtratoComDespesas(
+      txs,
+      [{ id: 'd1', direcao: 'a_receber', status: 'lancado', empresa_nome: 'WELLA', numero_documento: '0005395', valor: 380 }],
+      { direcao: 'a_receber' },
+    );
+    expect(res.conciliados).toHaveLength(1);
+    expect(res.conciliados[0].confianca).toBe('alta');
   });
 });
 

@@ -851,8 +851,9 @@ export default function Despesas() {
       <PageHeader
         title="Controle de Despesas"
         description="Acompanhe lançados, programados, recebidos e cobre pagamentos em atraso em 1 clique."
+        className="pb-4"
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <>
             <div className="inline-flex items-center gap-1">
               <Button
                 disabled={consultandoEmail}
@@ -880,52 +881,6 @@ export default function Despesas() {
             <Button variant="secondary" onClick={() => setModalNovo(true)}>
               <Plus className="h-4 w-4" />
               Nova despesa
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => setModalConciliar(true)}
-              title="Conciliar extrato bancário (OFX ou CSV) e dar baixa em lote"
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              Conciliar Extrato
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => setModalRecorrentes(true)}
-              title="Gerar lote mensal de despesas fixas/recorrentes"
-            >
-              <Repeat className="h-4 w-4" />
-              Lote Mensal
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => setModalRegua(true)}
-              title="Régua automática de cobrança e follow-up"
-            >
-              <Clock className="h-4 w-4" />
-              Régua
-              {reguaPendentes > 0 && (
-                <span className="ml-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 tabular-nums">
-                  {reguaPendentes}
-                </span>
-              )}
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={exportandoPdf}
-              onClick={() => {
-                const alvo = filtradas.length > 0 ? filtradas : despesas;
-                const descFiltro = [
-                  filtroDirecao === 'a_receber' ? 'A receber' : filtroDirecao === 'a_pagar' ? 'A pagar' : 'A receber e pagar',
-                  filtroCliente !== 'todos' ? filtroCliente : '',
-                  filtroMes !== 'todos' ? rotuloMes(filtroMes) : '',
-                ].filter(Boolean).join(' - ');
-                exportarPdf(alvo, `${descFiltro} (${alvo.length} lancamento(s))`);
-              }}
-              title="Baixar relatório executivo em PDF com painel e tabela completa"
-            >
-              {exportandoPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
-              PDF
             </Button>
             <Button
               variant="secondary"
@@ -1013,9 +968,63 @@ export default function Despesas() {
                 </div>
               )}
             </div>
-          </div>
+          </>
         }
       />
+
+      {/* Barra secundária de ferramentas financeiras */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-line-soft pb-4">
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => setModalConciliar(true)}
+          title="Conciliar extrato bancário (PDF, OFX ou CSV) e dar baixa em lote"
+        >
+          <FileSpreadsheet className="h-3.5 w-3.5" />
+          Conciliar Extrato (PDF / OFX / CSV)
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => setModalRecorrentes(true)}
+          title="Gerar lote mensal de despesas fixas/recorrentes"
+        >
+          <Repeat className="h-3.5 w-3.5" />
+          Lote Mensal
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => setModalRegua(true)}
+          title="Régua automática de cobrança e follow-up"
+        >
+          <Clock className="h-3.5 w-3.5" />
+          Régua Automática
+          {reguaPendentes > 0 && (
+            <span className="ml-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 tabular-nums">
+              {reguaPendentes}
+            </span>
+          )}
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={exportandoPdf}
+          onClick={() => {
+            const alvo = filtradas.length > 0 ? filtradas : despesas;
+            const descFiltro = [
+              filtroDirecao === 'a_receber' ? 'A receber' : filtroDirecao === 'a_pagar' ? 'A pagar' : 'A receber e pagar',
+              filtroCliente !== 'todos' ? filtroCliente : '',
+              filtroMes !== 'todos' ? rotuloMes(filtroMes) : '',
+            ].filter(Boolean).join(' - ');
+            exportarPdf(alvo, `${descFiltro} (${alvo.length} lancamento(s))`);
+          }}
+          title="Baixar relatório executivo em PDF com painel e tabela completa"
+        >
+          {exportandoPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileDown className="h-3.5 w-3.5" />}
+          Exportar PDF
+        </Button>
+      </div>
 
       {/* Painel retrátil de busca/sincronização de e-mails financeiros */}
       {(painelSyncAberto || consultandoEmail || buscaProgresso) && (

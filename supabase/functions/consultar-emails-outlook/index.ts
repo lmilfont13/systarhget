@@ -845,6 +845,134 @@ Deno.serve(async (req) => {
     }
   }
 
+  if (modo === 'ler_extrato_pdf') {
+    const arquivoBase64 = String(body.arquivo_base64 || '')
+      .replace(/^data:application\/pdf;base64,/i, '')
+      .replace(/\s+/g, '')
+      .trim();
+    const nomeArquivo = String(body.nome_arquivo || 'extrato.pdf').trim().slice(0, 120) || 'extrato.pdf';
+
+    if (!arquivoBase64 || arquivoBase64.length < 100) {
+      return resposta({ erro: 'Arquivo PDF vazio ou inválido.' }, 400);
+    }
+    if (arquivoBase64.length > 7_000_000) {
+      return resposta({ erro: 'O extrato PDF excede o limite de 5 MB.' }, 400);
+    }
+
+    const promptExtrato = `Você é um especialista em conciliação bancária brasileira.
+Analise o extrato bancário em PDF anexado e extraia TODAS as movimentações (entradas e saídas) individuais.
+
+Retorne SOMENTE um JSON válido no formato:
+{"transacoes":[{"data":"YYYY-MM-DD","descricao":"Texto completo da movimentação","valor":123.45,"tipo":"CREDIT","id":""}]}
+
+REGRAS OBRIGATÓRIAS:
+1. "data": sempre no formato YYYY-MM-DD (converta DD/MM/AAAA para YYYY-MM-DD; se faltar o ano, use o ano do cabeçalho do extrato).
+2. "valor": número decimal. Créditos/entradas POSITIVOS (ex.: 600.00). Débitos/saídas NEGATIVOS (ex.: -149.90).
+3. "tipo": exatamente "CREDIT" para entrada/recebimento ou "DEBIT" para saída/pagamento.
+4. "descricao": copie fielmente o histórico, favorecido/pagador, PIX/TED/DOC, nº de ND/recibo se aparecer.
+5. IGNORE completamente linhas de cabeçalho, rodapé, limite, "SALDO ANTERIOR", "SALDO DO DIA", "SALDO ATUAL", "SALDO FINAL", "SDO DISP", "SUBTOTAL", "TOTAL".
+6. Se não houver movimentações legíveis, retorne {"transacoes":[]}.`;
+
+    try {
+      const resIa = await chamarIaComFallback({
+        systemPrompt: promptExtrato,
+        texto: `Extraia todas as movimentações financeiras do extrato bancário "${nomeArquivo}".`,
+        anexosBinarios: [{
+          filename: nomeArquivo,
+          mediaType: 'application/pdf',
+          dataBase64: arquivoBase64,
+        }],
+        complexo: true,
+        maxTokens: 6000,
+        responseJsonGemini: true,
+        timeoutMs: 90_000,
+        permitirFallbackSemAnexo: false,
+      });
+
+      const bruto = resIa.texto
+        .replace(/```json\s*/gi, '')
+        .replace(/```\s*/g, '')
+        .trim();
+      const match = /\{[\s\S]*\}/.exec(bruto);
+      if (!match) {
+        return resposta({ erro: 'A IA não retornou transações em formato válido.' }, 502);
+      }
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(match[0]);
+      } catch {
+        return resposta({ erro: 'Não consegui interpretar o JSON devolvido pela IA.' }, 502);
+      }
+
+      const listaBruta = Array.isArray(parsed.transacoes) ? parsed.transacoes : [];
+      const regexSaldo = /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|bloqueado|total)|sdo\s+(ant|atual|disp)|subtotal|total\s+(geral|entradas|saidas|creditos|debitos))\b/i;
+
+      const parseData = (v: unknown): string => {
+        const s = String(v || '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const br = /^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/.exec(s);
+        if (br) {
+          const ano = br[3].length === 2 ? `20${br[3]}` : br[3];
+          return `${ano}-${String(Number(br[2])).padStart(2, '0')}-${String(Number(br[1])).padStart(2, '0')}`;
+        }
+        return '';
+      };
+
+      const parseVal = (v: unknown): number => {
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+        let s = String(v || '').trim().replace(/[R$\s]/g, '');
+        if (!s) return NaN;
+        if (s.includes(',') && s.includes('.')) {
+          s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+        } else if (s.includes(',')) {
+          s = s.replace(',', '.');
+        }
+        return Number(s);
+      };
+
+      const transacoes = listaBruta
+        .map((raw, idx) => {
+          const item = (raw || {}) as Record<string, unknown>;
+          const descricao = String(item.descricao || '').replace(/\s+/g, ' ').trim();
+          const data = parseData(item.data);
+          let valor = parseVal(item.valor);
+          if (!Number.isFinite(valor) || valor === 0) return null;
+          if (regexSaldo.test(normalizarTexto(descricao))) return null;
+
+          const tipoRaw = String(item.tipo || '').trim().toUpperCase();
+          const tipo = tipoRaw === 'DEBIT' || tipoRaw === 'D' || tipoRaw === 'DEBITO' || valor < 0
+            ? 'DEBIT'
+            : 'CREDIT';
+          valor = tipo === 'DEBIT' ? -Math.abs(valor) : Math.abs(valor);
+          const id = String(item.id || '').trim() || `pdf-${data || 'semdata'}-${idx}`;
+
+          return {
+            id,
+            data,
+            descricao: descricao || 'Movimentação bancária',
+            valor,
+            tipo,
+          };
+        })
+        .filter((x): x is { id: string; data: string; descricao: string; valor: number; tipo: string } => x !== null);
+
+      return resposta({
+        transacoes,
+        provedor: resIa.provedor,
+        modelo: resIa.modelo,
+        fallbackUsado: resIa.fallbackUsado,
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'erro desconhecido';
+      console.error('consultar-emails-outlook ler_extrato_pdf:', msg);
+      if (/credit balance|billing|quota|resource_exhausted/i.test(msg)) {
+        return resposta({ erro: 'Créditos ou cota da IA esgotados. Recarregue ou configure GEMINI_API_KEY no Supabase.' }, 503);
+      }
+      return resposta({ erro: `Falha ao ler extrato PDF: ${msg.slice(0, 220)}` }, 502);
+    }
+  }
+
   // Modo IMAP (Hostinger / Outlook Windows)
   const imapHost = Deno.env.get('IMAP_HOST')?.trim() || 'imap.hostinger.com';
   const imapPort = Number(Deno.env.get('IMAP_PORT') || 993);

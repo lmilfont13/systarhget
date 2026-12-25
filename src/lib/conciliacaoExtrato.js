@@ -251,6 +251,45 @@ export function parsearCsvExtrato(conteudo) {
   return transacoes;
 }
 
+const REGEX_LINHA_SALDO =
+  /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|bloqueado|total)|sdo\s+(ant|atual|disp)|subtotal|total\s+(geral|entradas|saidas|creditos|debitos))\b/i;
+
+/**
+ * Normaliza transações vindas de extração de PDF / IA, alinhando sinal ao tipo
+ * (CREDIT positivo, DEBIT negativo), convertendo datas e filtrando linhas de saldo.
+ */
+export function normalizarTransacoesExtrato(lista = []) {
+  if (!Array.isArray(lista)) return [];
+  const out = [];
+  for (let i = 0; i < lista.length; i += 1) {
+    const item = lista[i];
+    if (!item || typeof item !== 'object') continue;
+    const descricao = String(item.descricao || '').replace(/\s+/g, ' ').trim();
+    const descNorm = normalizarTexto(descricao);
+    if (REGEX_LINHA_SALDO.test(descNorm)) continue;
+
+    let valor = parsearValorNumerico(item.valor);
+    if (!Number.isFinite(valor) || valor === 0) continue;
+
+    const tipoRaw = String(item.tipo || '').trim().toUpperCase();
+    const ehDebito = tipoRaw === 'DEBIT' || tipoRaw === 'D' || tipoRaw === 'DEBITO' || valor < 0;
+    const tipo = ehDebito ? 'DEBIT' : 'CREDIT';
+    valor = ehDebito ? -Math.abs(valor) : Math.abs(valor);
+
+    const data = parsearDataExtrato(item.data);
+    const id = String(item.id || '').trim() || `pdf-${data || 'semdata'}-${i}`;
+
+    out.push({
+      id,
+      data,
+      valor,
+      descricao: descricao || 'Movimentação bancária',
+      tipo,
+    });
+  }
+  return out;
+}
+
 /**
  * Detecta automaticamente o formato do extrato bancário (OFX mesmo em `.txt`, ou CSV).
  */

@@ -93,6 +93,8 @@ async function chamarAnthropic({
   anexosBinarios,
   complexo,
   maxTokens,
+  timeoutMs = 45_000,
+  permitirFallbackSemAnexo = true,
 }: {
   cfg: ConfigIa;
   systemPrompt: string;
@@ -100,6 +102,8 @@ async function chamarAnthropic({
   anexosBinarios: AnexoBinario[];
   complexo: boolean;
   maxTokens: number;
+  timeoutMs?: number;
+  permitirFallbackSemAnexo?: boolean;
 }): Promise<{ texto: string; modelo: string }> {
   const modelo = complexo ? MODELO_ANTHROPIC_COMPLEXO : MODELO_ANTHROPIC_RAPIDO;
   const textoLimpo = sanitizarTextoJson(texto, 20000);
@@ -137,7 +141,7 @@ async function chamarAnthropic({
         system: systemPrompt,
         messages: [{ role: 'user', content: contentBlocks }],
       }),
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   };
 
@@ -146,7 +150,7 @@ async function chamarAnthropic({
     console.warn(`ia_client anthropic retry 1 anexo (400): ${(await resp.text()).slice(0, 160)}`);
     resp = await enviar([anexosBinarios[0]]);
   }
-  if (!resp.ok && resp.status === 400 && anexosBinarios.length > 0) {
+  if (permitirFallbackSemAnexo && !resp.ok && resp.status === 400 && anexosBinarios.length > 0) {
     console.warn(`ia_client anthropic retry texto (400): ${(await resp.text()).slice(0, 160)}`);
     resp = await enviar([]);
   }
@@ -174,6 +178,8 @@ async function chamarGemini({
   complexo,
   maxTokens,
   responseJsonGemini,
+  timeoutMs = 45_000,
+  permitirFallbackSemAnexo = true,
 }: {
   cfg: ConfigIa;
   systemPrompt: string;
@@ -182,6 +188,8 @@ async function chamarGemini({
   complexo: boolean;
   maxTokens: number;
   responseJsonGemini: boolean;
+  timeoutMs?: number;
+  permitirFallbackSemAnexo?: boolean;
 }): Promise<{ texto: string; modelo: string }> {
   const modelo = complexo ? MODELO_GEMINI_COMPLEXO : MODELO_GEMINI_RAPIDO;
   const textoLimpo = sanitizarTextoJson(texto, 20000);
@@ -216,7 +224,7 @@ async function chamarGemini({
         contents: [{ role: 'user', parts }],
         generationConfig,
       }),
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   };
 
@@ -225,7 +233,7 @@ async function chamarGemini({
     console.warn(`ia_client gemini retry 1 anexo (400): ${(await resp.text()).slice(0, 160)}`);
     resp = await enviar([anexosBinarios[0]]);
   }
-  if (!resp.ok && resp.status === 400 && anexosBinarios.length > 0) {
+  if (permitirFallbackSemAnexo && !resp.ok && resp.status === 400 && anexosBinarios.length > 0) {
     console.warn(`ia_client gemini retry texto (400): ${(await resp.text()).slice(0, 160)}`);
     resp = await enviar([]);
   }
@@ -254,6 +262,8 @@ export async function chamarIaComFallback({
   complexo = false,
   maxTokens = 2000,
   responseJsonGemini = true,
+  timeoutMs = 45_000,
+  permitirFallbackSemAnexo = true,
 }: {
   systemPrompt: string;
   texto: string;
@@ -261,6 +271,8 @@ export async function chamarIaComFallback({
   complexo?: boolean;
   maxTokens?: number;
   responseJsonGemini?: boolean;
+  timeoutMs?: number;
+  permitirFallbackSemAnexo?: boolean;
 }): Promise<ResultadoIa> {
   const cfg = obterConfigIa();
   if (!cfg.disponivel || !cfg.primario) {
@@ -269,7 +281,16 @@ export async function chamarIaComFallback({
 
   const executar = async (provedor: ProvedorIa) => {
     if (provedor === 'anthropic') {
-      return await chamarAnthropic({ cfg, systemPrompt, texto, anexosBinarios, complexo, maxTokens });
+      return await chamarAnthropic({
+        cfg,
+        systemPrompt,
+        texto,
+        anexosBinarios,
+        complexo,
+        maxTokens,
+        timeoutMs,
+        permitirFallbackSemAnexo,
+      });
     }
     return await chamarGemini({
       cfg,
@@ -279,6 +300,8 @@ export async function chamarIaComFallback({
       complexo,
       maxTokens,
       responseJsonGemini,
+      timeoutMs,
+      permitirFallbackSemAnexo,
     });
   };
 

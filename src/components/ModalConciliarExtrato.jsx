@@ -12,8 +12,10 @@ import {
 import { toast } from 'sonner';
 import {
   conciliarExtratoComDespesas,
+  normalizarTransacoesExtrato,
   parsearExtratoBancario,
 } from '../lib/conciliacaoExtrato';
+import { supabase } from '../lib/supabase';
 import { salvarDespesaBanco } from '../lib/despesas';
 import { formatarDataBr, formatarMoeda } from '../lib/mandabem';
 import { Button } from './ui';
@@ -27,9 +29,23 @@ async function lerArquivoExtrato(file) {
   return utf8;
 }
 
+async function lerArquivoBase64(file) {
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não consegui ler o arquivo PDF.'));
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function ModalConciliarExtrato({ despesas = [], onClose, onConciliado }) {
   const inputRef = useRef(null);
   const [arrastando, setArrastando] = useState(false);
+  const [lendoArquivo, setLendoArquivo] = useState(false);
   const [nomeArquivo, setNomeArquivo] = useState('');
   const [transacoes, setTransacoes] = useState([]);
   const [direcao, setDirecao] = useState('a_receber');
@@ -57,11 +73,51 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
 
   async function processarArquivo(file) {
     if (!file) return;
+    const nome = String(file.name || '').toLowerCase();
+    const ehPdf = nome.endsWith('.pdf') || file.type === 'application/pdf';
+
+    if (ehPdf) {
+      if (file.size > 5 * 1024 * 1024) {
+        toast.error('O extrato PDF deve ter no máximo 5 MB.');
+        return;
+      }
+      setLendoArquivo(true);
+      try {
+        const arquivo_base64 = await lerArquivoBase64(file);
+        const { data, error } = await supabase.functions.invoke('consultar-emails-outlook', {
+          body: {
+            modo: 'ler_extrato_pdf',
+            arquivo_base64,
+            nome_arquivo: file.name,
+          },
+        });
+        if (error || data?.erro) {
+          toast.error(data?.erro || error?.message || 'Não consegui ler o extrato PDF agora.');
+          return;
+        }
+        const txs = normalizarTransacoesExtrato(data?.transacoes || []);
+        if (txs.length === 0) {
+          toast.error('Nenhuma movimentação encontrada no PDF. Verifique se o arquivo é um extrato bancário legível.');
+          return;
+        }
+        setNomeArquivo(file.name);
+        setTransacoes(txs);
+        inicializarSelecoes(txs, direcao);
+        toast.success(`${txs.length} lançamento(s) extraído(s) do PDF "${file.name}"!`);
+      } catch (err) {
+        console.error('Erro ao ler extrato PDF:', err);
+        toast.error('Não consegui processar o extrato PDF.');
+      } finally {
+        setLendoArquivo(false);
+      }
+      return;
+    }
+
     try {
       const conteudo = await lerArquivoExtrato(file);
       const txs = parsearExtratoBancario(file.name, conteudo);
       if (txs.length === 0) {
-        toast.error('Nenhuma transação encontrada no arquivo. Verifique se é um extrato OFX ou CSV válido.');
+        toast.error('Nenhuma transação encontrada no arquivo. Verifique se é um extrato PDF, OFX ou CSV válido.');
         return;
       }
       setNomeArquivo(file.name);
@@ -152,9 +208,9 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
               <FileSpreadsheet className="h-5 w-5" />
             </span>
             <div>
-              <h3 className="text-base font-semibold text-ink">Conciliar Extrato Bancário (OFX / CSV)</h3>
+              <h3 className="text-base font-semibold text-ink">Conciliar Extrato Bancário (PDF / OFX / CSV)</h3>
               <p className="text-xs text-slate-500">
-                Processamento 100% local no navegador — seu extrato não é enviado para nenhum servidor.
+                OFX e CSV rodam 100% local no navegador; PDF usa leitura inteligente via IA sem armazenar o arquivo.
               </p>
             </div>
           </div>
@@ -196,9 +252,9 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
             </div>
 
             {nomeArquivo && (
-              <Button size="sm" variant="secondary" onClick={() => inputRef.current?.click()}>
-                <Upload className="h-3.5 w-3.5" />
-                Trocar arquivo
+              <Button size="sm" variant="secondary" disabled={lendoArquivo} onClick={() => inputRef.current?.click()}>
+                {lendoArquivo ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                {lendoArquivo ? 'Lendo PDF...' : 'Trocar arquivo'}
               </Button>
             )}
           </div>
@@ -206,7 +262,7 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
           <input
             ref={inputRef}
             type="file"
-            accept=".ofx,.csv,.txt"
+            accept=".pdf,.ofx,.csv,.txt"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -215,7 +271,15 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
             }}
           />
 
-          {transacoes.length === 0 ? (
+          {lendoArquivo ? (
+            <div className="flex w-full flex-col items-center justify-center rounded-2xl border border-brand-200 bg-brand-50/40 px-6 py-12 text-center">
+              <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
+              <p className="mt-3 text-sm font-semibold text-ink">Lendo extrato PDF com IA...</p>
+              <p className="mt-1 text-xs text-slate-500">
+                Identificando créditos, débitos, datas e descrições. Isso leva alguns segundos.
+              </p>
+            </div>
+          ) : transacoes.length === 0 ? (
             <button
               type="button"
               onClick={() => inputRef.current?.click()}
@@ -241,7 +305,7 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
                 Arraste seu extrato aqui ou clique para selecionar
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Aceita arquivos <strong>.ofx</strong>, <strong>.csv</strong> ou <strong>.txt</strong> (Itaú, Bradesco, Santander, BB, Inter, Nubank, Sicoob, Cora…)
+                Aceita arquivos <strong>.pdf</strong> (até 5 MB), <strong>.ofx</strong>, <strong>.csv</strong> ou <strong>.txt</strong> (Itaú, Bradesco, Santander, BB, Inter, Nubank, Sicoob, Cora…)
               </p>
             </button>
           ) : (
@@ -410,7 +474,7 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
             {nomeArquivo ? (
               <>Arquivo: <strong className="text-ink">{nomeArquivo}</strong></>
             ) : (
-              'Selecione um arquivo OFX ou CSV para iniciar'
+              'Selecione um arquivo PDF, OFX ou CSV para iniciar'
             )}
           </p>
           <div className="flex items-center gap-2">
