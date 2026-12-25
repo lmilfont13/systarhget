@@ -156,6 +156,27 @@ TOTAL ENTRADAS 600,00
     expect(txs[0]).toMatchObject({ data: '2026-12-15', valor: 600, tipo: 'CREDIT' });
     expect(txs[1]).toMatchObject({ data: '2026-12-16', valor: -210.5, tipo: 'DEBIT' });
   });
+  it('interpreta extrato agrupado por data estilo Nubank PJ (Total de entradas / saídas)', () => {
+    const texto = `
+Saldo do dia 3.935,99
+23 DEZ 2026 Total de entradas + 7.045,00
+Transferência Recebida TOP SERVICE SERVICOS E SISTEMA - 00.973.749 7.045,00
+/0001-15 - ITAÚ UNIBANCO S.A. (0341) Agência:
+8139 Conta: 1579-9
+Total de saídas - 200,00
+Pagamento efetuado ENERGIA 200,00
+`;
+    const txs = parsearTextoExtratoPdf(texto);
+    expect(txs).toHaveLength(2);
+    expect(txs[0].data).toBe('2026-12-23');
+    expect(txs[0].valor).toBe(7045);
+    expect(txs[0].tipo).toBe('CREDIT');
+    expect(txs[0].descricao).toContain('TOP SERVICE');
+    expect(txs[0].descricao).toContain('ITAÚ UNIBANCO');
+    expect(txs[1].data).toBe('2026-12-23');
+    expect(txs[1].valor).toBe(-200);
+    expect(txs[1].tipo).toBe('DEBIT');
+  });
 });
 
 describe('normalizarTransacoesExtrato', () => {
@@ -224,5 +245,31 @@ describe('conciliarExtratoComDespesas', () => {
     expect(resPagar.conciliados).toHaveLength(1);
     expect(resPagar.conciliados[0].despesa.id).toBe('d4');
     expect(resPagar.conciliados[0].confianca).toBe('alta');
+  });
+
+  it('reconhece despesa já recebida como jaConciliados sem duplicar baixa', () => {
+    const txs = [
+      { id: 'nub-1', data: '2026-12-23', valor: 7045, descricao: 'Transferência Recebida TOP SERVICE SERVICOS E SISTEMA', tipo: 'CREDIT' },
+    ];
+    const despesas = [
+      {
+        id: 'nd-5384',
+        direcao: 'a_receber',
+        status: 'recebido',
+        empresa_nome: 'GPS / TRADE TALENTOS',
+        numero_documento: '0005384',
+        titulo: 'ND 5384 - Comissão de Base',
+        valor: 7045,
+        valor_recebido: 7045,
+        data_recebimento: '2026-12-24',
+      },
+    ];
+    const res = conciliarExtratoComDespesas(txs, despesas, { direcao: 'a_receber' });
+    expect(res.conciliados).toHaveLength(0);
+    expect(res.semMatch).toHaveLength(0);
+    expect(res.jaConciliados).toHaveLength(1);
+    expect(res.jaConciliados[0].despesa.id).toBe('nd-5384');
+    expect(res.jaConciliados[0].jaRecebido).toBe(true);
+    expect(res.totalValorJaConciliado).toBe(7045);
   });
 });

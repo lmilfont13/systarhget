@@ -367,9 +367,16 @@ function extrairValoresDaLinha(texto) {
   return achados;
 }
 
+const REGEX_RUIDO_PDF =
+  /^(pagina\s+\d+|emitido\s+em|ouvidoria|sac\b|central\s+de\s+atendimento|cnpj\s*:?\s*\d|extrato\s+gerado|nao\s+se\s+preocupe|tem\s+alguma\s+duvida|nu\s+pagamentos|nu\s+financeira|cpf\/cnpj|agencia\s+\d)/i;
+
+const REGEX_SECAO_ENTRADAS = /\btotal\s+(?:de\s+)?entradas\b/i;
+const REGEX_SECAO_SAIDAS = /\btotal\s+(?:de\s+)?saidas\b/i;
+
 /**
  * Faz o parse local de texto extraído de extratos bancários brasileiros em PDF
- * (Itaú, Bradesco, Santander, BB, Caixa, Inter, Nubank, Sicoob, Cora etc.).
+ * (Itaú, Bradesco, Santander, BB, Caixa, Inter, Nubank PJ/PF, Sicoob, Cora etc.).
+ * Suporta tanto linhas com data individual quanto blocos agrupados por data.
  */
 export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
   const bruto = String(texto || '');
@@ -382,47 +389,33 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
     .filter(Boolean);
 
   const transacoes = [];
-  for (let i = 0; i < linhas.length; i += 1) {
-    const linha = linhas[i];
-    const cab = extrairDataInicioLinha(linha, anoPadrao);
-    if (!cab) continue;
+  let dataAtual = '';
+  let secaoTipo = null; // 'CREDIT' | 'DEBIT' | null
 
-    let corpo = cab.resto;
-    let valores = extrairValoresDaLinha(corpo);
-
-    // Suporte a linha de continuação (quando o valor está na linha seguinte)
-    if (valores.length === 0 && i + 1 < linhas.length) {
-      const prox = linhas[i + 1];
-      if (!extrairDataInicioLinha(prox, anoPadrao)) {
-        const valsProx = extrairValoresDaLinha(prox);
-        if (valsProx.length > 0) {
-          corpo = `${corpo} ${prox}`.trim();
-          valores = valsProx;
-          i += 1;
-        }
-      }
-    }
-
-    if (valores.length === 0) continue;
-
+  const registrarTransacao = (dataUso, corpoBruto, valores, tipoDefault) => {
     // Se houver 2+ colunas de moeda (ex.: Valor + Saldo), pega a penúltima (valor da transação)
     const escolhido = valores.length >= 2 ? valores[valores.length - 2] : valores[0];
 
-    // Remove os valores numéricos finais e limpa a descrição
-    let descricao = corpo.slice(0, escolhido.index).trim();
+    let descricao = corpoBruto.slice(0, escolhido.index).trim();
     if (!descricao) {
-      descricao = corpo.slice(escolhido.end).trim();
+      descricao = corpoBruto.slice(escolhido.end).trim();
     }
     descricao = descricao.replace(/\s+[-–—|]+$/, '').replace(/^[-–—|]+\s+/, '').trim();
     if (!descricao) descricao = 'Movimentação bancária';
 
     const descNorm = normalizarTexto(descricao);
-    if (REGEX_LINHA_SALDO.test(descNorm)) continue;
+    if (REGEX_LINHA_SALDO.test(descNorm)) return false;
 
     let valor = escolhido.valor;
     let tipo = escolhido.sinalExplicito;
     if (!tipo) {
-      if (REGEX_DEBITO_DESC.test(descNorm) && !REGEX_CREDITO_DESC.test(descNorm)) {
+      if (tipoDefault === 'DEBIT') {
+        tipo = 'DEBIT';
+        valor = -Math.abs(valor);
+      } else if (tipoDefault === 'CREDIT') {
+        tipo = 'CREDIT';
+        valor = Math.abs(valor);
+      } else if (REGEX_DEBITO_DESC.test(descNorm) && !REGEX_CREDITO_DESC.test(descNorm)) {
         tipo = 'DEBIT';
         valor = -Math.abs(valor);
       } else if (REGEX_CREDITO_DESC.test(descNorm) && !REGEX_DEBITO_DESC.test(descNorm)) {
@@ -433,15 +426,92 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
       }
     }
 
-    if (valor === 0) continue;
+    if (valor === 0) return false;
 
     transacoes.push({
-      id: `pdf-${cab.data}-${transacoes.length}`,
-      data: cab.data,
+      id: `pdf-${dataUso}-${transacoes.length}`,
+      data: dataUso,
       valor,
-      descricao,
+      descricao: descricao.slice(0, 180),
       tipo,
     });
+    return true;
+  };
+
+  for (let i = 0; i < linhas.length; i += 1) {
+    const linha = linhas[i];
+    const cab = extrairDataInicioLinha(linha, anoPadrao);
+
+    if (cab) {
+      dataAtual = cab.data;
+      secaoTipo = null;
+      const resto = cab.resto;
+      const restoNorm = normalizarTexto(resto);
+
+      if (!resto) continue;
+      if (REGEX_SECAO_ENTRADAS.test(restoNorm)) {
+        secaoTipo = 'CREDIT';
+        continue;
+      }
+      if (REGEX_SECAO_SAIDAS.test(restoNorm)) {
+        secaoTipo = 'DEBIT';
+        continue;
+      }
+      if (REGEX_LINHA_SALDO.test(restoNorm)) {
+        secaoTipo = null;
+        continue;
+      }
+
+      let corpo = resto;
+      let valores = extrairValoresDaLinha(corpo);
+
+      // Suporte a linha de continuação (quando o valor está na linha seguinte)
+      if (valores.length === 0 && i + 1 < linhas.length) {
+        const prox = linhas[i + 1];
+        if (!extrairDataInicioLinha(prox, anoPadrao) && !REGEX_LINHA_SALDO.test(normalizarTexto(prox))) {
+          const valsProx = extrairValoresDaLinha(prox);
+          if (valsProx.length > 0) {
+            corpo = `${corpo} ${prox}`.trim();
+            valores = valsProx;
+            i += 1;
+          }
+        }
+      }
+
+      if (valores.length > 0) {
+        registrarTransacao(dataAtual, corpo, valores, null);
+      }
+      continue;
+    }
+
+    // Linhas sem data inicial (formato agrupado por data, ex.: Nubank PJ/PF, Inter, Cora)
+    const linhaNorm = normalizarTexto(linha);
+    if (REGEX_SECAO_ENTRADAS.test(linhaNorm)) {
+      secaoTipo = 'CREDIT';
+      continue;
+    }
+    if (REGEX_SECAO_SAIDAS.test(linhaNorm)) {
+      secaoTipo = 'DEBIT';
+      continue;
+    }
+    if (REGEX_LINHA_SALDO.test(linhaNorm)) {
+      secaoTipo = null;
+      continue;
+    }
+    if (!dataAtual || REGEX_RUIDO_PDF.test(linhaNorm)) {
+      continue;
+    }
+
+    const valoresSemData = extrairValoresDaLinha(linha);
+    if (valoresSemData.length > 0) {
+      registrarTransacao(dataAtual, linha, valoresSemData, secaoTipo);
+    } else if (transacoes.length > 0 && transacoes[transacoes.length - 1].data === dataAtual) {
+      // Anexa continuação da descrição (CNPJ, banco, agência/conta)
+      const ultima = transacoes[transacoes.length - 1];
+      if (ultima.descricao.length < 180) {
+        ultima.descricao = `${ultima.descricao} ${linha}`.replace(/\s+/g, ' ').trim().slice(0, 180);
+      }
+    }
   }
 
   return transacoes;
@@ -514,7 +584,8 @@ function diffDiasAbs(isoA, isoB) {
 }
 
 /**
- * Casa transações do extrato bancário com despesas em aberto (matching 1-para-1 guloso).
+ * Casa transações do extrato bancário com despesas em aberto (`conciliados`)
+ * e também identifica transações que já correspondem a despesas liquidadas (`jaConciliados`).
  */
 export function conciliarExtratoComDespesas(
   transacoes = [],
@@ -529,55 +600,78 @@ export function conciliarExtratoComDespesas(
     return (Number(d.valor) || 0) > 0;
   });
 
+  const recebidas = (despesas || []).filter((d) => {
+    if (!d || d.status !== 'recebido') return false;
+    const dirDesp = d.direcao === 'a_pagar' ? 'a_pagar' : 'a_receber';
+    if (dirDesp !== direcao) return false;
+    return (Number(d.valor_recebido) || Number(d.valor) || 0) > 0;
+  });
+
   const txsFiltradas = (transacoes || []).filter((t) => {
     if (!t || !Number.isFinite(t.valor) || t.valor === 0) return false;
     return direcao === 'a_receber' ? t.valor > 0 : t.valor < 0;
   });
 
-  const candidatos = [];
+  const pontuarCandidato = (tx, d, valorAlvo, qtdCompativeis, incluirProximidadeData = false) => {
+    const descNorm = normalizarTexto(tx.descricao);
+    const descDig = soDigitos(tx.descricao);
+    let score = 0;
+    const motivos = [];
 
+    const docDig = soDigitos(d.numero_documento);
+    const docSemZeros = docDig.replace(/^0+/, '') || docDig;
+    if (docSemZeros.length >= 3 && (descDig.includes(docSemZeros) || descNorm.includes(docSemZeros))) {
+      score += 50;
+      motivos.push(`Doc. ${d.numero_documento}`);
+    }
+
+    const tokens = tokensEmpresa(d);
+    const tokenHit = tokens.find((tok) => descNorm.includes(tok));
+    if (tokenHit) {
+      score += 30;
+      motivos.push(`Cliente (${tokenHit.toUpperCase()})`);
+    }
+
+    if (qtdCompativeis === 1) {
+      score += 20;
+      motivos.push(incluirProximidadeData ? 'Valor único confirmado' : 'Valor único em aberto');
+    }
+
+    const refData = incluirProximidadeData
+      ? (d.data_recebimento || d.data_programada || d.data_vencimento || d.data_lancamento || '')
+      : (d.data_programada || d.data_vencimento || d.data_lancamento || '');
+    const diffDias = diffDiasAbs(tx.data, refData);
+
+    if (incluirProximidadeData && diffDias <= 5) {
+      score += 15;
+      motivos.push('Data próxima');
+    }
+
+    return {
+      score,
+      diffDias,
+      valorAlvo,
+      motivos: motivos.length > 0 ? motivos : ['Valor exato'],
+    };
+  };
+
+  // Passada 1: despesas em aberto (prontas para baixa)
+  const candidatos = [];
   for (let ti = 0; ti < txsFiltradas.length; ti += 1) {
     const tx = txsFiltradas[ti];
     const valorTx = Math.abs(tx.valor);
-    const descNorm = normalizarTexto(tx.descricao);
-    const descDig = soDigitos(tx.descricao);
-
     const compativeis = abertas.filter((d) => Math.abs((Number(d.valor) || 0) - valorTx) <= tolerancia);
     if (compativeis.length === 0) continue;
 
     for (const d of compativeis) {
-      let score = 0;
-      const motivos = [];
-
-      const docDig = soDigitos(d.numero_documento);
-      const docSemZeros = docDig.replace(/^0+/, '') || docDig;
-      if (docSemZeros.length >= 3 && (descDig.includes(docSemZeros) || descNorm.includes(docSemZeros))) {
-        score += 50;
-        motivos.push(`Doc. ${d.numero_documento}`);
-      }
-
-      const tokens = tokensEmpresa(d);
-      const tokenHit = tokens.find((tok) => descNorm.includes(tok));
-      if (tokenHit) {
-        score += 30;
-        motivos.push(`Cliente (${tokenHit.toUpperCase()})`);
-      }
-
-      if (compativeis.length === 1) {
-        score += 20;
-        motivos.push('Valor único em aberto');
-      }
-
-      const refData = d.data_programada || d.data_vencimento || d.data_lancamento || '';
-      const diffDias = diffDiasAbs(tx.data, refData);
-
+      const p = pontuarCandidato(tx, d, Number(d.valor) || 0, compativeis.length, false);
       candidatos.push({
         txIdx: ti,
         tx,
         despesa: d,
-        score,
-        diffDias,
-        motivos: motivos.length > 0 ? motivos : ['Valor exato'],
+        score: p.score,
+        diffDias: p.diffDias,
+        motivos: p.motivos,
       });
     }
   }
@@ -604,13 +698,64 @@ export function conciliarExtratoComDespesas(
     });
   }
 
+  // Passada 2: transações restantes vs despesas já recebidas/conciliadas
+  const candRecebidas = [];
+  for (let ti = 0; ti < txsFiltradas.length; ti += 1) {
+    if (txsUsadas.has(ti)) continue;
+    const tx = txsFiltradas[ti];
+    const valorTx = Math.abs(tx.valor);
+    const compativeis = recebidas.filter((d) => {
+      const valRec = Number(d.valor_recebido) || Number(d.valor) || 0;
+      return Math.abs(valRec - valorTx) <= tolerancia;
+    });
+    if (compativeis.length === 0) continue;
+
+    for (const d of compativeis) {
+      const valRec = Number(d.valor_recebido) || Number(d.valor) || 0;
+      const p = pontuarCandidato(tx, d, valRec, compativeis.length, true);
+      candRecebidas.push({
+        txIdx: ti,
+        tx,
+        despesa: d,
+        score: p.score,
+        diffDias: p.diffDias,
+        motivos: p.motivos,
+      });
+    }
+  }
+
+  candRecebidas.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.diffDias - b.diffDias;
+  });
+
+  const recUsadas = new Set();
+  const jaConciliados = [];
+
+  for (const c of candRecebidas) {
+    if (txsUsadas.has(c.txIdx) || recUsadas.has(c.despesa.id)) continue;
+    txsUsadas.add(c.txIdx);
+    recUsadas.add(c.despesa.id);
+    jaConciliados.push({
+      transacao: c.tx,
+      despesa: c.despesa,
+      score: c.score,
+      confianca: c.score >= 20 ? 'alta' : 'media',
+      motivos: c.motivos,
+      jaRecebido: true,
+    });
+  }
+
   const semMatch = txsFiltradas.filter((_, idx) => !txsUsadas.has(idx));
   const totalValorSugerido = conciliados.reduce((acc, item) => acc + Math.abs(item.transacao.valor), 0);
+  const totalValorJaConciliado = jaConciliados.reduce((acc, item) => acc + Math.abs(item.transacao.valor), 0);
 
   return {
     conciliados,
+    jaConciliados,
     semMatch,
     totalTransacoes: txsFiltradas.length,
     totalValorSugerido,
+    totalValorJaConciliado,
   };
 }

@@ -380,33 +380,39 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
                   <p className="text-[11px] text-slate-500">Transações</p>
                   <p className="mt-0.5 text-lg font-semibold text-ink tabular-nums">{resultado.totalTransacoes}</p>
                 </div>
+                <div className="rounded-xl border border-brand-200 bg-brand-50/50 p-3">
+                  <p className="text-[11px] text-brand-800">Prontas p/ baixa</p>
+                  <p className="mt-0.5 text-lg font-semibold text-brand-950 tabular-nums">{resultado.conciliados.length}</p>
+                  {resultado.totalValorSugerido > 0 && (
+                    <p className="text-[10px] text-brand-700 tabular-nums">{formatarMoeda(resultado.totalValorSugerido)}</p>
+                  )}
+                </div>
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
-                  <p className="text-[11px] text-emerald-800">Conciliadas</p>
-                  <p className="mt-0.5 text-lg font-semibold text-emerald-950 tabular-nums">{resultado.conciliados.length}</p>
+                  <p className="text-[11px] text-emerald-800">Já conciliadas</p>
+                  <p className="mt-0.5 text-lg font-semibold text-emerald-950 tabular-nums">{(resultado.jaConciliados || []).length}</p>
+                  {resultado.totalValorJaConciliado > 0 && (
+                    <p className="text-[10px] text-emerald-700 tabular-nums">{formatarMoeda(resultado.totalValorJaConciliado)}</p>
+                  )}
                 </div>
                 <div className="rounded-xl border border-line-soft bg-white p-3">
                   <p className="text-[11px] text-slate-500">Sem match</p>
                   <p className="mt-0.5 text-lg font-semibold text-slate-700 tabular-nums">{resultado.semMatch.length}</p>
                 </div>
-                <div className="rounded-xl border border-brand-200 bg-brand-50/50 p-3">
-                  <p className="text-[11px] text-brand-800">Valor sugerido</p>
-                  <p className="mt-0.5 text-lg font-semibold text-brand-950 tabular-nums">
-                    {formatarMoeda(resultado.totalValorSugerido)}
-                  </p>
-                </div>
               </div>
 
-              {resultado.conciliados.length === 0 ? (
+              {resultado.conciliados.length === 0 && (resultado.jaConciliados || []).length === 0 ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-xs text-amber-900">
                   <div className="flex items-center gap-2 font-medium">
                     <AlertCircle className="h-4 w-4 shrink-0" />
-                    Nenhuma despesa em aberto coincidiu com os valores deste extrato.
+                    Nenhuma despesa coincidiu com os valores deste extrato.
                   </div>
                   <p className="mt-1 opacity-85">
-                    Confira se o tipo ({direcao === 'a_receber' ? 'Recebimentos' : 'Pagamentos'}) está correto ou se os lançamentos já foram baixados.
+                    Confira se o tipo ({direcao === 'a_receber' ? 'Recebimentos' : 'Pagamentos'}) está correto ou se os lançamentos ainda não foram cadastrados.
                   </p>
                 </div>
-              ) : (
+              ) : null}
+
+              {resultado.conciliados.length > 0 && (
                 <div className="overflow-x-auto rounded-xl border border-line-soft">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-line-soft bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
@@ -503,6 +509,66 @@ export default function ModalConciliarExtrato({ despesas = [], onClose, onConcil
                       })}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {(resultado.jaConciliados || []).length > 0 && (
+                <div className="overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50/25">
+                  <div className="flex items-center justify-between border-b border-emerald-200/80 bg-emerald-50/80 px-4 py-2.5 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      Já recebidas e conciliadas no extrato ({resultado.jaConciliados.length})
+                    </span>
+                    <span className="font-semibold text-emerald-800 tabular-nums">
+                      {formatarMoeda(resultado.totalValorJaConciliado)}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-emerald-100 bg-white/60 text-[10px] uppercase tracking-wider text-emerald-800/80">
+                        <tr>
+                          <th className="px-4 py-2">Transação no extrato</th>
+                          <th className="px-3 py-2 text-right">Valor</th>
+                          <th className="px-4 py-2">Lançamento confirmado</th>
+                          <th className="px-4 py-2 text-right">Situação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-emerald-100/80">
+                        {resultado.jaConciliados.map((item) => (
+                          <tr key={`ja-${item.transacao.id}`} className="bg-white/70">
+                            <td className="px-4 py-2.5 align-top">
+                              <p className="font-medium text-ink">{item.transacao.descricao}</p>
+                              <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
+                                {item.transacao.data ? formatarDataBr(item.transacao.data) : 'Sem data'}
+                                {item.motivos?.length ? ` · ${item.motivos.join(', ')}` : ''}
+                              </p>
+                            </td>
+                            <td className="px-3 py-2.5 align-top text-right font-semibold text-emerald-900 tabular-nums whitespace-nowrap">
+                              {formatarMoeda(Math.abs(item.transacao.valor))}
+                            </td>
+                            <td className="px-4 py-2.5 align-top">
+                              <p className="font-medium text-ink">
+                                {item.despesa.empresa_nome ? `${item.despesa.empresa_nome} — ` : ''}
+                                {item.despesa.titulo}
+                              </p>
+                              {item.despesa.numero_documento && (
+                                <p className="mt-0.5 text-[11px] text-slate-400">
+                                  Doc. {item.despesa.numero_documento}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 align-top text-right whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Conciliado
+                                {item.despesa.data_recebimento ? ` · ${formatarDataBr(item.despesa.data_recebimento)}` : ''}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 
