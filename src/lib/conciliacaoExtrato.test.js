@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   conciliarExtratoComDespesas,
+  foiConciliadaNoExtrato,
   normalizarTransacoesExtrato,
   parsearCsvExtrato,
   parsearExtratoBancario,
@@ -191,6 +192,27 @@ Transferência Recebida TOP SERVICE SERVICOS E SISTEMA - 00.973.749
     expect(txs[0].tipo).toBe('CREDIT');
     expect(txs[0].descricao).toContain('TOP SERVICE');
   });
+
+  it('normaliza decimal fragmentado, ignora total em linha seguinte e une movimento Nubank em 3 linhas', () => {
+    const texto = `
+23 DEZ 2026 Total de entradas
++ 7.045 ,00
+Transferência Recebida
+TOP SERVICE SERVICOS E SISTEMA - 00.973.749/0001-15
+7.045 ,00
+Total de saídas
+- 505,60
+Pagamento de boleto efetuado
+OPEN HOUSE COWORKING
+505,60
+`;
+    const txs = parsearTextoExtratoPdf(texto);
+    expect(txs).toHaveLength(2);
+    expect(txs[0]).toMatchObject({ data: '2026-12-23', valor: 7045, tipo: 'CREDIT' });
+    expect(txs[0].descricao).toContain('TOP SERVICE');
+    expect(txs[1]).toMatchObject({ data: '2026-12-23', valor: -505.6, tipo: 'DEBIT' });
+    expect(txs[1].descricao).toContain('OPEN HOUSE');
+  });
 });
 
 describe('normalizarTransacoesExtrato', () => {
@@ -285,5 +307,77 @@ describe('conciliarExtratoComDespesas', () => {
     expect(res.jaConciliados[0].despesa.id).toBe('nd-5384');
     expect(res.jaConciliados[0].jaRecebido).toBe(true);
     expect(res.totalValorJaConciliado).toBe(7045);
+  });
+
+  it('reconcilia créditos e débitos juntos em direcao="todos", incluindo jaConciliados', () => {
+    const txs = [
+      { id: 't-in-1', data: '2026-12-23', valor: 7045, descricao: 'Transferência Recebida TOP SERVICE', tipo: 'CREDIT' },
+      { id: 't-out-1', data: '2026-12-10', valor: -505.6, descricao: 'Pagamento de boleto OPEN HOUSE', tipo: 'DEBIT' },
+      { id: 't-out-2', data: '2026-12-11', valor: -99.9, descricao: 'TARIFA AVULSA', tipo: 'DEBIT' },
+    ];
+    const despesas = [
+      { id: 'nd-5384', direcao: 'a_receber', status: 'recebido', empresa_nome: 'GPS', numero_documento: '0005384', valor: 7045, valor_recebido: 7045, data_recebimento: '2026-12-24' },
+      { id: 'oh-3912', direcao: 'a_pagar', status: 'lancado', empresa_nome: 'OPEN HOUSE COWORKING', numero_documento: '3912', valor: 505.6, data_vencimento: '2026-12-10' },
+    ];
+    const res = conciliarExtratoComDespesas(txs, despesas, { direcao: 'todos' });
+    expect(res.totalTransacoes).toBe(3);
+    expect(res.conciliados).toHaveLength(1);
+    expect(res.conciliados[0].despesa.id).toBe('oh-3912');
+    expect(res.jaConciliados).toHaveLength(1);
+    expect(res.jaConciliados[0].despesa.id).toBe('nd-5384');
+    expect(res.semMatch).toHaveLength(1);
+    expect(res.semMatch[0].id).toBe('t-out-2');
+    expect(res.totalValorSugerido).toBeCloseTo(505.6, 2);
+    expect(res.totalValorJaConciliado).toBeCloseTo(7045, 2);
+  });
+
+  it('reconhece lote de 2 e 4 despesas abertas somando uma única transferência', () => {
+    const despesas = [
+      { id: 's1', direcao: 'a_receber', status: 'programado', empresa_nome: 'SHERWIN WILLIAMS', numero_documento: '5371', valor: 180, data_programada: '2026-12-07' },
+      { id: 's2', direcao: 'a_receber', status: 'programado', empresa_nome: 'SHERWIN WILLIAMS', numero_documento: '5360', valor: 108.4, data_programada: '2026-12-07' },
+      { id: 't1', direcao: 'a_receber', status: 'programado', empresa_nome: 'TIROLEZ', numero_documento: '5367', valor: 600, data_programada: '2026-12-07' },
+      { id: 'w1', direcao: 'a_receber', status: 'programado', empresa_nome: 'WELLA', numero_documento: '5372', valor: 25, data_programada: '2026-12-07' },
+    ];
+
+    const res2 = conciliarExtratoComDespesas(
+      [{ id: 'pix-sw', data: '2026-12-08', valor: 288.4, descricao: 'PIX RECEBIDO EVER', tipo: 'CREDIT' }],
+      despesas,
+      { direcao: 'a_receber' },
+    );
+    expect(res2.conciliados).toHaveLength(1);
+    expect(res2.conciliados[0].ehLote).toBe(true);
+    expect(res2.conciliados[0].despesas.map((d) => d.id).sort()).toEqual(['s1', 's2']);
+    expect(res2.conciliados[0].confianca).toBe('alta');
+
+    const res4 = conciliarExtratoComDespesas(
+      [{ id: 'pix-4', data: '2026-12-08', valor: 913.4, descricao: 'TED RECEBIDA EVER', tipo: 'CREDIT' }],
+      despesas,
+      { direcao: 'a_receber' },
+    );
+    expect(res4.conciliados).toHaveLength(1);
+    expect(res4.conciliados[0].ehLote).toBe(true);
+    expect(res4.conciliados[0].despesas).toHaveLength(4);
+    expect(res4.conciliados[0].confianca).toBe('alta');
+  });
+
+  it('associa despesa em aberto com valor zerado quando número de documento aparece na descrição', () => {
+    const txs = [
+      { id: 'tx-z', data: '2026-12-28', valor: 450, descricao: 'PIX RECEBIDO TIROLEZ ND 5392', tipo: 'CREDIT' },
+    ];
+    const despesas = [
+      { id: 'nd-5392', direcao: 'a_receber', status: 'lancado', empresa_nome: 'TIROLEZ', numero_documento: '0005392', valor: 0 },
+    ];
+    const res = conciliarExtratoComDespesas(txs, despesas, { direcao: 'a_receber' });
+    expect(res.conciliados).toHaveLength(1);
+    expect(res.conciliados[0].despesa.id).toBe('nd-5392');
+    expect(res.conciliados[0].ehLote).toBe(false);
+    expect(res.conciliados[0].confianca).toBe('media');
+    expect(res.conciliados[0].motivos[0]).toContain('valor em aberto zerado');
+  });
+
+  it('identifica carimbo persistido via foiConciliadaNoExtrato', () => {
+    expect(foiConciliadaNoExtrato({ observacoes: 'Conciliado via extrato (nubank.pdf) em 23/12/2026 | Nota' })).toBe(true);
+    expect(foiConciliadaNoExtrato({ observacoes: 'Pago via PIX sem registro' })).toBe(false);
+    expect(foiConciliadaNoExtrato(null)).toBe(false);
   });
 });

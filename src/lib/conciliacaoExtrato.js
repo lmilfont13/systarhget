@@ -255,10 +255,17 @@ const REGEX_LINHA_SALDO =
   /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|bloqueado|total|inicial|em\s+conta|cc)|sdo\s+(ant|atual|disp)|subtotal|total\s+(geral|entradas|saidas|creditos|debitos|do\s+mes|periodo)|limite\s+(de\s+credito|disponivel|cheque))\b/i;
 
 const REGEX_DEBITO_DESC =
-  /\b(pix\s+enviad[oa]?|pix\s+debit[oa]?|pix\s+trans\w*|ted\s+enviad[oa]?|doc\s+enviad[oa]?|transferencia\s+enviad[oa]?|transf\.?\s+enviad[oa]?|pagamento|pagto|pgto|boleto\s+pago|tarifa|debito|saque|compra|iof|juros|anuidade|mensalidade|fatura\s+cartao)\b/i;
+  /\b(pix\s+env\w*|pix\s+debit[oa]?|pix\s+trans\w*|ted\s+env\w*|doc\s+enviad[oa]?|transferencia\s+enviad[oa]?|transf\.?\s+enviad[oa]?|pagamento|pagto|pgto|boleto\s+pago|tarifa|debito|saque|compra|iof|juros|anuidade|mensalidade|fatura(\s+cartao)?|aplicacao|cobranca|imposto|darf|das|fgts|inss)\b/i;
 
 const REGEX_CREDITO_DESC =
-  /\b(pix\s+recebid[oa]?|pix\s+cred\w*|ted\s+recebid[oa]?|doc\s+recebid[oa]?|transferencia\s+recebid[oa]?|transf\.?\s+recebid[oa]?|deposito|credito|resgate|estorno|devolucao|recebimento|rendimento)\b/i;
+  /\b(pix\s+rec\w*|pix\s+cred\w*|ted\s+rec\w*|doc\s+recebid[oa]?|transferencia\s+recebid[oa]?|transf\.?\s+recebid[oa]?|reembolso\s+receb\w*|deposito|credito|resgate|estorno|devolucao|recebimento|rendimento)\b/i;
+
+/**
+ * Verifica se a despesa já possui carimbo persistido de conciliação via extrato bancário.
+ */
+export function foiConciliadaNoExtrato(despesa) {
+  return /conciliado\s+via\s+extrato/i.test(String(despesa?.observacoes || ''));
+}
 
 const MESES_CAB_PDF = {
   janeiro: 1, jan: 1, fevereiro: 2, fev: 2, marco: 3, mar: 3, abril: 4, abr: 4,
@@ -401,7 +408,9 @@ function extrairDataEmQualquerPosicao(linha, anoPadrao) {
  * Suporta tanto linhas com data individual quanto blocos agrupados por data.
  */
 export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
-  const bruto = String(texto || '').replace(/\u00A0/g, ' ');
+  const bruto = String(texto || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/(\d)\s+,\s*(\d{2})\b/g, '$1,$2');
   if (!bruto.trim()) return [];
 
   const anoPadrao = inferirAnoExtrato(bruto, referencia);
@@ -413,6 +422,7 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
   const transacoes = [];
   let dataAtual = '';
   let secaoTipo = null; // 'CREDIT' | 'DEBIT' | null
+  let pularProxValorSozinho = false;
 
   const registrarTransacao = (dataUso, corpoBruto, valores, tipoDefault) => {
     // Se houver 2+ colunas de moeda (ex.: Valor + Saldo), pega a penúltima (valor da transação)
@@ -471,20 +481,24 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
     if (cab) {
       dataAtual = cab.data;
       secaoTipo = null;
+      pularProxValorSozinho = false;
       const resto = cab.resto;
       const restoNorm = normalizarTexto(resto);
 
       if (!resto) continue;
       if (REGEX_SECAO_ENTRADAS.test(restoNorm)) {
         secaoTipo = 'CREDIT';
+        if (extrairValoresDaLinha(resto).length === 0) pularProxValorSozinho = true;
         continue;
       }
       if (REGEX_SECAO_SAIDAS.test(restoNorm)) {
         secaoTipo = 'DEBIT';
+        if (extrairValoresDaLinha(resto).length === 0) pularProxValorSozinho = true;
         continue;
       }
       if (REGEX_LINHA_SALDO.test(restoNorm)) {
         secaoTipo = null;
+        if (extrairValoresDaLinha(resto).length === 0) pularProxValorSozinho = true;
         continue;
       }
 
@@ -510,21 +524,30 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
     }
 
     // Linhas sem data inicial (formato agrupado por data, ex.: Nubank PJ/PF, Inter, Cora)
+    if (pularProxValorSozinho && REGEX_SO_MOEDA.test(linha)) {
+      pularProxValorSozinho = false;
+      continue;
+    }
+    pularProxValorSozinho = false;
+
     const linhaNorm = normalizarTexto(linha);
     if (REGEX_SECAO_ENTRADAS.test(linhaNorm)) {
       const dtMeio = extrairDataEmQualquerPosicao(linha, anoPadrao);
       if (dtMeio) dataAtual = dtMeio;
       secaoTipo = 'CREDIT';
+      if (extrairValoresDaLinha(linha).length === 0) pularProxValorSozinho = true;
       continue;
     }
     if (REGEX_SECAO_SAIDAS.test(linhaNorm)) {
       const dtMeio = extrairDataEmQualquerPosicao(linha, anoPadrao);
       if (dtMeio) dataAtual = dtMeio;
       secaoTipo = 'DEBIT';
+      if (extrairValoresDaLinha(linha).length === 0) pularProxValorSozinho = true;
       continue;
     }
     if (REGEX_LINHA_SALDO.test(linhaNorm)) {
       secaoTipo = null;
+      if (extrairValoresDaLinha(linha).length === 0) pularProxValorSozinho = true;
       continue;
     }
     if (REGEX_RUIDO_PDF.test(linhaNorm)) {
@@ -537,6 +560,43 @@ export function parsearTextoExtratoPdf(texto, referencia = new Date()) {
     if (valoresSemData.length > 0 && (dataAtual || ehExplicita)) {
       registrarTransacao(dataAtual, linha, valoresSemData, secaoTipo);
       continue;
+    }
+
+    // Movimentações quebradas em 2 ou 3 linhas (ex.: Nubank "Transferência Recebida" / descrição / valor)
+    if (valoresSemData.length === 0 && ehExplicita) {
+      const partes = [linha];
+      let achouOffset = 0;
+      for (let off = 1; off <= 2 && i + off < linhas.length; off += 1) {
+        const prox = linhas[i + off];
+        if (extrairDataInicioLinha(prox, anoPadrao)) break;
+        const proxNorm = normalizarTexto(prox);
+        if (
+          REGEX_SECAO_ENTRADAS.test(proxNorm) ||
+          REGEX_SECAO_SAIDAS.test(proxNorm) ||
+          REGEX_LINHA_SALDO.test(proxNorm) ||
+          REGEX_RUIDO_PDF.test(proxNorm)
+        ) {
+          break;
+        }
+        if (REGEX_CREDITO_DESC.test(proxNorm) || REGEX_DEBITO_DESC.test(proxNorm)) {
+          // Se a própria linha de continuação trouxer valor, só interrompe se for outro lançamento explícito sem valor
+          if (extrairValoresDaLinha(prox).length === 0) break;
+        }
+        partes.push(prox);
+        if (extrairValoresDaLinha(prox).length > 0) {
+          achouOffset = off;
+          break;
+        }
+      }
+      if (achouOffset > 0) {
+        const merged = partes.join(' ').trim();
+        const valsMerged = extrairValoresDaLinha(merged);
+        if (valsMerged.length > 0) {
+          registrarTransacao(dataAtual, merged, valsMerged, secaoTipo);
+          i += achouOffset;
+          continue;
+        }
+      }
     }
 
     // Se a próxima linha for apenas o valor monetário (quebra de linha do Nubank), mescla e registra
@@ -637,18 +697,109 @@ function diffDiasAbs(isoA, isoB) {
  * Casa transações do extrato bancário com despesas em aberto (`conciliados`)
  * e também identifica transações que já correspondem a despesas liquidadas (`jaConciliados`).
  */
-export function conciliarExtratoComDespesas(
+function buscarMelhorCombinacao(valorTx, pool, tolerancia, refDataTx) {
+  const alvoCents = Math.round(valorTx * 100);
+  const tolCents = Math.round(tolerancia * 100);
+
+  const candidatos = pool
+    .map((d) => ({ d, cents: Math.round((Number(d.valor) || 0) * 100) }))
+    .filter((x) => x.cents > 0 && x.cents < alvoCents - tolCents)
+    .sort((a, b) => b.cents - a.cents)
+    .slice(0, 28);
+
+  if (candidatos.length < 2) return null;
+
+  const n = candidatos.length;
+  // Soma de sufixo para poda rápida
+  const sufixoMax = new Array(n + 1).fill(0);
+  for (let i = n - 1; i >= 0; i -= 1) {
+    sufixoMax[i] = sufixoMax[i + 1] + candidatos[i].cents;
+  }
+
+  let melhor = null;
+  const atual = [];
+
+  const avaliar = () => {
+    const k = atual.length;
+    const empresas = new Set(
+      atual.map((d) => normalizarTexto(d.empresa_nome || d.tomador_razao || '')).filter(Boolean),
+    );
+    const todasMesmoCliente = empresas.size === 1;
+
+    const progs = new Set(
+      atual.map((d) => String(d.data_programada || '').slice(0, 10)).filter(Boolean),
+    );
+    const todasMesmaProg = progs.size === 1 && atual.every((d) => Boolean(d.data_programada));
+
+    let score = 0;
+    const labels = atual.map((d) => (d.numero_documento ? `ND ${d.numero_documento.replace(/^0+/, '') || d.numero_documento}` : (d.titulo || '').slice(0, 18)));
+    const motivos = [`Soma de ${k} lançamentos (${labels.join(' + ')})`];
+    if (todasMesmoCliente) {
+      score += 30;
+      motivos.push('Mesmo cliente');
+    }
+    if (todasMesmaProg) {
+      score += 20;
+      motivos.push('Mesma programação');
+    }
+    const bonusTamanho = k === 2 ? 12 : k === 3 ? 6 : 0;
+    const rankScore = score + bonusTamanho;
+
+    let minDiff = 9999;
+    for (const d of atual) {
+      const diff = diffDiasAbs(refDataTx, d.data_programada || d.data_vencimento || d.data_lancamento || '');
+      if (diff < minDiff) minDiff = diff;
+    }
+
+    if (
+      !melhor ||
+      rankScore > melhor.rankScore ||
+      (rankScore === melhor.rankScore && minDiff < melhor.minDiff)
+    ) {
+      melhor = {
+        despesas: [...atual],
+        score,
+        rankScore,
+        minDiff,
+        motivos,
+      };
+    }
+  };
+
+  const dfs = (startIdx, soma) => {
+    if (atual.length >= 2 && Math.abs(soma - alvoCents) <= tolCents) {
+      avaliar();
+    }
+    if (atual.length === 4 || startIdx >= n) return;
+    if (soma + sufixoMax[startIdx] < alvoCents - tolCents) return;
+
+    for (let i = startIdx; i < n; i += 1) {
+      const c = candidatos[i];
+      if (soma + c.cents > alvoCents + tolCents) continue;
+      atual.push(c.d);
+      dfs(i + 1, soma + c.cents);
+      atual.pop();
+    }
+  };
+
+  dfs(0, 0);
+  return melhor;
+}
+
+function conciliarDirecao(
   transacoes = [],
   despesas = [],
   { direcao = 'a_receber', tolerancia = 0.05 } = {},
 ) {
-  const abertas = (despesas || []).filter((d) => {
+  const abertasTodas = (despesas || []).filter((d) => {
     if (!d) return false;
     if (d.status === 'recebido' || d.status === 'cancelado') return false;
     const dirDesp = d.direcao === 'a_pagar' ? 'a_pagar' : 'a_receber';
-    if (dirDesp !== direcao) return false;
-    return (Number(d.valor) || 0) > 0;
+    return dirDesp === direcao;
   });
+
+  const abertas = abertasTodas.filter((d) => (Number(d.valor) || 0) > 0);
+  const abertasZeradas = abertasTodas.filter((d) => (Number(d.valor) || 0) === 0);
 
   const recebidas = (despesas || []).filter((d) => {
     if (!d || d.status !== 'recebido') return false;
@@ -705,7 +856,7 @@ export function conciliarExtratoComDespesas(
     };
   };
 
-  // Passada 1: despesas em aberto (prontas para baixa)
+  // Passada 1: despesas em aberto (1-para-1, prontas para baixa)
   const candidatos = [];
   for (let ti = 0; ti < txsFiltradas.length; ti += 1) {
     const tx = txsFiltradas[ti];
@@ -742,10 +893,63 @@ export function conciliarExtratoComDespesas(
     conciliados.push({
       transacao: c.tx,
       despesa: c.despesa,
+      despesas: [c.despesa],
+      ehLote: false,
       score: c.score,
       confianca: c.score >= 20 ? 'alta' : 'media',
       motivos: c.motivos,
     });
+  }
+
+  // Passada 1.5: combinação (lote de 2 a 4 despesas em aberto somando o valor da transação)
+  for (let ti = 0; ti < txsFiltradas.length; ti += 1) {
+    if (txsUsadas.has(ti)) continue;
+    const tx = txsFiltradas[ti];
+    const pool = abertas.filter((d) => !despUsadas.has(d.id));
+    const combo = buscarMelhorCombinacao(Math.abs(tx.valor), pool, tolerancia, tx.data);
+    if (!combo) continue;
+
+    txsUsadas.add(ti);
+    for (const d of combo.despesas) {
+      despUsadas.add(d.id);
+    }
+    conciliados.push({
+      transacao: tx,
+      despesa: combo.despesas[0],
+      despesas: combo.despesas,
+      ehLote: true,
+      score: combo.score,
+      confianca: combo.score >= 20 ? 'alta' : 'media',
+      motivos: combo.motivos,
+    });
+  }
+
+  // Passada 1.6: despesas em aberto com valor === 0 cujo número de documento (>= 4 dígitos) aparece na descrição
+  if (abertasZeradas.length > 0) {
+    for (let ti = 0; ti < txsFiltradas.length; ti += 1) {
+      if (txsUsadas.has(ti)) continue;
+      const tx = txsFiltradas[ti];
+      const descNorm = normalizarTexto(tx.descricao);
+      const descDig = soDigitos(tx.descricao);
+      const hit = abertasZeradas.find((d) => {
+        if (despUsadas.has(d.id)) return false;
+        const docDig = soDigitos(d.numero_documento);
+        const docSemZeros = docDig.replace(/^0+/, '') || docDig;
+        return docSemZeros.length >= 4 && (descDig.includes(docSemZeros) || descNorm.includes(docSemZeros));
+      });
+      if (!hit) continue;
+      txsUsadas.add(ti);
+      despUsadas.add(hit.id);
+      conciliados.push({
+        transacao: tx,
+        despesa: hit,
+        despesas: [hit],
+        ehLote: false,
+        score: 35,
+        confianca: 'media',
+        motivos: [`Doc. ${hit.numero_documento} (valor em aberto zerado)`],
+      });
+    }
   }
 
   // Passada 2: transações restantes vs despesas já recebidas/conciliadas
@@ -807,5 +1011,43 @@ export function conciliarExtratoComDespesas(
     totalTransacoes: txsFiltradas.length,
     totalValorSugerido,
     totalValorJaConciliado,
+  };
+}
+
+/**
+ * Casa transações do extrato bancário com despesas em aberto (`conciliados`)
+ * — incluindo lotes de 2 a 4 despesas e despesas zeradas por documento —
+ * e também identifica transações que já correspondem a despesas liquidadas (`jaConciliados`).
+ * Suporta `direcao`: `'a_receber'`, `'a_pagar'` ou `'todos'`.
+ */
+export function conciliarExtratoComDespesas(
+  transacoes = [],
+  despesas = [],
+  { direcao = 'a_receber', tolerancia = 0.05 } = {},
+) {
+  if (direcao !== 'todos') {
+    return conciliarDirecao(transacoes, despesas, { direcao, tolerancia });
+  }
+
+  const ordemTx = new Map();
+  (transacoes || []).forEach((tx, idx) => {
+    if (tx && !ordemTx.has(tx)) ordemTx.set(tx, idx);
+  });
+  const porOrdemTx = (a, b) => (ordemTx.get(a.transacao || a) ?? 999999) - (ordemTx.get(b.transacao || b) ?? 999999);
+
+  const rec = conciliarDirecao(transacoes, despesas, { direcao: 'a_receber', tolerancia });
+  const pag = conciliarDirecao(transacoes, despesas, { direcao: 'a_pagar', tolerancia });
+
+  const conciliados = [...rec.conciliados, ...pag.conciliados].sort(porOrdemTx);
+  const jaConciliados = [...rec.jaConciliados, ...pag.jaConciliados].sort(porOrdemTx);
+  const semMatch = [...rec.semMatch, ...pag.semMatch].sort(porOrdemTx);
+
+  return {
+    conciliados,
+    jaConciliados,
+    semMatch,
+    totalTransacoes: rec.totalTransacoes + pag.totalTransacoes,
+    totalValorSugerido: rec.totalValorSugerido + pag.totalValorSugerido,
+    totalValorJaConciliado: rec.totalValorJaConciliado + pag.totalValorJaConciliado,
   };
 }

@@ -27,6 +27,10 @@ export async function extrairTextoPdfLocal(file, { maxPaginas = 40 } = {}) {
           str: it.str.replace(/\u00A0/g, ' '),
           x: Array.isArray(it.transform) ? Number(it.transform[4]) || 0 : 0,
           y: Array.isArray(it.transform) ? Number(it.transform[5]) || 0 : 0,
+          width: Number(it.width) || 0,
+          fontSize: Array.isArray(it.transform)
+            ? Math.hypot(Number(it.transform[0]) || 0, Number(it.transform[1]) || 0) || 10
+            : 10,
         }));
 
       // Ordenação estritamente transitiva por Y (topo -> base)
@@ -46,7 +50,23 @@ export async function extrairTextoPdfLocal(file, { maxPaginas = 40 } = {}) {
 
       const linhasStr = linhas.map((l) => {
         l.partes.sort((a, b) => a.x - b.x);
-        return l.partes.map((part) => part.str.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+        let textoLinha = '';
+        let prev = null;
+        for (const part of l.partes) {
+          if (!prev) {
+            textoLinha += part.str.trimStart();
+          } else {
+            const gap = part.x - (prev.x + prev.width);
+            const limite = Math.max(1.2, prev.fontSize * 0.16);
+            const precisaEspaco = gap > limite || /\s$/.test(prev.str) || /^\s/.test(part.str);
+            textoLinha += precisaEspaco ? ` ${part.str.trimStart()}` : part.str;
+          }
+          prev = part;
+        }
+        return textoLinha
+          .replace(/\s+/g, ' ')
+          .replace(/(\d)\s+,\s*(\d{2})\b/g, '$1,$2')
+          .trim();
       }).filter(Boolean);
 
       if (linhasStr.length > 0) {
@@ -55,7 +75,7 @@ export async function extrairTextoPdfLocal(file, { maxPaginas = 40 } = {}) {
     }
 
     return {
-      texto: paginasTexto.join('\n').trim(),
+      texto: paginasTexto.join('\n').replace(/(\d)\s+,\s*(\d{2})\b/g, '$1,$2').trim(),
       totalPaginas: pdf.numPages || 0,
     };
   } catch (err) {

@@ -43,6 +43,7 @@ import {
 } from '../lib/despesas';
 import { PageHeader, Panel, Button } from '../components/ui';
 import ModalConciliarExtrato from '../components/ModalConciliarExtrato';
+import { foiConciliadaNoExtrato } from '../lib/conciliacaoExtrato';
 import ModalReguaCobranca from '../components/ModalReguaCobranca';
 import ModalRecorrentes from '../components/ModalRecorrentes';
 import { listarFilaReguaBanco } from '../lib/reguaCobranca';
@@ -1465,29 +1466,40 @@ export default function Despesas() {
                       </td>
 
                       <td className="px-4 py-3.5 align-middle">
-                        <div className="relative inline-block" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            onClick={() => setStatusMenuId(menuAberto ? null : d.id)}
-                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition-colors ${badge.cls}`}
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${stDef.dot}`} />
-                            {badge.label}
-                          </button>
-                          {menuAberto && (
-                            <div className="absolute left-0 top-full z-30 mt-1 w-44 overflow-hidden rounded-lg border border-line bg-white p-1 shadow-lg">
-                              {STATUS_DESPESA.map((opt) => (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  onClick={() => alterarStatusRapido(d, opt.id)}
-                                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
-                                >
-                                  <span className={`h-1.5 w-1.5 rounded-full ${opt.dot}`} />
-                                  {opt.label}
-                                </button>
-                              ))}
-                            </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="relative inline-block" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => setStatusMenuId(menuAberto ? null : d.id)}
+                              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition-colors ${badge.cls}`}
+                            >
+                              <span className={`h-1.5 w-1.5 rounded-full ${stDef.dot}`} />
+                              {badge.label}
+                            </button>
+                            {menuAberto && (
+                              <div className="absolute left-0 top-full z-30 mt-1 w-44 overflow-hidden rounded-lg border border-line bg-white p-1 shadow-lg">
+                                {STATUS_DESPESA.map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => alterarStatusRapido(d, opt.id)}
+                                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                  >
+                                    <span className={`h-1.5 w-1.5 rounded-full ${opt.dot}`} />
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          {foiConciliadaNoExtrato(d) && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200"
+                              title="Conciliado com o extrato bancário"
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              Extrato
+                            </span>
                           )}
                         </div>
                       </td>
