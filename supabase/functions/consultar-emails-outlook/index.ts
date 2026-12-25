@@ -4,9 +4,8 @@
 import { clienteServico, CORS, papelDe, resposta, usuarioDaRequisicao } from './comum.ts';
 import { buscarEmailsImap, type AnexoBinario, type MensagemImap } from './imap.ts';
 import { consolidarDespesas, extrairDespesasComIA, type DespesaExtraida } from './despesas_ia.ts';
+import { chamarIaComFallback, obterConfigIa } from './ia_client.ts';
 
-const MODELO_IA_RAPIDO = 'claude-haiku-5-5';
-const MODELO_IA_COMPLEXO = 'claude-sonnet-5-5';
 const CONCORRENCIA_IA = 5;
 const REGEX_ASSUNTO_COMPLEXO = /(blitz|equipe|lote|kit\s+rescis|kits\s+rescis)/i;
 const REGEX_RETRY_SONNET = /(blitz|equipe|deslig|rescis|admiss|exame|aso)/i;
@@ -681,91 +680,28 @@ function consolidarExames(lista: ExameExtraido[]): ExameExtraido[] {
   return [...mapa.values()];
 }
 
-function sanitizarTextoJson(texto: string, maxLen = 20000): string {
-  const s = String(texto || '').slice(0, maxLen).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
-  let out = '';
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += s[i] + s[i + 1];
-        i += 1;
-      }
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      continue;
-    }
-    out += s[i];
-  }
-  return out;
-}
-
 async function extrairComIA(
   texto: string,
-  apiKey: string,
+  _apiKey = '',
   anexosBinarios: AnexoBinario[] = [],
   opcoes: { complexo?: boolean; assunto?: string } = {},
 ): Promise<{ candidatos: CandidatoExtraido[]; exames: ExameExtraido[] }> {
-  const workspaceId = (Deno.env.get('ANTHROPIC_WORKSPACE_ID') || '').trim();
   const usarComplexo =
     anexosBinarios.length > 0 ||
     Boolean(opcoes.complexo) ||
     texto.length > 8000 ||
     REGEX_ASSUNTO_COMPLEXO.test(opcoes.assunto || '');
-  const modeloInicial = usarComplexo ? MODELO_IA_COMPLEXO : MODELO_IA_RAPIDO;
 
-  const chamarAnthropic = (modelo: string, usarBinarios: boolean) => {
-    const blocos: Record<string, unknown>[] = [];
-    if (usarBinarios && anexosBinarios.length > 0) {
-      for (const a of anexosBinarios) {
-        if (a.mediaType === 'application/pdf') {
-          blocos.push({
-            type: 'document',
-            source: { type: 'base64', media_type: 'application/pdf', data: a.dataBase64 },
-          });
-        } else {
-          blocos.push({
-            type: 'image',
-            source: { type: 'base64', media_type: a.mediaType, data: a.dataBase64 },
-          });
-        }
-      }
-      blocos.push({ type: 'text', text: sanitizarTextoJson(texto, 20000) });
-    }
+  const resIa = await chamarIaComFallback({
+    systemPrompt: PROMPT_SISTEMA,
+    texto,
+    anexosBinarios,
+    complexo: usarComplexo,
+    maxTokens: 6000,
+    responseJsonGemini: true,
+  });
 
-    return fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        ...(workspaceId ? { 'anthropic-workspace-id': workspaceId } : {}),
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: modelo,
-        max_tokens: 6000,
-        system: PROMPT_SISTEMA,
-        messages: [{ role: 'user', content: blocos.length > 0 ? blocos : sanitizarTextoJson(texto, 20000) }],
-      }),
-    });
-  };
-
-  let resp = await chamarAnthropic(modeloInicial, anexosBinarios.length > 0);
-  if (!resp.ok && resp.status === 400 && anexosBinarios.length > 0) {
-    const errMultimodal = await resp.text();
-    console.warn('consultar-emails-outlook fallback texto (400 multimodal):', errMultimodal.slice(0, 200));
-    resp = await chamarAnthropic(modeloInicial, false);
-  }
-
-  if (!resp.ok) {
-    const errTxt = await resp.text();
-    throw new Error(`Anthropic ${resp.status}: ${errTxt.slice(0, 200)}`);
-  }
-
-  const data = await resp.json();
-  const bruto = String(data?.content?.[0]?.text || '')
+  const bruto = resIa.texto
     .replace(/```json\s*/gi, '')
     .replace(/```\s*/g, '')
     .trim();
@@ -784,16 +720,15 @@ async function extrairComIA(
   const lista = Array.isArray(parsed?.candidatos) ? parsed.candidatos : [];
   const listaExames = Array.isArray(parsed?.exames) ? parsed.exames : [];
 
-  // Fallback automático para Sonnet se Haiku não extraiu nada de um assunto relevante
+  // Fallback automático para modelo complexo se o rápido não extraiu nada de um assunto relevante
   if (
-    modeloInicial === MODELO_IA_RAPIDO &&
-    !opcoes.complexo &&
+    !usarComplexo &&
     lista.length === 0 &&
     listaExames.length === 0 &&
     REGEX_RETRY_SONNET.test(opcoes.assunto || '') &&
     texto.trim().length >= 120
   ) {
-    return await extrairComIA(texto, apiKey, anexosBinarios, { ...opcoes, complexo: true });
+    return await extrairComIA(texto, _apiKey, anexosBinarios, { ...opcoes, complexo: true });
   }
 
   const candidatos: CandidatoExtraido[] = lista
@@ -864,10 +799,11 @@ Deno.serve(async (req) => {
   if (!user) return resposta({ erro: 'Entre na sua conta.' }, 401);
   if (papelDe(user) !== 'admin') return resposta({ erro: 'Sem permissão.' }, 403);
 
-  const anthropicKey = Deno.env.get('ANTHROPIC_API_KEY')?.trim();
-  if (!anthropicKey) {
-    return resposta({ erro: 'ANTHROPIC_API_KEY não configurada no Supabase.' }, 503);
+  const cfgIa = obterConfigIa();
+  if (!cfgIa.disponivel) {
+    return resposta({ erro: 'Nenhum provedor de IA configurado no Supabase (ANTHROPIC_API_KEY ou GEMINI_API_KEY).' }, 503);
   }
+  const anthropicKey = cfgIa.anthropicKey;
 
   let body: Record<string, unknown> = {};
   try {
@@ -1171,7 +1107,7 @@ Deno.serve(async (req) => {
           let analisados = 0;
           let falhasIa = 0;
           let erroFatalIa = '';
-          const regexErroFatal = /credit balance|billing|\b401\b|\b402\b|\b403\b|invalid x-api-key/i;
+          const regexErroFatal = /credit balance|billing|quota|resource_exhausted|api[_\s-]?key[_\s-]?invalid|\b401\b|\b402\b|\b403\b|invalid x-api-key|nenhum provedor/i;
 
           await mapearComConcorrencia(threads, CONCORRENCIA_IA, async (th) => {
             if (erroFatalIa) return;
@@ -1188,9 +1124,9 @@ Deno.serve(async (req) => {
               const msgErr = threadErr instanceof Error ? threadErr.message : String(threadErr);
               console.warn('consultar-emails-outlook despesa thread erro:', th.assunto, msgErr);
               if (regexErroFatal.test(msgErr)) {
-                erroFatalIa = /credit balance|billing/i.test(msgErr)
-                  ? 'Créditos da API Anthropic esgotados. Recarregue em console.anthropic.com (Plans & Billing) e tente novamente.'
-                  : `Falha de autenticação/permissão na API Anthropic: ${msgErr.slice(0, 180)}`;
+                erroFatalIa = /credit balance|billing|quota|resource_exhausted/i.test(msgErr)
+                  ? `Créditos/cota da IA esgotados (${msgErr.slice(0, 160)}). Recarregue ou configure GEMINI_API_KEY como fallback.`
+                  : `Falha de autenticação/permissão na IA: ${msgErr.slice(0, 180)}`;
               }
               return;
             }

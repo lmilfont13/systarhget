@@ -1,9 +1,7 @@
-// Extração e consolidação de Despesas / Reembolsos / Comprovantes via IA (Anthropic).
-// 2-tier routing: Haiku (rápido) para texto e Sonnet para PDFs/prints ou retry.
+// Extração e consolidação de Despesas / Reembolsos / Comprovantes via Multi-IA (Anthropic ↔ Gemini).
+// 2-tier routing: rápido (Haiku/Flash) para texto e complexo (Sonnet/Pro) para PDFs/prints ou retry.
 import type { AnexoBinario } from './imap.ts';
-
-const MODELO_IA_RAPIDO = 'claude-haiku-5-5';
-const MODELO_IA_COMPLEXO = 'claude-sonnet-5-5';
+import { chamarIaComFallback } from './ia_client.ts';
 
 export interface DespesaExtraida {
   titulo: string;
@@ -154,100 +152,30 @@ function normalizarDataIso(v: unknown): string {
   return '';
 }
 
-function sanitizarTextoJson(texto: string, maxLen = 20000): string {
-  const s = String(texto || '').slice(0, maxLen).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
-  let out = '';
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += s[i] + s[i + 1];
-        i += 1;
-      }
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      continue;
-    }
-    out += s[i];
-  }
-  return out;
-}
-
 export async function extrairDespesasComIA(
   texto: string,
-  apiKey: string,
+  _apiKey = '',
   anexosBinarios: AnexoBinario[] = [],
   opcoes: { assunto?: string; complexo?: boolean } = {},
 ): Promise<DespesaExtraida[]> {
-  const usarSonnet = Boolean(
+  const usarComplexo = Boolean(
     opcoes.complexo ||
     anexosBinarios.length > 0 ||
     texto.length > 9000,
   );
-  const modeloInicial = usarSonnet ? MODELO_IA_COMPLEXO : MODELO_IA_RAPIDO;
-  const workspaceId = Deno.env.get('ANTHROPIC_WORKSPACE_ID')?.trim() || '';
 
-  const contentBlocks: Record<string, unknown>[] = [];
-  for (const bin of anexosBinarios.slice(0, 2)) {
-    if (bin.mediaType === 'application/pdf') {
-      contentBlocks.push({
-        type: 'document',
-        source: {
-          type: 'base64',
-          media_type: 'application/pdf',
-          data: bin.dataBase64,
-        },
-      });
-    } else if (bin.mediaType === 'image/png' || bin.mediaType === 'image/jpeg') {
-      contentBlocks.push({
-        type: 'image',
-        source: {
-          type: 'base64',
-          media_type: bin.mediaType,
-          data: bin.dataBase64,
-        },
-      });
-    }
-  }
-  contentBlocks.push({ type: 'text', text: sanitizarTextoJson(texto, 20000) });
-
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-    'x-api-key': apiKey,
-    'anthropic-version': '2023-06-01',
-  };
-  if (workspaceId) headers['anthropic-workspace-id'] = workspaceId;
-
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model: modeloInicial,
-      max_tokens: 1800,
-      system: PROMPT_SISTEMA_DESPESAS,
-      messages: [{ role: 'user', content: contentBlocks }],
-    }),
-    signal: AbortSignal.timeout(45_000),
+  const resIa = await chamarIaComFallback({
+    systemPrompt: PROMPT_SISTEMA_DESPESAS,
+    texto,
+    anexosBinarios,
+    complexo: usarComplexo,
+    maxTokens: 1800,
+    responseJsonGemini: true,
   });
 
-  if (!r.ok) {
-    const errTxt = (await r.text()).slice(0, 280);
-    if (r.status === 400 && anexosBinarios.length > 1) {
-      return await extrairDespesasComIA(texto, apiKey, [anexosBinarios[0]], { ...opcoes, complexo: true });
-    }
-    if (anexosBinarios.length > 0 && r.status === 400) {
-      return await extrairDespesasComIA(texto, apiKey, [], { ...opcoes, complexo: true });
-    }
-    throw new Error(`Anthropic HTTP ${r.status}: ${errTxt}`);
-  }
-
-  const respJson = await r.json();
-  const bruto = (Array.isArray(respJson?.content) ? respJson.content : [])
-    .filter((b: { type?: string }) => b?.type === 'text')
-    .map((b: { text?: string }) => String(b.text || ''))
-    .join('\n')
+  const bruto = resIa.texto
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
     .trim();
 
   const match = /\{[\s\S]*\}/.exec(bruto);
@@ -262,13 +190,12 @@ export async function extrairDespesasComIA(
 
   const lista = Array.isArray(parsed?.despesas) ? parsed.despesas : [];
   if (
-    modeloInicial === MODELO_IA_RAPIDO &&
-    !opcoes.complexo &&
+    !usarComplexo &&
     lista.length === 0 &&
     REGEX_RETRY_SONNET_DESPESA.test(opcoes.assunto || '') &&
     texto.trim().length >= 100
   ) {
-    return await extrairDespesasComIA(texto, apiKey, anexosBinarios, { ...opcoes, complexo: true });
+    return await extrairDespesasComIA(texto, _apiKey, anexosBinarios, { ...opcoes, complexo: true });
   }
 
   return lista

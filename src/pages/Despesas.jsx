@@ -42,6 +42,7 @@ import {
   STATUS_DESPESA,
 } from '../lib/despesas';
 import { PageHeader, Panel, Button } from '../components/ui';
+import ModalConciliarExtrato from '../components/ModalConciliarExtrato';
 
 function hojeIso() {
   const d = new Date();
@@ -212,6 +213,9 @@ export default function Despesas() {
   const [modalTexto, setModalTexto] = useState(false);
   const [textoEmail, setTextoEmail] = useState('');
   const [analisandoTexto, setAnalisandoTexto] = useState(false);
+
+  // Modal conciliação de extrato OFX / CSV
+  const [modalConciliar, setModalConciliar] = useState(false);
 
   async function carregarTudo() {
     setCarregando(true);
@@ -866,6 +870,14 @@ export default function Despesas() {
             <Button variant="secondary" onClick={() => setModalNovo(true)}>
               <Plus className="h-4 w-4" />
               Nova despesa
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => setModalConciliar(true)}
+              title="Conciliar extrato bancário (OFX ou CSV) e dar baixa em lote"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Conciliar Extrato
             </Button>
             <Button
               variant="secondary"
@@ -2232,6 +2244,17 @@ export default function Despesas() {
           <option key={n} value={n} />
         ))}
       </datalist>
+
+      {modalConciliar && (
+        <ModalConciliarExtrato
+          despesas={despesas}
+          onClose={() => setModalConciliar(false)}
+          onConciliado={(atualizadas) => {
+            const mapa = new Map((atualizadas || []).map((d) => [d.id, d]));
+            setDespesas((prev) => prev.map((d) => mapa.get(d.id) || d));
+          }}
+        />
+      )}
     </div>
   );
 }

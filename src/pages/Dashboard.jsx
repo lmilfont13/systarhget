@@ -12,7 +12,11 @@ import {
   listarContratacoesBanco,
   listarExamesBanco,
 } from '../lib/homologacao';
-import { calcularResumoDespesas, listarDespesasBanco } from '../lib/despesas';
+import { calcularResumoDespesas, listarDespesasBanco, salvarDespesaBanco } from '../lib/despesas';
+import { contarPendentes } from '../lib/pedidos';
+import { montarFilaMeuDia } from '../lib/meuDia';
+import { toast } from 'sonner';
+import MesaMeuDia from '../components/MesaMeuDia';
 import { formatarDataBr, formatarMoeda } from '../lib/mandabem';
 import { teclaMod, abrirBuscaRapida } from '../lib/atalhos';
 import { cn } from '../lib/cn';
@@ -94,6 +98,8 @@ export default function Dashboard() {
   const [homologacoes, setHomologacoes] = useState([]);
   const [exames, setExames] = useState([]);
   const [despesas, setDespesas] = useState([]);
+  const [pedidosPendentes, setPedidosPendentes] = useState(0);
+  const [baixandoDespesaId, setBaixandoDespesaId] = useState(null);
   const [dashSearch, setDashSearch] = useState('');
   const deferredSearch = useDeferredValue(dashSearch);
 
@@ -103,7 +109,7 @@ export default function Dashboard() {
       try {
         const inicio = new Date();
         inicio.setDate(inicio.getDate() - DIAS_GRAFICO);
-        const [fData, pData, eData, cData, rData, hData, exData, despData] = await Promise.all([
+        const [fData, pData, eData, cData, rData, hData, exData, despData, pedPendentes] = await Promise.all([
           // Mesmo cache das outras telas: voltar ao Painel é imediato
           listarFuncionarios().then((data) => ({ data })),
           supabase.from('pdf_templates').select('id', { count: 'exact', head: true }),
@@ -113,6 +119,7 @@ export default function Dashboard() {
           listarContratacoesBanco().catch(() => []),
           listarExamesBanco().catch(() => []),
           listarDespesasBanco().catch(() => []),
+          contarPendentes().catch(() => 0),
         ]);
         if (cancelled) return;
         const firstError = [fData, pData, eData, cData, rData].find((r) => r.error)?.error;
@@ -125,6 +132,7 @@ export default function Dashboard() {
         setHomologacoes(hData || []);
         setExames(exData || []);
         setDespesas(despData || []);
+        setPedidosPendentes(pedPendentes || 0);
       } catch (error) {
         console.error('Erro ao carregar dashboard:', error);
         if (!cancelled) setLoadError('Não foi possível carregar os dados. Verifique a conexão e recarregue a página.');
@@ -198,6 +206,33 @@ export default function Dashboard() {
   }, [homologacoes, exames]);
 
   const resumoDespesas = calcularResumoDespesas(despesas.filter((d) => d.direcao !== 'a_pagar'));
+  const filaMeuDia = montarFilaMeuDia({
+    homologacoes,
+    exames,
+    despesas,
+    pedidosPendentes,
+  });
+
+  async function darBaixaDespesaRapida(despesa) {
+    if (!despesa?.id) return;
+    setBaixandoDespesaId(despesa.id);
+    const agora = new Date();
+    const hoje = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}-${String(agora.getDate()).padStart(2, '0')}`;
+    try {
+      const atualizada = await salvarDespesaBanco({
+        ...despesa,
+        status: 'recebido',
+        data_recebimento: hoje,
+        valor_recebido: Number(despesa.valor_recebido) > 0 ? despesa.valor_recebido : despesa.valor,
+      });
+      setDespesas((prev) => prev.map((d) => (d.id === atualizada.id ? atualizada : d)));
+      toast.success(`Baixa registrada: ${despesa.titulo}`);
+    } catch (err) {
+      toast.error(err.message || 'Não consegui registrar a baixa da despesa.');
+    } finally {
+      setBaixandoDespesaId(null);
+    }
+  }
 
   return (
     <div>
@@ -236,6 +271,15 @@ export default function Dashboard() {
           className="col-span-2 lg:col-span-1"
         />
       </div>
+
+      {/* Mesa de Decisões — Meu Dia */}
+      {!isLoading && (
+        <MesaMeuDia
+          fila={filaMeuDia}
+          onDarBaixaDespesa={darBaixaDespesaRapida}
+          baixandoId={baixandoDespesaId}
+        />
+      )}
 
       {/* Homologações & Prazos CLT */}
       {!isLoading && (

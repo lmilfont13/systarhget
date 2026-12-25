@@ -1,0 +1,436 @@
+import { useRef, useState } from 'react';
+import {
+  X,
+  Upload,
+  FileSpreadsheet,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  ArrowDownLeft,
+  ArrowUpRight,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  conciliarExtratoComDespesas,
+  parsearExtratoBancario,
+} from '../lib/conciliacaoExtrato';
+import { salvarDespesaBanco } from '../lib/despesas';
+import { formatarDataBr, formatarMoeda } from '../lib/mandabem';
+import { Button } from './ui';
+
+async function lerArquivoExtrato(file) {
+  const buf = await file.arrayBuffer();
+  const utf8 = new TextDecoder('utf-8').decode(buf);
+  if (utf8.includes('\uFFFD')) {
+    return new TextDecoder('iso-8859-1').decode(buf);
+  }
+  return utf8;
+}
+
+export default function ModalConciliarExtrato({ despesas = [], onClose, onConciliado }) {
+  const inputRef = useRef(null);
+  const [arrastando, setArrastando] = useState(false);
+  const [nomeArquivo, setNomeArquivo] = useState('');
+  const [transacoes, setTransacoes] = useState([]);
+  const [direcao, setDirecao] = useState('a_receber');
+  const [selecionadas, setSelecionadas] = useState({});
+  const [overrides, setOverrides] = useState({});
+  const [confirmando, setConfirmando] = useState(false);
+
+  const abertasDirecao = (despesas || []).filter(
+    (d) => d.status !== 'recebido' && d.status !== 'cancelado' && (d.direcao === 'a_pagar' ? 'a_pagar' : 'a_receber') === direcao,
+  );
+
+  const resultado = conciliarExtratoComDespesas(transacoes, despesas, { direcao });
+
+  function inicializarSelecoes(txs, dir) {
+    const res = conciliarExtratoComDespesas(txs, despesas, { direcao: dir });
+    const proxSel = {};
+    const proxOv = {};
+    for (const item of res.conciliados) {
+      proxSel[item.transacao.id] = item.confianca === 'alta';
+      proxOv[item.transacao.id] = item.despesa.id;
+    }
+    setSelecionadas(proxSel);
+    setOverrides(proxOv);
+  }
+
+  async function processarArquivo(file) {
+    if (!file) return;
+    try {
+      const conteudo = await lerArquivoExtrato(file);
+      const txs = parsearExtratoBancario(file.name, conteudo);
+      if (txs.length === 0) {
+        toast.error('Nenhuma transação encontrada no arquivo. Verifique se é um extrato OFX ou CSV válido.');
+        return;
+      }
+      setNomeArquivo(file.name);
+      setTransacoes(txs);
+      inicializarSelecoes(txs, direcao);
+      toast.success(`${txs.length} lançamento(s) lido(s) de "${file.name}" (100% local no navegador).`);
+    } catch (err) {
+      console.error('Erro ao ler extrato:', err);
+      toast.error('Não consegui ler o arquivo de extrato.');
+    }
+  }
+
+  function trocarDirecao(novaDir) {
+    setDirecao(novaDir);
+    if (transacoes.length > 0) {
+      inicializarSelecoes(transacoes, novaDir);
+    }
+  }
+
+  const linhasParaBaixa = resultado.conciliados
+    .filter((item) => selecionadas[item.transacao.id])
+    .map((item) => {
+      const despId = overrides[item.transacao.id] || item.despesa.id;
+      const desp = (despesas || []).find((d) => d.id === despId) || item.despesa;
+      return { transacao: item.transacao, despesa: desp };
+    });
+
+  const idsDespesasMarcadas = new Set();
+  let temDuplicata = false;
+  for (const l of linhasParaBaixa) {
+    if (idsDespesasMarcadas.has(l.despesa.id)) temDuplicata = true;
+    idsDespesasMarcadas.add(l.despesa.id);
+  }
+
+  async function confirmarBaixaEmLote() {
+    if (linhasParaBaixa.length === 0) return;
+    if (temDuplicata) {
+      toast.error('Há duas transações apontando para a mesma despesa. Ajuste a seleção antes de confirmar.');
+      return;
+    }
+
+    setConfirmando(true);
+    const atualizadas = [];
+    const falhas = [];
+    const hoje = new Date();
+    const hojeIso = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${String(hoje.getDate()).padStart(2, '0')}`;
+
+    try {
+      for (const { transacao, despesa } of linhasParaBaixa) {
+        try {
+          const salvo = await salvarDespesaBanco({
+            ...despesa,
+            status: 'recebido',
+            data_recebimento: transacao.data || hojeIso,
+            valor_recebido: Math.abs(transacao.valor) || Number(despesa.valor) || 0,
+            observacoes: [
+              String(despesa.observacoes || '').trim(),
+              `Conciliado via extrato (${nomeArquivo || 'OFX/CSV'}) em ${formatarDataBr(transacao.data || hojeIso)}`,
+            ].filter(Boolean).join(' | ').slice(0, 500),
+          });
+          atualizadas.push(salvo);
+        } catch (err) {
+          falhas.push(`${despesa.titulo}: ${err.message || 'falha'}`);
+        }
+      }
+
+      if (atualizadas.length > 0) {
+        toast.success(`${atualizadas.length} lançamento(s) baixado(s) como recebido!`);
+        onConciliado?.(atualizadas);
+      }
+      if (falhas.length > 0) {
+        toast.warning(`Falha em: ${falhas.join(' | ')}`, { duration: 8000 });
+      } else {
+        onClose?.();
+      }
+    } finally {
+      setConfirmando(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-2xl">
+        {/* Cabeçalho */}
+        <div className="flex items-center justify-between border-b border-line-soft px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-50 text-brand-700">
+              <FileSpreadsheet className="h-5 w-5" />
+            </span>
+            <div>
+              <h3 className="text-base font-semibold text-ink">Conciliar Extrato Bancário (OFX / CSV)</h3>
+              <p className="text-xs text-slate-500">
+                Processamento 100% local no navegador — seu extrato não é enviado para nenhum servidor.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink"
+            aria-label="Fechar"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Corpo */}
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+          {/* Toggle direção + upload */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-xl border border-line bg-slate-50 p-1">
+              <button
+                type="button"
+                onClick={() => trocarDirecao('a_receber')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  direcao === 'a_receber' ? 'bg-white text-ink shadow-sm' : 'text-slate-500 hover:text-ink'
+                }`}
+              >
+                <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-600" />
+                Recebimentos (Créditos)
+              </button>
+              <button
+                type="button"
+                onClick={() => trocarDirecao('a_pagar')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  direcao === 'a_pagar' ? 'bg-white text-ink shadow-sm' : 'text-slate-500 hover:text-ink'
+                }`}
+              >
+                <ArrowUpRight className="h-3.5 w-3.5 text-rose-600" />
+                Pagamentos (Débitos)
+              </button>
+            </div>
+
+            {nomeArquivo && (
+              <Button size="sm" variant="secondary" onClick={() => inputRef.current?.click()}>
+                <Upload className="h-3.5 w-3.5" />
+                Trocar arquivo
+              </Button>
+            )}
+          </div>
+
+          <input
+            ref={inputRef}
+            type="file"
+            accept=".ofx,.csv,.txt"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) processarArquivo(f);
+              e.target.value = '';
+            }}
+          />
+
+          {transacoes.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setArrastando(true);
+              }}
+              onDragLeave={() => setArrastando(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setArrastando(false);
+                const f = e.dataTransfer?.files?.[0];
+                if (f) processarArquivo(f);
+              }}
+              className={`flex w-full flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-colors ${
+                arrastando
+                  ? 'border-brand-500 bg-brand-50/50'
+                  : 'border-slate-200 bg-slate-50/50 hover:border-brand-300 hover:bg-slate-50'
+              }`}
+            >
+              <Upload className="h-8 w-8 text-slate-400" />
+              <p className="mt-3 text-sm font-medium text-ink">
+                Arraste seu extrato aqui ou clique para selecionar
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Aceita arquivos <strong>.ofx</strong>, <strong>.csv</strong> ou <strong>.txt</strong> (Itaú, Bradesco, Santander, BB, Inter, Nubank, Sicoob, Cora…)
+              </p>
+            </button>
+          ) : (
+            <>
+              {/* Resumo */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-xl border border-line-soft bg-slate-50/60 p-3">
+                  <p className="text-[11px] text-slate-500">Transações</p>
+                  <p className="mt-0.5 text-lg font-semibold text-ink tabular-nums">{resultado.totalTransacoes}</p>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+                  <p className="text-[11px] text-emerald-800">Conciliadas</p>
+                  <p className="mt-0.5 text-lg font-semibold text-emerald-950 tabular-nums">{resultado.conciliados.length}</p>
+                </div>
+                <div className="rounded-xl border border-line-soft bg-white p-3">
+                  <p className="text-[11px] text-slate-500">Sem match</p>
+                  <p className="mt-0.5 text-lg font-semibold text-slate-700 tabular-nums">{resultado.semMatch.length}</p>
+                </div>
+                <div className="rounded-xl border border-brand-200 bg-brand-50/50 p-3">
+                  <p className="text-[11px] text-brand-800">Valor sugerido</p>
+                  <p className="mt-0.5 text-lg font-semibold text-brand-950 tabular-nums">
+                    {formatarMoeda(resultado.totalValorSugerido)}
+                  </p>
+                </div>
+              </div>
+
+              {resultado.conciliados.length === 0 ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-xs text-amber-900">
+                  <div className="flex items-center gap-2 font-medium">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    Nenhuma despesa em aberto coincidiu com os valores deste extrato.
+                  </div>
+                  <p className="mt-1 opacity-85">
+                    Confira se o tipo ({direcao === 'a_receber' ? 'Recebimentos' : 'Pagamentos'}) está correto ou se os lançamentos já foram baixados.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-line-soft">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-line-soft bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
+                      <tr>
+                        <th className="w-10 px-3 py-2.5">
+                          <input
+                            type="checkbox"
+                            aria-label="Selecionar todas"
+                            checked={
+                              resultado.conciliados.length > 0 &&
+                              resultado.conciliados.every((it) => selecionadas[it.transacao.id])
+                            }
+                            onChange={(e) => {
+                              const marcar = e.target.checked;
+                              const prox = {};
+                              for (const it of resultado.conciliados) {
+                                prox[it.transacao.id] = marcar;
+                              }
+                              setSelecionadas(prox);
+                            }}
+                            className="rounded border-line"
+                          />
+                        </th>
+                        <th className="px-3 py-2.5">Transação no extrato</th>
+                        <th className="px-3 py-2.5 text-right">Valor</th>
+                        <th className="px-3 py-2.5">Confiança</th>
+                        <th className="px-3 py-2.5">Despesa vinculada</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line-soft">
+                      {resultado.conciliados.map((item) => {
+                        const tx = item.transacao;
+                        const marcada = Boolean(selecionadas[tx.id]);
+                        const despEscolhida = overrides[tx.id] || item.despesa.id;
+
+                        return (
+                          <tr key={tx.id} className={marcada ? 'bg-emerald-50/25' : 'bg-white'}>
+                            <td className="px-3 py-2.5 align-top">
+                              <input
+                                type="checkbox"
+                                checked={marcada}
+                                onChange={(e) =>
+                                  setSelecionadas((prev) => ({ ...prev, [tx.id]: e.target.checked }))
+                                }
+                                className="mt-1 rounded border-line"
+                              />
+                            </td>
+                            <td className="px-3 py-2.5 align-top">
+                              <p className="font-medium text-ink">{tx.descricao}</p>
+                              <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
+                                {tx.data ? formatarDataBr(tx.data) : 'Sem data'}
+                                {item.motivos?.length ? ` · ${item.motivos.join(', ')}` : ''}
+                              </p>
+                            </td>
+                            <td className="px-3 py-2.5 align-top text-right font-semibold text-ink tabular-nums whitespace-nowrap">
+                              {formatarMoeda(Math.abs(tx.valor))}
+                            </td>
+                            <td className="px-3 py-2.5 align-top whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
+                                  item.confianca === 'alta'
+                                    ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 ring-amber-200'
+                                }`}
+                              >
+                                {item.confianca === 'alta' ? (
+                                  <CheckCircle2 className="h-3 w-3" />
+                                ) : (
+                                  <AlertCircle className="h-3 w-3" />
+                                )}
+                                {item.confianca === 'alta' ? 'Alta' : 'Média'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 align-top min-w-[240px]">
+                              <select
+                                value={despEscolhida}
+                                onChange={(e) =>
+                                  setOverrides((prev) => ({ ...prev, [tx.id]: e.target.value }))
+                                }
+                                className="h-8 w-full rounded-lg border border-line bg-white px-2 text-xs text-ink"
+                              >
+                                {abertasDirecao.map((d) => (
+                                  <option key={d.id} value={d.id}>
+                                    {d.empresa_nome ? `${d.empresa_nome} — ` : ''}
+                                    {d.titulo}
+                                    {d.numero_documento ? ` (Doc. ${d.numero_documento})` : ''}
+                                    {` · ${formatarMoeda(Number(d.valor) || 0)}`}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {resultado.semMatch.length > 0 && (
+                <details className="rounded-xl border border-line-soft bg-slate-50/50 px-4 py-2.5 text-xs">
+                  <summary className="cursor-pointer font-medium text-slate-600">
+                    Ver {resultado.semMatch.length} transação(ões) sem correspondência
+                  </summary>
+                  <ul className="mt-2 max-h-40 divide-y divide-line-soft overflow-y-auto">
+                    {resultado.semMatch.map((tx) => (
+                      <li key={tx.id} className="flex items-center justify-between gap-2 py-1.5">
+                        <span className="truncate text-slate-600">
+                          <span className="tabular-nums text-slate-400">
+                            {tx.data ? `${formatarDataBr(tx.data)} · ` : ''}
+                          </span>
+                          {tx.descricao}
+                        </span>
+                        <span className="shrink-0 font-medium tabular-nums text-slate-700">
+                          {formatarMoeda(Math.abs(tx.valor))}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Rodapé */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft bg-slate-50/70 px-6 py-3.5">
+          <p className="text-xs text-slate-500">
+            {nomeArquivo ? (
+              <>Arquivo: <strong className="text-ink">{nomeArquivo}</strong></>
+            ) : (
+              'Selecione um arquivo OFX ou CSV para iniciar'
+            )}
+          </p>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={onClose}>Cancelar</Button>
+            <Button
+              disabled={confirmando || linhasParaBaixa.length === 0}
+              onClick={confirmarBaixaEmLote}
+            >
+              {confirmando ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4" />
+              )}
+              {confirmando
+                ? 'Baixando...'
+                : `Confirmar baixa em lote (${linhasParaBaixa.length})`}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
