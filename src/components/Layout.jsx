@@ -1,9 +1,10 @@
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { Outlet, NavLink, Link, useLocation } from 'react-router-dom';
-import { Menu, X, Search, FilePlus2, PanelLeftClose, PanelLeftOpen, ExternalLink, LogOut, Keyboard } from 'lucide-react';
+import { Menu, X, Search, FilePlus2, PanelLeftClose, PanelLeftOpen, ExternalLink, LogOut, Keyboard, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { teclaMod, abrirBuscaRapida } from '../lib/atalhos';
 import AtalhosDialog from './AtalhosDialog';
+import AssistenteModal from './AssistenteModal';
 import { useAuth, displayName } from '../lib/auth';
 import { adiantarTela, adiantarTelasPrincipais } from '../lib/rotas';
 import { NAV_GROUPS, findNavItem } from '../lib/navigation';
@@ -152,6 +153,7 @@ export default function Layout() {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [atalhosOpen, setAtalhosOpen] = useState(false);
+  const [assistenteOpen, setAssistenteOpen] = useState(false);
 
   const current = findNavItem(location.pathname);
 
@@ -171,31 +173,43 @@ export default function Layout() {
   // Com o app aberto, adianta em segundo plano as telas mais usadas
   useEffect(() => { adiantarTelasPrincipais(); }, []);
 
-  // Atalhos: Ctrl/⌘ + K abre a busca; "?" mostra a ajuda (fora de campos de texto)
+  // Atalhos: Ctrl/⌘ + K abre a busca; Ctrl/⌘ + J abre o assistente IA; "?" mostra a ajuda
   useEffect(() => {
     const onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setAtalhosOpen(false);
+        setAssistenteOpen(false);
         setPaletteOpen((o) => !o);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setPaletteOpen(false);
+        setAtalhosOpen(false);
+        setAssistenteOpen((o) => !o);
         return;
       }
       const digitando = e.target instanceof HTMLElement && (e.target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName));
       if (e.key === '?' && !digitando && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         setPaletteOpen(false);
+        setAssistenteOpen(false);
         setAtalhosOpen(true);
       }
     };
-    const abrirBusca = () => { setAtalhosOpen(false); setPaletteOpen(true); };
-    const abrirAtalhos = () => { setPaletteOpen(false); setAtalhosOpen(true); };
+    const abrirBusca = () => { setAtalhosOpen(false); setAssistenteOpen(false); setPaletteOpen(true); };
+    const abrirAtalhos = () => { setPaletteOpen(false); setAssistenteOpen(false); setAtalhosOpen(true); };
+    const abrirAssistente = () => { setPaletteOpen(false); setAtalhosOpen(false); setAssistenteOpen(true); };
     window.addEventListener('keydown', onKey);
     window.addEventListener('tarhget:abrir-busca', abrirBusca);
     window.addEventListener('tarhget:abrir-atalhos', abrirAtalhos);
+    window.addEventListener('tarhget:abrir-assistente', abrirAssistente);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('tarhget:abrir-busca', abrirBusca);
       window.removeEventListener('tarhget:abrir-atalhos', abrirAtalhos);
+      window.removeEventListener('tarhget:abrir-assistente', abrirAssistente);
     };
   }, []);
 
@@ -303,6 +317,16 @@ export default function Layout() {
               <span className="kbd hidden sm:inline-flex">{teclaMod} K</span>
             </button>
             <button
+              onClick={() => setAssistenteOpen(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 px-2.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
+              aria-label="Abrir Assistente IA"
+              title={`Pergunte ao Systarhget (${teclaMod} + J)`}
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">IA</span>
+              <span className="kbd hidden lg:inline-flex">{teclaMod} J</span>
+            </button>
+            <button
               onClick={() => setAtalhosOpen(true)}
               className="hidden h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-ink md:inline-flex"
               aria-label="Atalhos de teclado"
@@ -333,6 +357,7 @@ export default function Layout() {
 
       {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} />}
       {atalhosOpen && <AtalhosDialog onClose={() => setAtalhosOpen(false)} />}
+      {assistenteOpen && <AssistenteModal onClose={() => setAssistenteOpen(false)} />}
     </div>
   );
 }

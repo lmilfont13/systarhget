@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Building2, Plus, Trash2, Edit2, Loader2, X, Save, Image as ImageIcon } from 'lucide-react';
+import { Building2, Plus, Trash2, Edit2, Loader2, X, Save, Image as ImageIcon, Eye } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
 import { invalidar } from '../lib/dados';
+import DossieCliente360 from '../components/DossieCliente360';
 
 export default function Empresas() {
   const [empresas, setEmpresas] = useState([]);
@@ -11,6 +12,7 @@ export default function Empresas() {
   
   // Modal State
   const [editModal, setEditModal] = useState({ isOpen: false, data: null });
+  const [dossieEmpresa, setDossieEmpresa] = useState(null);
   const [imageErrors, setImageErrors] = useState({});
 
   async function fetchEmpresas() {
@@ -180,16 +182,28 @@ export default function Empresas() {
                     </div>
                   )}
                   <div>
-                    <h3 className="text-sm font-semibold text-gray-900">
+                    <button
+                      type="button"
+                      onClick={() => setDossieEmpresa(empresa)}
+                      className="text-left text-sm font-semibold text-gray-900 hover:text-indigo-700"
+                    >
                       {empresa.nome}
                       <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 align-middle text-[11px] font-medium text-slate-500">
                         {empresa.modelo_carimbo === 'separado' ? 'Carimbos separados' : 'Carimbo único'}
                       </span>
-                    </h3>
+                    </button>
                     <p className="text-xs text-gray-500">{(empresa.email_responsavel && !empresa.email_responsavel.includes('sem-email-')) ? empresa.email_responsavel : 'Sem e-mail'}</p>
                   </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDossieEmpresa(empresa)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    Dossiê 360º
+                  </button>
                   <button onClick={() => {
                     setImageErrors({});
                     setEditModal({ isOpen: true, data: { ...empresa, email_responsavel: empresa.email_responsavel?.includes('sem-email-') ? '' : empresa.email_responsavel } });
@@ -412,6 +426,13 @@ export default function Empresas() {
             </div>
           </div>
         </div>
+      )}
+
+      {dossieEmpresa && (
+        <DossieCliente360
+          empresa={dossieEmpresa}
+          onClose={() => setDossieEmpresa(null)}
+        />
       )}
     </div>
   );

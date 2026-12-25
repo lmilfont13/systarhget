@@ -21,6 +21,7 @@ export const telas = {
   '/auditoria': () => import('../pages/Auditoria'),
   '/configuracoes': () => import('../pages/Configuracoes'),
   '/promotores': () => import('../pages/PortalPromotor'),
+  '/acao': () => import('../pages/LinkMagicoPromotor'),
   '/carta': () => import('../pages/VisualizadorCarta'),
   '/login': () => import('../pages/Login'),
   '/pedir': () => import('../pages/Pedir'),

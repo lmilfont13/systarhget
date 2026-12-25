@@ -4,7 +4,7 @@ import {
   Plus, Search, X, Save, Trash2, CheckCircle2, Calendar,
   Send, Copy, MoreHorizontal, FileSpreadsheet, FileDown, Download, Wallet, MessageCircle,
   Users, History, ExternalLink, RefreshCw, ArrowDownLeft, ArrowUpRight,
-  Sparkles, Mail, ClipboardPaste, SlidersHorizontal, Loader2, ShieldCheck, AlertTriangle,
+  Sparkles, Mail, ClipboardPaste, SlidersHorizontal, Loader2, ShieldCheck, AlertTriangle, Clock, Repeat,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -43,6 +43,9 @@ import {
 } from '../lib/despesas';
 import { PageHeader, Panel, Button } from '../components/ui';
 import ModalConciliarExtrato from '../components/ModalConciliarExtrato';
+import ModalReguaCobranca from '../components/ModalReguaCobranca';
+import ModalRecorrentes from '../components/ModalRecorrentes';
+import { listarFilaReguaBanco } from '../lib/reguaCobranca';
 
 function hojeIso() {
   const d = new Date();
@@ -217,6 +220,11 @@ export default function Despesas() {
   // Modal conciliação de extrato OFX / CSV
   const [modalConciliar, setModalConciliar] = useState(false);
 
+  // Modal régua automática de cobrança & faturamento recorrente
+  const [modalRegua, setModalRegua] = useState(false);
+  const [reguaPendentes, setReguaPendentes] = useState(0);
+  const [modalRecorrentes, setModalRecorrentes] = useState(false);
+
   async function carregarTudo() {
     setCarregando(true);
     try {
@@ -242,12 +250,14 @@ export default function Despesas() {
       listarDespesasBanco(),
       listarTomadoresBanco().catch(() => []),
       listarEmpresas().catch(() => []),
+      listarFilaReguaBanco().catch(() => []),
     ])
-      .then(([dList, tList, eList]) => {
+      .then(([dList, tList, eList, filaList]) => {
         if (cancelado) return;
         setDespesas(dList);
         setTomadores(tList);
         setEmpresas(eList || []);
+        setReguaPendentes((filaList || []).filter((i) => i.status === 'pendente').length);
       })
       .catch((err) => {
         console.error('Erro ao carregar despesas:', err);
@@ -878,6 +888,27 @@ export default function Despesas() {
             >
               <FileSpreadsheet className="h-4 w-4" />
               Conciliar Extrato
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => setModalRecorrentes(true)}
+              title="Gerar lote mensal de despesas fixas/recorrentes"
+            >
+              <Repeat className="h-4 w-4" />
+              Lote Mensal
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => setModalRegua(true)}
+              title="Régua automática de cobrança e follow-up"
+            >
+              <Clock className="h-4 w-4" />
+              Régua
+              {reguaPendentes > 0 && (
+                <span className="ml-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 tabular-nums">
+                  {reguaPendentes}
+                </span>
+              )}
             </Button>
             <Button
               variant="secondary"
@@ -2252,6 +2283,26 @@ export default function Despesas() {
           onConciliado={(atualizadas) => {
             const mapa = new Map((atualizadas || []).map((d) => [d.id, d]));
             setDespesas((prev) => prev.map((d) => mapa.get(d.id) || d));
+          }}
+        />
+      )}
+
+      {modalRegua && (
+        <ModalReguaCobranca
+          clientesDisponiveis={clientesDisponiveis}
+          onClose={() => setModalRegua(false)}
+          onAtualizado={(qtd) => setReguaPendentes(qtd)}
+        />
+      )}
+
+      {modalRecorrentes && (
+        <ModalRecorrentes
+          despesas={despesas}
+          onClose={() => setModalRecorrentes(false)}
+          onGeradas={(criadas) => {
+            if (criadas?.length) {
+              setDespesas((prev) => [...criadas, ...prev]);
+            }
           }}
         />
       )}

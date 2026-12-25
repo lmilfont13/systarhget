@@ -5,7 +5,7 @@ import {
   Search, Sparkles, X, Save, Calendar, ChevronRight, ExternalLink, Send,
   Scale, ShieldCheck, Loader2, Laptop, FileDown, FileSpreadsheet, Users, Package,
   History, MessageCircle, RefreshCw, UserPlus, UserX, FileText, Truck, MoreHorizontal, SlidersHorizontal,
-  Stethoscope, BarChart3, Bell, BellOff,
+  Stethoscope, BarChart3, Bell, BellOff, Link2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -86,6 +86,12 @@ import GavetaExameAso from '../components/contratacoes/GavetaExameAso';
 import ModalDiretoria from '../components/contratacoes/ModalDiretoria';
 import ModalCobrancaSetores from '../components/contratacoes/ModalCobrancaSetores';
 import ModalEncerramentoCascata from '../components/contratacoes/ModalEncerramentoCascata';
+import ModalLinkMagico from '../components/ModalLinkMagico';
+import {
+  buscarItensEstoqueDoPromotor,
+  formatarAtivosDeEstoque,
+  listarEstoqueBanco,
+} from '../lib/estoqueHomologacao';
 import { PageHeader, Panel, Button } from '../components/ui';
 
 function rotuloMesCompetencia(ym) {
@@ -157,7 +163,7 @@ function InputDataBr({ value, onChange, className = '', placeholder = 'DD/MM/AAA
   );
 }
 
-function PainelDetalhesHomologacao({ item, onSalvar, extraAtivosAcoes = null }) {
+function PainelDetalhesHomologacao({ item, onSalvar, extraAtivosAcoes = null, itensEstoquePromotor = [] }) {
   const [matricula, setMatricula] = useState(item.matricula || '');
   const [cidade, setCidade] = useState(item.cidade || '');
   const [localHom, setLocalHom] = useState(item.local_homologacao || '');
@@ -250,6 +256,30 @@ function PainelDetalhesHomologacao({ item, onSalvar, extraAtivosAcoes = null }) 
         <label className="mb-1 block text-[11px] font-medium text-slate-600">
           Ativos / devolução / logística reversa
         </label>
+        {itensEstoquePromotor.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[11px] text-indigo-900">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Package className="h-3.5 w-3.5 text-indigo-600" />
+              {itensEstoquePromotor.length} item(ns) no Estoque com este promotor
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const resumo = formatarAtivosDeEstoque(itensEstoquePromotor);
+                if (!resumo) return;
+                setAtivos((prev) => {
+                  const p = String(prev || '').trim();
+                  if (!p) return resumo;
+                  return p.includes(resumo) ? p : `${p} | ${resumo}`;
+                });
+                toast.success('Itens do estoque preenchidos em Ativos!');
+              }}
+              className="rounded-md bg-white px-2 py-1 text-[11px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100/70"
+            >
+              Puxar para Ativos
+            </button>
+          </div>
+        )}
         <textarea
           rows={2}
           value={ativos}
@@ -342,6 +372,8 @@ export default function Contratacoes() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [lista, setLista] = useState([]);
   const [exames, setExames] = useState([]);
+  const [estoqueItens, setEstoqueItens] = useState([]);
+  const [modalLinkMagico, setModalLinkMagico] = useState(null);
   const [emailsMonitorados, setEmailsMonitorados] = useState([]);
   const [funcionarios, setFuncionarios] = useState([]);
   const [empresas, setEmpresas] = useState([]);
@@ -536,6 +568,7 @@ export default function Contratacoes() {
     Promise.all([
       listarContratacoesBanco(),
       listarExamesBanco().catch(() => []),
+      listarEstoqueBanco().catch(() => []),
       listarEmailsMonitoradosBanco().catch(() => []),
       listarFuncionarios(),
       listarEmpresas(),
@@ -544,9 +577,10 @@ export default function Contratacoes() {
       listarTomadoresReembolsoBanco().catch(() => []),
       carregarConfigHomologacao().catch(() => CONFIG_HOMOLOGACAO_PADRAO),
     ])
-      .then(([conts, exs, ems, funcs, emps, cobs, logs, toms, cfg]) => {
+      .then(([conts, exs, est, ems, funcs, emps, cobs, logs, toms, cfg]) => {
         setLista(conts);
         setExames(exs || []);
+        setEstoqueItens(est || []);
         setEmailsMonitorados(ems || []);
         setFuncionarios(funcs || []);
         setEmpresas(emps || []);
@@ -591,7 +625,13 @@ export default function Contratacoes() {
 
       const { funcionario, docsDoCadastro } = cruzarComCadastro(c, funcionarios);
       const emp = empresas.find((e) => normalizarTexto(e.nome) === normalizarTexto(c.empresa_nome));
-      const cEnr = funcionario ? enriquecerComCadastro(c, funcionario, empresas) : c;
+      const cEnrBase = funcionario ? enriquecerComCadastro(c, funcionario, empresas) : c;
+      const itensEstMatch = !String(cEnrBase.ativos_info || '').trim()
+        ? buscarItensEstoqueDoPromotor(estoqueItens, cEnrBase)
+        : [];
+      const cEnr = itensEstMatch.length > 0
+        ? { ...cEnrBase, ativos_info: formatarAtivosDeEstoque(itensEstMatch) }
+        : cEnrBase;
 
       if (idxExistente >= 0) {
         const atual = listaAtual[idxExistente];
@@ -3257,6 +3297,7 @@ export default function Contratacoes() {
                     key={item.id}
                     item={item}
                     onSalvar={atualizarItem}
+                    itensEstoquePromotor={buscarItensEstoqueDoPromotor(estoqueItens, item)}
                     extraAtivosAcoes={
                       <>
                         <Button
@@ -3266,6 +3307,29 @@ export default function Contratacoes() {
                         >
                           <Stethoscope className="h-3.5 w-3.5 text-sky-600" />
                           Agendar / ver Exame ASO
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            const itensEst = buscarItensEstoqueDoPromotor(estoqueItens, item);
+                            const resumoItens = itensEst.length > 0
+                              ? itensEst.map((it) => `${it.nomeNovo || it.tipo}${it.tamanho ? ` (${it.tamanho})` : ''}${it.imei ? ` IMEI ${it.imei}` : ''}`)
+                              : String(item.ativos_info || '').split(/[,;|]+/).map((s) => s.trim()).filter(Boolean);
+                            setModalLinkMagico({
+                              tipoInicial: 'termo_ativos',
+                              colaborador_nome: item.candidato_nome || '',
+                              cpf: item.cpf || '',
+                              telefone: obterTelefoneColaborador(item, funcionarios) || item.telefone || '',
+                              empresa_nome: item.empresa_nome || '',
+                              contratacao_id: item.id,
+                              funcionario_id: item.funcionario_id || null,
+                              itens_lista: resumoItens,
+                            });
+                          }}
+                        >
+                          <Link2 className="h-3.5 w-3.5 text-brand-600" />
+                          Link Mágico
                         </Button>
                         {String(item.ativos_info || '').trim() && (
                           <>
@@ -3398,6 +3462,20 @@ export default function Contratacoes() {
         onExcluir={excluirExame}
         onWhatsApp={copiarWhatsAppExame}
         onEmail={abrirModalEmailExame}
+        onLinkMagico={(ex) => setModalLinkMagico({
+          tipoInicial: 'foto_aso',
+          colaborador_nome: ex.colaborador_nome || '',
+          cpf: ex.cpf || '',
+          telefone: ex.telefone || '',
+          empresa_nome: ex.empresa_nome || '',
+          contratacao_id: ex.contratacao_id || null,
+          exame_id: ex.id,
+          funcionario_id: ex.funcionario_id || null,
+          itens_lista: [
+            `Exame: ASO ${ex.tipo_exame || 'Demissional'}`,
+            ...(ex.clinica_nome ? [`Clínica: ${ex.clinica_nome}`] : []),
+          ],
+        })}
       />
 
       {/* Modal Novo Exame ASO */}
@@ -4077,6 +4155,13 @@ export default function Contratacoes() {
             </div>
           </div>
         </div>
+      )}
+
+      {modalLinkMagico && (
+        <ModalLinkMagico
+          {...modalLinkMagico}
+          onClose={() => setModalLinkMagico(null)}
+        />
       )}
     </div>
   );

@@ -1167,14 +1167,14 @@ Deno.serve(async (req) => {
   }
 
   const modoRaw = String(body.modo || 'sync_e_boletim');
-  const modo = ['sync_e_boletim', 'apenas_sync', 'apenas_boletim', 'boletim_diretoria'].includes(modoRaw)
+  const modo = ['sync_e_boletim', 'apenas_sync', 'apenas_boletim', 'boletim_diretoria', 'regua_cobranca'].includes(modoRaw)
     ? modoRaw
     : 'sync_e_boletim';
   const dias = Math.min(30, Math.max(1, Number(body.dias) || 15));
   const forcar = body.forcar === true;
   const origem = autenticadoViaCron
-    ? 'cron'
-    : (modo === 'boletim_diretoria' ? 'diretoria' : (modo === 'apenas_boletim' ? 'boletim' : 'manual'));
+    ? (modo === 'regua_cobranca' ? 'regua_cobranca' : 'cron')
+    : (modo === 'regua_cobranca' ? 'regua_cobranca' : modo === 'boletim_diretoria' ? 'diretoria' : (modo === 'apenas_boletim' ? 'boletim' : 'manual'));
 
   const db = clienteServico();
   let novos = 0;
@@ -1192,6 +1192,259 @@ Deno.serve(async (req) => {
   let avisoErro = '';
 
   try {
+    if (modo === 'regua_cobranca') {
+      const [{ data: cfgRegua }, { data: despesasRows }, { data: homolRows }, { data: filaRows }, { data: cfgHomol }, { data: cobRows }] =
+        await Promise.all([
+          db.from('regua_cobranca_config').select('*').eq('id', 'padrao').maybeSingle(),
+          db.from('controle_despesas').select('*').limit(1000),
+          db.from('contratacoes_homologacao').select('*').limit(500),
+          db.from('regua_cobranca_fila').select('*').limit(1000),
+          db.from('homologacao_config').select('*').eq('id', 'padrao').maybeSingle(),
+          db.from('homologacao_cobrancas').select('contratacao_id, enviado_em').order('enviado_em', { ascending: false }).limit(500),
+        ]);
+
+      const cfg = cfgRegua || {
+        ativa: true,
+        modo: 'aprovar',
+        dias_antes: 2,
+        dias_apos_cobranca: 1,
+        dias_escalonamento: [5, 10],
+        cc_escalonamento: '',
+        follow_up_homologacao_ativo: true,
+        homologacao_dias_clt: 3,
+        clientes_automaticos: [],
+      };
+      const despesasLista = (despesasRows || []) as Record<string, unknown>[];
+      const homolLista = (homolRows || []) as Record<string, unknown>[];
+      const filaLista = (filaRows || []) as Record<string, unknown>[];
+
+      // Freio inteligente: cancela itens pendentes cujas despesas/homologações já foram encerradas
+      const despById = new Map(despesasLista.map((d) => [String(d.id), d]));
+      const homolById = new Map(homolLista.map((h) => [String(h.id), h]));
+      let canceladosFreio = 0;
+      for (const f of filaLista) {
+        if (f.status !== 'pendente') continue;
+        if (f.origem === 'despesa' && f.despesa_id) {
+          const d = despById.get(String(f.despesa_id));
+          if (!d || d.status === 'recebido' || d.status === 'cancelado') {
+            await db.from('regua_cobranca_fila').update({ status: 'cancelado', atualizado_em: new Date().toISOString() }).eq('id', f.id);
+            canceladosFreio += 1;
+          }
+        } else if (f.origem === 'homologacao' && f.contratacao_id) {
+          const h = homolById.get(String(f.contratacao_id));
+          if (!h || ['homologado', 'remoto', 'cancelado'].includes(String(h.status || ''))) {
+            await db.from('regua_cobranca_fila').update({ status: 'cancelado', atualizado_em: new Date().toISOString() }).eq('id', f.id);
+            canceladosFreio += 1;
+          }
+        }
+      }
+
+      const jaNaFilaDesp = new Set(
+        filaLista
+          .filter((f) => f.origem === 'despesa' && f.despesa_id && ['pendente', 'enviado'].includes(String(f.status || '')))
+          .map((f) => `${f.despesa_id}::${f.etapa}`),
+      );
+      const jaPendenteHomol = new Set(
+        filaLista
+          .filter((f) => f.origem === 'homologacao' && f.contratacao_id && f.status === 'pendente')
+          .map((f) => String(f.contratacao_id)),
+      );
+      const cobrancas24h = new Set(
+        ((cobRows || []) as Record<string, unknown>[])
+          .filter((c) => c.contratacao_id && Date.now() - (Date.parse(String(c.enviado_em || '')) || 0) < 24 * 3600_000)
+          .map((c) => String(c.contratacao_id)),
+      );
+
+      let geradosFila = 0;
+      let enviadosAuto = 0;
+      let falhasAuto = 0;
+      const hojeBrt = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+      const [hY, hM, hD] = hojeBrt.split('-').map(Number);
+      const hojeMs = Date.UTC(hY, hM - 1, hD);
+      const fmtBr = (iso: string) => {
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+        return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+      };
+      const fmtBrl = (v: number) =>
+        new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v) || 0);
+      const normSet = new Set(
+        (Array.isArray(cfg.clientes_automaticos) ? cfg.clientes_automaticos : [])
+          .map((x: unknown) => normalizarTexto(String(x || '')))
+          .filter(Boolean),
+      );
+      const smtpHost = Deno.env.get('SMTP_HOST')?.trim() || 'smtp.hostinger.com';
+      const smtpPort = Number(Deno.env.get('SMTP_PORT') || 465);
+      const smtpUser = Deno.env.get('SMTP_USER')?.trim() || Deno.env.get('IMAP_USER')?.trim() || '';
+      const smtpPass = Deno.env.get('SMTP_PASS')?.trim() || Deno.env.get('IMAP_PASS')?.trim() || '';
+      const ccPadrao = String(cfgHomol?.cc_padrao || 'vanessa.freitas@tarhgetfortaleza.com.br').trim();
+      const ccEsc = String(cfg.cc_escalonamento || '').trim();
+      const juntarCc = (...partes: string[]) => {
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const p of partes) {
+          for (const em of String(p || '').split(/[,;]+/)) {
+            const t = em.trim();
+            if (t && !seen.has(t.toLowerCase())) {
+              seen.add(t.toLowerCase());
+              out.push(t);
+            }
+          }
+        }
+        return out.join(', ');
+      };
+
+      if (cfg.ativa !== false) {
+        const diasAntes = Math.max(0, Number(cfg.dias_antes ?? 2));
+        const diasApos = Math.max(1, Number(cfg.dias_apos_cobranca ?? 1));
+        const escList = (Array.isArray(cfg.dias_escalonamento) ? cfg.dias_escalonamento : [5, 10])
+          .map((n: unknown) => Number(n))
+          .filter((n: number) => Number.isFinite(n) && n > diasApos)
+          .sort((a: number, b: number) => b - a);
+
+        for (const d of despesasLista) {
+          if (d.direcao === 'a_pagar' || d.status === 'recebido' || d.status === 'cancelado') continue;
+          const refData = String(d.status === 'programado' ? (d.data_programada || d.data_vencimento || '') : (d.data_vencimento || '')).slice(0, 10);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(refData)) continue;
+          const [ry, rm, rd] = refData.split('-').map(Number);
+          const diff = Math.round((Date.UTC(ry, rm - 1, rd) - hojeMs) / 86400_000);
+
+          let etapa = '';
+          let escalonar = false;
+          if (diff >= 0 && diff <= diasAntes) {
+            etapa = `D-${diasAntes}`;
+          } else if (diff < 0) {
+            const atraso = Math.abs(diff);
+            const hitEsc = escList.find((x: number) => atraso >= x);
+            if (hitEsc) {
+              etapa = `D+${hitEsc}`;
+              escalonar = true;
+            } else if (atraso >= diasApos) {
+              etapa = `D+${diasApos}`;
+            }
+          }
+          if (!etapa || jaNaFilaDesp.has(`${d.id}::${etapa}`)) continue;
+
+          const cliente = String(d.empresa_nome || d.tomador_razao || 'Cliente').trim();
+          const valFmt = fmtBrl(Number(d.valor) || 0);
+          const docStr = d.numero_documento ? ` · Doc. ${d.numero_documento}` : '';
+          const atraso = diff < 0 ? Math.abs(diff) : 0;
+          const assuntoBase = atraso > 0
+            ? `Cobrança em atraso (${atraso}d) — ${cliente}${docStr} · ${valFmt}`
+            : `Lembrete de pagamento — ${cliente}${docStr} · ${valFmt}`;
+          const assunto = escalonar ? `[ESCALONAMENTO ${etapa}] ${assuntoBase}` : assuntoBase;
+          const corpo = [
+            d.contato_nome ? `Prezado(a) ${d.contato_nome},` : 'Prezados(as),',
+            '',
+            atraso > 0
+              ? `Identificamos que o lançamento abaixo consta em aberto com vencimento em ${fmtBr(refData)} (${atraso} dia(s) de atraso):`
+              : `Passando para confirmar a previsão de pagamento do lançamento abaixo, com vencimento em ${fmtBr(refData)}:`,
+            '',
+            `• Descrição: ${d.titulo || 'Despesa / Reembolso'}`,
+            `• Cliente: ${cliente}`,
+            ...(d.numero_documento ? [`• Documento: ${d.numero_documento}`] : []),
+            `• Valor: ${valFmt}`,
+            `• Vencimento: ${fmtBr(refData)}`,
+            '',
+            atraso > 0
+              ? 'Solicitamos, por gentileza, a previsão de pagamento ou envio do comprovante para baixa em nosso controle.'
+              : 'Caso já esteja programado ou pago, pedimos apenas a confirmação por e-mail.',
+            '',
+            'Atenciosamente,',
+            'Tarhget Log Consultoria e Serviços LTDA — Fortaleza/CE',
+          ].join('\n');
+          const para = String(d.contato_email || '').trim();
+          const cc = escalonar ? juntarCc(ccPadrao, ccEsc) : ccPadrao;
+          const auto = Boolean(para) && (cfg.modo === 'automatico' || normSet.has(normalizarTexto(cliente)));
+
+          if (auto && smtpUser && smtpPass) {
+            try {
+              const paraArr = parsearEmails(para);
+              const ccArr = parsearEmails(cc);
+              await enviarEmailSmtp({ host: smtpHost, port: smtpPort, user: smtpUser, pass: smtpPass, para: paraArr, cc: ccArr, assunto, corpo });
+              await db.from('regua_cobranca_fila').insert({
+                origem: 'despesa', despesa_id: d.id, etapa, cliente, para, cc, assunto, corpo,
+                status: 'enviado', enviado_em: new Date().toISOString(),
+              });
+              await db.from('despesa_cobrancas').insert({
+                despesa_id: d.id, canal: 'email', para, cc, assunto, mensagem: corpo, enviado_por: 'regua-automatica',
+              });
+              await db.from('controle_despesas').update({
+                ultima_cobranca_em: new Date().toISOString(),
+                total_cobrancas: (Number(d.total_cobrancas) || 0) + 1,
+                atualizado_em: new Date().toISOString(),
+              }).eq('id', d.id);
+              enviadosAuto += 1;
+            } catch (errSmtp) {
+              falhasAuto += 1;
+              await db.from('regua_cobranca_fila').insert({
+                origem: 'despesa', despesa_id: d.id, etapa, cliente, para, cc, assunto, corpo,
+                status: 'erro', erro: errSmtp instanceof Error ? errSmtp.message.slice(0, 300) : 'Falha SMTP',
+              });
+            }
+          } else {
+            await db.from('regua_cobranca_fila').insert({
+              origem: 'despesa', despesa_id: d.id, etapa, cliente, para, cc, assunto, corpo, status: 'pendente',
+            });
+            geradosFila += 1;
+          }
+          jaNaFilaDesp.add(`${d.id}::${etapa}`);
+        }
+
+        if (cfg.follow_up_homologacao_ativo !== false) {
+          const limClt = Math.max(0, Number(cfg.homologacao_dias_clt ?? 3));
+          for (const h of homolLista) {
+            if (!['pendente', 'apto'].includes(String(h.status || ''))) continue;
+            if (cobrancas24h.has(String(h.id)) || jaPendenteHomol.has(String(h.id))) continue;
+            const dtDesl = String(h.data_desligamento || '').slice(0, 10);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(dtDesl)) continue;
+            const [dy, dm, dd] = dtDesl.split('-').map(Number);
+            const limMs = Date.UTC(dy, dm - 1, dd + 10);
+            const diasRest = Math.round((limMs - hojeMs) / 86400_000);
+            if (diasRest > limClt) continue;
+            const etapa = diasRest < 0 ? 'CLT_VENCIDO' : `CLT_D${diasRest}`;
+            const cliente = String(h.empresa_nome || 'Homologação');
+            const assunto = `Follow-up urgente CLT (${diasRest < 0 ? 'VENCIDO' : `${diasRest}d`}) — ${h.candidato_nome || 'Colaborador'}`;
+            const corpo = [
+              'Prezados(as),',
+              '',
+              `Seguimos acompanhando a homologação de ${h.candidato_nome || 'colaborador'} (${cliente}) com prazo legal CLT (10d) ${diasRest < 0 ? `vencido há ${Math.abs(diasRest)} dia(s)` : `em ${diasRest} dia(s)`}.`,
+              'Por gentileza, nos retornem com os documentos pendentes para evitarmos multa do Art. 477 da CLT.',
+              '',
+              'Atenciosamente,',
+              'Tarhget Log Consultoria e Serviços LTDA — Fortaleza/CE',
+            ].join('\n');
+            await db.from('regua_cobranca_fila').insert({
+              origem: 'homologacao', contratacao_id: h.id, etapa, cliente, para: '',
+              cc: juntarCc(ccPadrao, ccEsc), assunto, corpo, status: 'pendente',
+            });
+            geradosFila += 1;
+            jaPendenteHomol.add(String(h.id));
+          }
+        }
+      }
+
+      const resumoRegua = `Régua: ${geradosFila} na fila, ${enviadosAuto} enviado(s) automático(s), ${canceladosFreio} cancelado(s) pelo freio${falhasAuto > 0 ? `, ${falhasAuto} erro(s)` : ''}.`;
+      await db.from('homologacao_sync_logs').insert({
+        origem: 'regua_cobranca',
+        novos: geradosFila,
+        atualizados: enviadosAuto,
+        total_emails: enviadosAuto,
+        whatsapp_enviado: false,
+        email_boletim_enviado: enviadosAuto > 0,
+        resumo: resumoRegua,
+      });
+
+      return resposta({
+        ok: true,
+        modo,
+        gerados_fila: geradosFila,
+        enviados_auto: enviadosAuto,
+        cancelados_freio: canceladosFreio,
+        falhas_auto: falhasAuto,
+        resumo: resumoRegua,
+      });
+    }
+
     if (modo !== 'apenas_boletim' && modo !== 'boletim_diretoria') {
       const cfgIa = obterConfigIa();
       const anthropicKey = cfgIa.anthropicKey;

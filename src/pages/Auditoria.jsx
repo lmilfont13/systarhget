@@ -24,6 +24,10 @@ const TABELAS = {
   reembolsos_emitidos: { singular: 'reembolso', label: 'Reembolsos Emitidos' },
   controle_despesas: { singular: 'despesa', label: 'Controle de Despesas' },
   despesa_cobrancas: { singular: 'cobrança de despesa', label: 'Cobranças de Despesas' },
+  regua_cobranca_config: { singular: 'configuração da régua', label: 'Config. Régua de Cobrança' },
+  regua_cobranca_fila: { singular: 'item da régua', label: 'Fila da Régua de Cobrança' },
+  despesas_recorrentes: { singular: 'despesa recorrente', label: 'Despesas Recorrentes' },
+  promotor_links_magicos: { singular: 'link mágico do promotor', label: 'Links Mágicos (Promotores)' },
   tomadores_reembolso: { singular: 'tomador', label: 'Tomadores de Reembolso' },
 };
 

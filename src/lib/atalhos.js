@@ -11,8 +11,14 @@ export function abrirAjudaAtalhos() {
   window.dispatchEvent(new CustomEvent('tarhget:abrir-atalhos'));
 }
 
+/** Abre o assistente de IA interno de qualquer lugar do sistema. */
+export function abrirAssistente() {
+  window.dispatchEvent(new CustomEvent('tarhget:abrir-assistente'));
+}
+
 export const ATALHOS = [
   { teclas: [teclaMod, 'K'], descricao: 'Abrir a busca rápida: promotores, páginas e ações' },
+  { teclas: [teclaMod, 'J'], descricao: 'Abrir o Assistente IA ("Pergunte ao Systarhget")' },
   { teclas: ['↑', '↓'], descricao: 'Navegar pelos resultados da busca' },
   { teclas: ['Enter'], descricao: 'Abrir o resultado; num promotor, gera a carta dele' },
   { teclas: ['Esc'], descricao: 'Fechar a busca ou esta janela' },

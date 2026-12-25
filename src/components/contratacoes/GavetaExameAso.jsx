@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { MessageCircle, Save, Send, Stethoscope, Trash2, X } from 'lucide-react';
+import { Link2, MessageCircle, Save, Send, Stethoscope, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { STATUS_EXAME, TIPOS_EXAME } from '../../lib/homologacao';
 import { Button } from '../ui';
 
-function PainelExameForm({ exame, InputDataBr, onSalvar, onExcluir, onWhatsApp, onEmail }) {
+function PainelExameForm({ exame, InputDataBr, onSalvar, onExcluir, onWhatsApp, onEmail, onLinkMagico }) {
   const [form, setForm] = useState({
     colaborador_nome: exame.colaborador_nome || '',
     cpf: exame.cpf || '',
@@ -186,6 +186,12 @@ function PainelExameForm({ exame, InputDataBr, onSalvar, onExcluir, onWhatsApp, 
             <Send className="h-3.5 w-3.5" />
             E-mail
           </Button>
+          {onLinkMagico && (
+            <Button size="sm" variant="secondary" onClick={() => onLinkMagico({ ...exame, ...form })} title="Gerar link para o promotor enviar foto do ASO">
+              <Link2 className="h-3.5 w-3.5 text-brand-600" />
+              Link ASO
+            </Button>
+          )}
           <button
             type="button"
             onClick={() => onExcluir(exame)}
@@ -212,6 +218,7 @@ export default function GavetaExameAso({
   onExcluir,
   onWhatsApp,
   onEmail,
+  onLinkMagico,
 }) {
   if (!exame) return null;
   return (
@@ -249,6 +256,7 @@ export default function GavetaExameAso({
             onExcluir={onExcluir}
             onWhatsApp={onWhatsApp}
             onEmail={onEmail}
+            onLinkMagico={onLinkMagico}
           />
         </div>
       </aside>

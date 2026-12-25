@@ -21,6 +21,7 @@ const Funcionarios = lazy(telas['/funcionarios']);
 const Empresas = lazy(telas['/empresas']);
 const Lojas = lazy(telas['/lojas']);
 const PortalPromotor = lazy(telas['/promotores']);
+const LinkMagicoPromotor = lazy(telas['/acao']);
 const HistoricoCartas = lazy(telas['/historico']);
 const VisualizadorCarta = lazy(telas['/carta']);
 const Estoque = lazy(telas['/estoque']);
@@ -87,6 +88,7 @@ export default function App() {
             </Suspense>
           } />
           <Route path="carta/:id" element={<Suspense fallback={<StandaloneFallback />}><VisualizadorCarta /></Suspense>} />
+          <Route path="acao/:token" element={<Suspense fallback={<StandaloneFallback />}><LinkMagicoPromotor /></Suspense>} />
         </Routes>
         </AuthProvider>
       </BrowserRouter>
